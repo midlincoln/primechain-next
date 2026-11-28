@@ -91,7 +91,8 @@ chain to 20,000 with ML-DSA signatures followed by a replay).
    `snapshot.dat` (latest only); the index is derived and rebuilt when
    inconsistent; snapshots refuse to load under a different policy or
    validator set. After `open`, `blocks()` holds only the blocks since the
-   snapshot; the full history is on disk.
+   snapshot; the full history is on disk. (B3.7: a running persistent engine also drops blocks and
+   ring batches below each snapshot it writes.)
 7. **Copies of an opened engine share its store** (tests copy only in-memory
    engines).
 
@@ -464,11 +465,33 @@ new `next_consensus_rings*` tests pass. The existing `next_consensus_*` tests (c
 were compiled but not run here (they need a validator pause on this host); their code paths changed
 (proposer choice, new value kind), so they should be run before merging.
 
+## B3.7: measurement
+
+Programs in `next/bench/` (targets `primechain-next-ring-bench` and `primechain-next-consensus-bench`,
+built only on request, not in `ctest`): a persistent engine driven to a height with up to 267 quadratic
+rings of `quadratic_vectors_v2.txt` mined by `RING_WORK` and ring batches (the bench computes the row
+generators), and n = 3 on the consensus tests' simulated network. Results, commands and proposals:
+`docs/b3.7-measurements.md`.
+
+- Memory meets A2: 70 MB at 20,000 without rings, 65 MB at 14,000 with 10 rings, 64 MB at 2,000
+  with 267 rings (533,000 rows). Row index 33 bytes per row; rings file 7–46 bytes per row (7 when a
+  work carries 16 segments). Look-ups: a row 10 µs, an award (R13) 25–30 µs.
+- Not scaling: the dry run of every ring batch and prime value copies the engine (12 ms at 2,000,
+  ~75 ms at 20,000), `state_root` hashes every asset each block (replay of 20,000 blocks: 298 s),
+  `extension_root` re-hashes every ring each block, each work's signature is checked three times,
+  restart reads the whole row index twice, and the consensus decision log keeps ring batch works
+  for 1,000 blocks (~110 MB per node with 50 rings).
+- Fixed here: a persistent engine now keeps only the blocks and ring batches since its latest snapshot
+  in memory (they were kept for the life of the process); the divisor map is shared with dry-run
+  copies (copied on write).
+
 ## Deferred
 
 - **Monetary layer:** reserves, loans, banks.
 - **A3.2–A3.3:** networking, catch-up from the block file, a validator daemon.
-- **B3:** measurement at scale (B3.7).
+- **B3.7 proposals** (`docs/b3.7-measurements.md`, section 6): dry runs without copying the engine,
+  an incremental `extension_root`, works checked once, a one-pass restart, a smaller decision log for
+  ring batches.
 - An incremental state Merkle tree. `state_root` currently hashes one cached
   digest per asset.
 

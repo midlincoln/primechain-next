@@ -15,7 +15,15 @@ No chain is live, so formats may still change freely.
 | **B3.4 Opening rings** | commit, reveal, deposit, gate 1, payee, registry | races (A commits first, B reveals first), expiry, copied reveals, loser's refund, certificates too large |
 | **B3.5 Mining rings** | signed work, batches, rings file with disk index, issuance (rule A4, with backlog), `extension_root` | wrong rows, gaps, wrong ends, wrong miner credit and wrong roots are rejected; issuance matches the simulation; replay from the two files is bit-identical |
 | **B3.6 Consensus** (built 2026-11-28, for review) | ring batch as third kind of decision | a prime closes with a missing, late or invalid batch; crash, partition, Byzantine and fuzz tests with rings; pausing one ring or all |
-| **B3.7 Measurement** | chain to 20,000 with many rings | memory, bytes per row, time per batch, look-up time; main chain no slower than agreed |
+| **B3.7 Measurement** (measured 2026-11-28, for review: `b3.7-measurements.md`) | chain to 20,000 with many rings | memory, bytes per row, time per batch, look-up time; main chain no slower than agreed |
+
+B3.7 in short: memory meets A2 (70 MB at 20,000 without rings; 64 MB at 2,000 with 267 rings);
+33 bytes per row in the row index, 7–46 in the rings file; look-ups 10–30 µs. Not met: time per
+block is linear in the history (dry-run copy of the engine, `state_root`), `extension_root` is
+linear in the ring count, and the consensus decision log keeps ring batch works for 1,000 blocks.
+Two fixes made (history kept in memory; divisor map copied by dry runs). No slowdown number had been
+agreed: proposed +20 % for the main block, and at most 50 open rings until the listed fixes land.
+The full 20,000 with rings did not fit the host's 45-minute limit (10 rings reached 14,076).
 
 Order: B3.1 and B3.2 are independent; then B3.3, B3.4, B3.5, B3.6, B3.7.
 
