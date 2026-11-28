@@ -436,6 +436,16 @@ if(PRIMECHAIN_BUILD_NEXT)
         add_test(NAME next_consensus_${mode} COMMAND primechain-next-consensus-tests ${mode})
         set_tests_properties(next_consensus_${mode} PROPERTIES TIMEOUT 1800)
     endforeach()
+    # B3.7 measurement programs: built only on request (not in `all`, no ctest entries).
+    # See docs/b3.7-measurements.md.
+    add_executable(primechain-next-ring-bench EXCLUDE_FROM_ALL next/bench/ring_bench.cpp)
+    set_target_properties(primechain-next-ring-bench PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(primechain-next-ring-bench PRIVATE primechain_next)
+    target_compile_options(primechain-next-ring-bench PRIVATE -Wall -Wextra -Wpedantic)
+    add_executable(primechain-next-consensus-bench EXCLUDE_FROM_ALL next/bench/consensus_bench.cpp)
+    set_target_properties(primechain-next-consensus-bench PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(primechain-next-consensus-bench PRIVATE primechain_next)
+    target_compile_options(primechain-next-consensus-bench PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-function)
 endif()
 
 option(PRIMECHAIN_BUILD_EXPERIMENTS "Build offline PrimeChain Next experiments" OFF)
