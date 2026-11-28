@@ -281,7 +281,8 @@ std::optional<AcceptedRange> Engine::decideNextRange() {
 
 void Engine::applyAccepted(const AcceptedRange& range) {
     Integer n = range.accepted_start;
-    for (const auto& d : range.divisors) divisors_.emplace(n++, d);
+    DivisorMap& divisors = divisorsForWrite();
+    for (const auto& d : range.divisors) divisors.emplace(n++, d);
     accepted_frontier_ = range.end;
     open_ranges_.push_back(range);
 }
@@ -294,8 +295,8 @@ bool Engine::distinctPrimeFactors(const Integer& n, std::vector<Integer>& out, s
         stack.pop_back();
         if (m == 1) continue;
         if (primes_.count(m)) { found.insert(m); continue; }
-        const auto it = divisors_.find(m);
-        if (it == divisors_.end()) {
+        const auto it = divisors_->find(m);
+        if (it == divisors_->end()) {
             error = "integer " + m.get_str() + " is not classified on chain";
             return false;
         }
@@ -849,8 +850,8 @@ Bytes Engine::encodeState() const {
     w.hash(tip_);
     w.varint(primes_.size());
     for (const auto& p : primes_) w.integer(p);
-    w.varint(divisors_.size());
-    for (const auto& [n, d] : divisors_) {
+    w.varint(divisors_->size());
+    for (const auto& [n, d] : *divisors_) {
         w.integer(n);
         w.integer(d);
     }
@@ -916,7 +917,7 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
     }
     validators_ = std::move(validators);
     blocks_.clear();
-    primes_.clear(); divisors_.clear(); ledger_ = AssetLedger{};
+    primes_.clear(); divisors_ = std::make_shared<DivisorMap>(); ledger_ = AssetLedger{};
     keys_.clear(); nonces_.clear(); asset_hashes_.clear(); ring_asset_hashes_.clear();
     if (!r.varint(height_) || !r.integer(chain_frontier_) || !r.integer(accepted_frontier_) || !r.hash(tip_) ||
         !r.varint(count))
@@ -930,7 +931,7 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
     for (std::uint64_t i = 0; i < count; ++i) {
         Integer n, d;
         if (!r.integer(n) || !r.integer(d)) return fail("bad divisor");
-        divisors_.emplace(n, d);
+        divisors_->emplace(n, d);
     }
     std::string ledger_error;
     if (!ledger_.decode(r, l.max_text, ledger_error)) return fail(ledger_error);

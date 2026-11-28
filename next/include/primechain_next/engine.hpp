@@ -278,7 +278,14 @@ private:
     Hash256 genesis_digest_{};
     std::uint64_t arrivals_{0};
     std::set<Integer> primes_;
-    std::map<Integer, Integer> divisors_;                     // composite -> recorded divisor
+    // composite -> recorded divisor. Shared between copies and copied on the first write (B3.7): the
+    // dry runs (scratch()) never write it, so they no longer copy a map that grows with the frontier.
+    using DivisorMap = std::map<Integer, Integer>;
+    std::shared_ptr<DivisorMap> divisors_ = std::make_shared<DivisorMap>();
+    DivisorMap& divisorsForWrite() {
+        if (divisors_.use_count() > 1) divisors_ = std::make_shared<DivisorMap>(*divisors_);
+        return *divisors_;
+    }
     AssetLedger ledger_;                                      // balances with history, fee pool (B3.3)
     RingRegistry registry_;                                   // ring records and open commits (B3.4)
     std::vector<RingOutcome> ring_outcomes_;                  // of the block being sealed (not state)
