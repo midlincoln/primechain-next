@@ -50,8 +50,9 @@ public:
     const Integer& chainFrontier() const { return chain_frontier_; }
     const Integer& acceptedFrontier() const { return accepted_frontier_; }
     const Hash256& tip() const { return tip_; }
-    // Blocks held in memory: the whole chain for an in-memory engine, or the blocks since the
-    // loaded snapshot for an opened one (the full history is in the Store).
+    // Blocks held in memory: the whole chain for an in-memory engine, or for an opened one the
+    // blocks since the latest snapshot, loaded or written (from that snapshot's block on when it was
+    // written while running, B3.7); the full history is in the Store.
     const std::vector<Block>& blocks() const { return blocks_; }
     std::size_t pendingCount() const { return pending_.size(); }
     std::size_t pendingTransferCount() const { return pending_transfers_.size(); }
@@ -155,7 +156,7 @@ public:
     // block is checked and applied; with persistence it is appended to the rings file and its rows
     // are written to the row index before returning.
     bool applyDecidedRingBatch(const RingBatchValue& value, std::string& error);
-    // Ring batches applied by this engine (since the loaded snapshot for an opened one).
+    // Ring batches applied by this engine (for an opened one: since the latest snapshot, as blocks()).
     const std::vector<RingBatch>& ringBatches() const { return ring_batches_; }
     std::uint64_t lastRingBatchHeight() const { return last_ring_batch_; }
     // B3.6 (R2): every ring paused, for block `height` (parameter 36).

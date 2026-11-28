@@ -765,8 +765,15 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     if (store_) {  // D19: fail-stop if the block cannot be made durable
         std::string error;
         if (!store_->append(encode(block), error)) throw std::runtime_error("persistence failure: " + error);
-        if (height_ % policy_.snapshot_interval == 0 && !store_->writeSnapshot(height_, encodeState(), error))
-            throw std::runtime_error("snapshot failure: " + error);
+        if (height_ % policy_.snapshot_interval == 0) {
+            if (!store_->writeSnapshot(height_, encodeState(), error)) throw std::runtime_error("snapshot failure: " + error);
+            // B3.7: a persistent engine keeps in memory only the history since the last snapshot (the
+            // files hold all of it), as an engine reopened from that snapshot does; otherwise every
+            // block and ring batch stays in memory for the life of the process. Block s and the batch
+            // of open height s are kept, so blocks() and ringBatches() are never emptied here.
+            std::erase_if(blocks_, [&](const Block& b) { return b.header.height < height_; });
+            std::erase_if(ring_batches_, [&](const RingBatch& b) { return b.open_height < height_; });
+        }
     }
     return block;
 }
