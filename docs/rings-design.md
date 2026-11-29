@@ -75,6 +75,12 @@ Reserve Banks do:
 
 - **Gate 1, new rings (global):** open or closed. While closed, `RING_COMMIT`
   is rejected on arrival, and no fee is taken.
+- **Open rings, at most (parameter 66, a policy tool; 50 proposed, 2026-11-29):** a
+  limit on the total, since rings never close and κ limits only openings per epoch.
+  Proposed rule: a `RING_COMMIT` is rejected on arrival, like gate 1 closed and with no
+  fee, when open rings plus still-sealed commits reach the limit. So the limit is never
+  passed, and a losing or expired commit frees its place. Paused rings count as open.
+  To build with B3.8.
 - **Gate 2, mining per ring (amended 2026-11-23):** a ring accepted while
   gate 1 is open is **immediately open for mining** once R5 settles whose it is,
   with no separate validator approval. Validators can only **pause** mining on a ring: with

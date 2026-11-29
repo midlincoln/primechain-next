@@ -68,6 +68,7 @@ so far. The rest is designed or planned.
 | | **Opening rings** | | |
 | 24 | gate 1 (new rings) | open | R2 |
 | 25 | new rings per epoch, at most (kappa) | to be set | R2 |
+| 66 | **open rings, at most (in total), a policy tool** | 50 (proposed, from B3.7; to raise once each ring is cheap, B3.8) | R2, `b3.7-measurements.md` |
 | 26 | reveal window | 10 blocks | R5 |
 | 27 | **ring deposit (refundable, with each commit), a policy tool** | 100,000 micro-units (proposed); 0 allowed | R5 |
 | 28 | eligibility: abs(D) <= F^t | t = 2 | R3 |
