@@ -68,6 +68,7 @@ so far. The rest is designed or planned.
 | | **Opening rings** | | |
 | 24 | gate 1 (new rings) | open | R2 |
 | 25 | new rings per epoch, at most (kappa) | to be set | R2 |
+| 67 | **cost budget per ring batch (units, about 1 µs each on reference hardware), a policy tool;** with weights per signature, row, generator byte² and certificate byte | to be set from B3.7 measurements (B3.8), so a full batch keeps a main block within +20% at 50 rings | B3.8, `b3-plan.md` |
 | 66 | **open rings, at most (in total), a policy tool** | 50 (proposed, from B3.7; to raise once each ring is cheap, B3.8) | R2, `b3.7-measurements.md` |
 | 26 | reveal window | 10 blocks | R5 |
 | 27 | **ring deposit (refundable, with each commit), a policy tool** | 100,000 micro-units (proposed); 0 allowed | R5 |
