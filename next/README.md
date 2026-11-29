@@ -18,6 +18,12 @@ The core engine for PrimeChain Next, built from `docs/main-chain-design.md`
 | `registry.hpp/.cpp` | B3.4 ring registry: ring records and open commits, with their encodings |
 | `engine_rings.cpp` | B3.4 engine part: RING_COMMIT, RING_REVEAL, deposits, gate 1, kappa, the opening rule, RING_PAYEE |
 | `consensus.hpp/.cpp` | A3.1 consensus core: per-instance (h, k) two-phase rounds, certificates, retention, proposer skip, equivocation evidence, durable state for restart |
+| `consensus_messages.hpp/.cpp` | A3.2: the consensus messages (proposal, vote, decision, certificate, value), their canonical encodings and decoders, signing payloads and the certificate check, moved out of `consensus` into the shared library |
+| `wire.hpp/.cpp` | A3.2 N1 wire format: frames, the type table (numbers, sides, size limits from parameters), a codec for every network message (`docs/wire-format.md`) |
+
+Two libraries (A3.2 rule 3): `primechain_next_shared` (numbers, codec, merkle, model, parameters,
+rings, consensus messages, wire) is what a miner or wallet links; `primechain_next` (assets,
+registry, store, engine, consensus `Node`) is the validator's and links the shared one.
 
 ## What A2.1 covers
 
@@ -529,10 +535,49 @@ Not done here: the incremental `state_root` (problem 2, separate step), a one-pa
 (problem 6), dropping the divisor map (problem 10). `next_consensus_chain` and
 `next_consensus_fuzz` were not run (they need a validator pause).
 
+## A3.2 N1: wire format
+
+Branch `a3.2-n1` (from `main` at 5277843), for review. Spec: `docs/wire-format.md`; plan:
+`docs/a3.2-plan.md`.
+
+- **Frame:** 4-byte big-endian length, version 1, 8-byte network tag, type, body. The 14 header
+  bytes are checked first (length against the largest limit on this side, then version,
+  network, type, side, and the type's own limit); only then is the body read and decoded. Unknown
+  versions and types are refused. The codec never checks a signature.
+- **17 types** (`wire::typeTable()`): PROPOSAL, VOTE, DECISION, SYNC_REQUEST (validator links
+  only); BLOCKS_REQUEST and BLOCKS_CHUNK (validator links and the block-file port: blocks by
+  height with their ring batch and certificates, in chunks); RANGE, PRIME, TRANSFER, GOVERNANCE,
+  RING_COMMIT, RING_PAYEE, RING_REVEAL, RING_WORK (public port, and relayed between validators);
+  STATUS_REQUEST, STATUS, SUBMISSION_RESULT. Sides are data in the table, for N2/N3 to enforce.
+- **Bodies reuse the canonical encodings** (blocks, submissions, ring records, `consensus::encode`
+  of values and certificates). New decoders: `consensus::decode` for values and certificates.
+  A proposal or decision of a ring batch carries its works after the value (or none, in the
+  logged form), each checked against its hash.
+- **Limits from parameters:** [15] 256 KB per public message and 64 pending per client (new, rule
+  6), [29] + 512 for a reveal, [34] for a RING_WORK, and the new [72] validator message size,
+  16 MB (proposed), which `checkParameters` keeps above a single-item ring-batch proposal.
+- **Decoders allocate only for what they have read:** list counts above the bytes left are now
+  refused before allocating (model.cpp: transfer inputs and outputs, divisors, parameter changes,
+  block lists; `Reader::remaining`). Before, a 92-byte transfer could make the decoder allocate
+  about 48 MB.
+
+Tests (`ctest -R next_wire`, binary `primechain-next-wire-tests`, linked against the shared
+library only):
+
+| Test | Result |
+|---|---|
+| `next_wire` | 17 types, 27 samples: every one round-trips to the same bytes and its signatures verify after transport; limits from parameters 15, 29, 34, 72; a 240 KB RING_WORK passes, a 320 KB one is refused by its sender; 0.5 s |
+| `next_wire_refusals` | 557,113 frames (every truncation, body prefix, trailing byte, bad version, wrong network, wrong side, oversized header, every corrupted byte, all 239 unknown types): every refusal with 0 signature checks; 247,968 corrupted frames still decode (signature and key bytes), each canonical, and every signed one fails its signature; about 2 min CPU |
+| `next_wire_alloc` | count bombs (2^20 claimed inputs, outputs, items, signatures, transfers, ranges) refused with at most 4x the frame allocated; samples peak at 3.5x their size; dense worst cases: transfer 28x, RING_WORK 43x, block 47x (see `wire-format.md`) |
+| `next_wire_fuzz` | 240 s in CTest (300 s run by hand: 2,355,136 frames, 213,736 accepted, all canonical; 162,445 signature checks, all after decoding; no mutated signed message verified; worst decode peak 241 KB, 30x a frame) |
+
+The other Next suites (`ctest -R next_`, 36 more tests) pass on this branch;
+`next_consensus_chain` and `next_consensus_fuzz` were not run (they need a validator pause).
+
 ## Deferred
 
 - **Monetary layer:** reserves, loans, banks.
-- **A3.2–A3.3:** networking, catch-up from the block file, a validator daemon.
+- **A3.2 N2–N6, A3.3:** sockets and validator links, the public port, catch-up from the block file, a validator daemon (N1, the wire format, is built).
 - **B3.7 proposals still open** (`docs/b3.7-measurements.md`, section 6): a one-pass restart (6),
   dropping the divisor map (10). Items 1, 3, 4, 5, 7, 9 and 13 are done in B3.8.
 - An incremental state Merkle tree. `state_root` currently hashes one cached

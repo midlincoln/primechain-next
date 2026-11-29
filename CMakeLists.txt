@@ -364,13 +364,23 @@ if(PRIMECHAIN_BUILD_NEXT)
     if(NOT (PRIMECHAIN_GMPXX_INCLUDE AND PRIMECHAIN_GMP_LIBRARY AND PRIMECHAIN_GMPXX_LIBRARY))
         message(FATAL_ERROR "PrimeChain Next needs GMP (libgmp-dev); or configure with -DPRIMECHAIN_BUILD_NEXT=OFF")
     endif()
-    add_library(primechain_next
+    # A3.2 rule 3: one shared library for formats, checks and signatures (validator, miner, wallet),
+    # and the validator's own code (engine, store, consensus state machine) on top of it.
+    add_library(primechain_next_shared
         next/src/numbers.cpp
         next/src/codec.cpp
         next/src/merkle.cpp
         next/src/model.cpp
         next/src/parameters.cpp
         next/src/rings.cpp
+        next/src/consensus_messages.cpp
+        next/src/wire.cpp
+    )
+    set_target_properties(primechain_next_shared PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(primechain_next_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/include ${PRIMECHAIN_GMPXX_INCLUDE})
+    target_link_libraries(primechain_next_shared PUBLIC primechain_core ${PRIMECHAIN_GMPXX_LIBRARY} ${PRIMECHAIN_GMP_LIBRARY})
+    target_compile_options(primechain_next_shared PRIVATE -Wall -Wextra -Wpedantic)
+    add_library(primechain_next
         next/src/assets.cpp
         next/src/engine.cpp
         next/src/engine_rings.cpp
@@ -380,9 +390,20 @@ if(PRIMECHAIN_BUILD_NEXT)
         next/src/consensus.cpp
     )
     set_target_properties(primechain_next PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-    target_include_directories(primechain_next PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/include ${PRIMECHAIN_GMPXX_INCLUDE})
-    target_link_libraries(primechain_next PUBLIC primechain_core ${PRIMECHAIN_GMPXX_LIBRARY} ${PRIMECHAIN_GMP_LIBRARY})
+    target_link_libraries(primechain_next PUBLIC primechain_next_shared)
     target_compile_options(primechain_next PRIVATE -Wall -Wextra -Wpedantic)
+    # A3.2 N1: the wire format. The test links the shared library only, which shows that it stands
+    # without the validator's code.
+    add_executable(primechain-next-wire-tests next/tests/wire_tests.cpp)
+    set_target_properties(primechain-next-wire-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(primechain-next-wire-tests PRIVATE primechain_next_shared)
+    target_compile_options(primechain-next-wire-tests PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME next_wire COMMAND primechain-next-wire-tests unit)
+    add_test(NAME next_wire_refusals COMMAND primechain-next-wire-tests refusals)
+    add_test(NAME next_wire_alloc COMMAND primechain-next-wire-tests alloc)
+    add_test(NAME next_wire_fuzz COMMAND primechain-next-wire-tests fuzz 240)
+    set_tests_properties(next_wire next_wire_refusals next_wire_alloc PROPERTIES TIMEOUT 600)
+    set_tests_properties(next_wire_fuzz PROPERTIES TIMEOUT 900)
     add_executable(primechain-next-tests next/tests/next_tests.cpp)
     set_target_properties(primechain-next-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(primechain-next-tests PRIVATE primechain_next)

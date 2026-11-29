@@ -2,6 +2,7 @@
 
 #include "primechain_next/merkle.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace primechain::next {
@@ -72,6 +73,15 @@ const std::vector<ParamSpec> kSpecs = {
     {Param::RingCostRow, "ring batch cost per row (units)", 1, 1000000, 85},
     {Param::RingCostGenerator, "ring batch cost per generator per 16,384 byte^2 (units)", 1, 1000000, 10},
     {Param::RingCostCertificate, "ring batch cost per 64 certificate bytes (units)", 1, 1000000, 128},
+    // [15] A3.2 (rule 6, agreed 2026-11-29): 256 KB per public message (a submission: range, prime,
+    // transfer, governance transaction, ring commit or payee; a RING_WORK has [34], a reveal [29]), and
+    // 64 pending submissions per client (enforced on the public port, N3). Placeholder bounds.
+    {Param::MessageBytes, "public message bytes", 1024, 64u << 20, 256u << 10},
+    {Param::PendingPerClient, "pending submissions per client", 1, 1000000, 64},
+    // [72] A3.2 N1 (proposed): a validator message (proposal, decision, catch-up chunk). 16 MB holds a
+    // full ring batch with the ~32 works the default cost budget allows (8.6 MB); the rule below only
+    // requires a single-item batch to fit. Placeholder bounds 1 MB - 256 MB.
+    {Param::ValidatorMessageBytes, "validator message bytes", 1u << 20, 256u << 20, 16u << 20},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }
@@ -106,6 +116,16 @@ std::string checkParameters(const ParameterValues& values) {
     // plus the reveal's other fields and the batch header (512 bytes is ample for both).
     if (at(values, Param::RingBatchBytes) < at(values, Param::CertificateBytes) + 512)
         return "ring batch limit below the certificate limit plus 512 bytes";
+    // A3.2 N1: a validator message must hold a single-item ring batch with its one work, so every
+    // valid reveal and segment can be proposed ([35] + [34] + 64 KB for the proposal's own fields),
+    // and anything the public port accepts.
+    {
+        const u128 need = at(values, Param::RingBatchBytes) + at(values, Param::MiningMessageBytes) + (64u << 10);
+        if (at(values, Param::ValidatorMessageBytes) < need)
+            return "validator message limit below a single-item ring-batch proposal";
+        if (at(values, Param::ValidatorMessageBytes) < at(values, Param::MessageBytes))
+            return "validator message limit below the public message limit";
+    }
     return {};
 }
 

@@ -3,6 +3,9 @@
 // (experiments/prime_blocks/two_phase_model_tests.cpp, Tendermint Algorithm 1) and
 // docs/main-chain-design.md sections A3-1..A3-3. In-process only: messages are values handed to
 // and returned by Node; the transport (A3.2) and catch-up over the network (A3.3) come later.
+// The messages themselves and their encodings are in consensus_messages.hpp (shared library);
+// their wire frames in wire.hpp (A3.2 N1).
+#include "primechain_next/consensus_messages.hpp"
 #include "primechain_next/engine.hpp"
 
 #include <functional>
@@ -15,76 +18,6 @@
 
 namespace primechain::next::consensus {
 
-// Instance (h, k): decision number k within open block h (A3-1).
-struct InstanceId {
-    std::uint64_t h{0};
-    std::uint64_t k{0};
-    auto operator<=>(const InstanceId&) const = default;
-};
-
-enum class Phase : std::uint8_t { Prevote = 1, Precommit = 2 };
-
-// A3-3: precommit signatures of a quorum, in validator order, with a signer bitmap. It is not part
-// of any block's identity (D9).
-struct Certificate {
-    InstanceId id;
-    std::uint64_t round{0};
-    Hash256 value{};
-    std::vector<std::uint8_t> signers;  // bitmap over the validator set active at the instance
-    std::vector<Bytes> signatures;      // one per set bit, in validator order
-};
-
-// A proposed value. `previous` is the certificate of the previous instance; embedding it makes
-// the proposer-skip counters part of agreed data, so every validator computes the same proposer
-// (like Tendermint's LastCommit). Absent only for the very first instance of a chain.
-// B3.6 (A3-1, R1): a ring batch is the third kind, in the same sequence. It is valid only if the
-// previous decision was not a ring batch (at most one between two main decisions); it is always
-// optional, so a prime closes without one.
-struct Value {
-    enum class Kind : std::uint8_t { Range = 1, Prime = 2, RingBatch = 3 } kind{Kind::Range};
-    RangeSubmission range;            // Kind::Range
-    PrimeSubmission prime;            // Kind::Prime
-    Engine::PrimeContents contents;   // Kind::Prime: transfers and governance, in order
-    Engine::RingBatchValue ring;      // Kind::RingBatch: the batch and the signed works it names
-    // B3.8: the value hash covers a ring batch and the hashes of its attached works (in order), not
-    // the works themselves. Once a ring batch is applied, the decision log keeps it without its works
-    // (ring.works empty, their hashes here), so the logged value still hashes to what the certificate
-    // signed; a node that catches up or restarts applies it as a certified batch.
-    bool ring_works_dropped{false};
-    std::vector<Hash256> ring_work_hashes;  // only when ring_works_dropped
-    std::optional<Certificate> previous;
-};
-std::vector<Hash256> attachedWorkHashes(const Value& value);  // B3.8: of ring.works, or the kept hashes
-Value withoutWorks(const Value& value);                       // B3.8: the form kept in the decision log
-
-struct Proposal {
-    InstanceId id;
-    std::uint64_t round{0};
-    std::int64_t valid_round{-1};
-    Value value;
-    std::uint32_t proposer{0};  // validator index
-    Bytes signature;
-};
-
-struct Vote {
-    InstanceId id;
-    std::uint64_t round{0};
-    Phase phase{Phase::Prevote};
-    std::optional<Hash256> value;  // nullopt = nil
-    std::uint32_t signer{0};       // validator index
-    Bytes signature;
-};
-
-struct Decision {  // a decided value with its certificate; also the unit of catch-up
-    InstanceId id;
-    Value value;
-    Certificate certificate;
-};
-
-struct SyncRequest {  // "send me your decisions from instance `from` onward"
-    InstanceId from;
-};
-
 struct Evidence {  // F15: two different signed votes by one signer at one (h, k, r, phase)
     Vote first;
     Vote second;
@@ -92,15 +25,6 @@ struct Evidence {  // F15: two different signed votes by one signer at one (h, k
 
 using Message = std::variant<Proposal, Vote, Decision, SyncRequest, RangeSubmission, PrimeSubmission, Transfer,
                              GovernanceTx, RingCommit, RingPayee, RingReveal, RingWork>;
-
-// Signature scheme used for consensus messages. Production: ML-DSA (the validator's consensus
-// key, D10). Tests may use the forgeable fast mock for large randomized runs without forgers.
-struct Crypto {
-    std::function<Bytes(const Bytes& secret, const Bytes& payload)> sign;
-    std::function<bool(const Bytes& public_key, const Bytes& payload, const Bytes& signature)> verify;
-};
-Crypto mldsa();
-Crypto fastMock();  // signature = sha3(public key || payload); for honest-fault simulations only
 
 struct Timing {  // D11: base 1 s, doubling per round, capped at 60 s; logical milliseconds
     std::uint64_t base_ms{1000};
@@ -112,16 +36,6 @@ struct Retention {  // A3-3: permanent checkpoints every K blocks, window of W r
     std::uint64_t checkpoint_interval{1000};
     std::uint64_t window{1000};
 };
-
-Bytes encode(const Certificate& certificate);
-Bytes encode(const Value& value);
-Hash256 valueHash(const Value& value);
-Bytes voteSigningPayload(const std::string& network_id, const Hash256& set_digest, const Vote& vote);
-Bytes proposalSigningPayload(const std::string& network_id, const Hash256& set_digest, const Proposal& proposal);
-// A certificate verifies against the consensus keys (in validator order) and digest of the set
-// active at its instance: a quorum of valid precommit signatures for its value.
-bool verifyCertificate(const Certificate& certificate, const std::vector<Bytes>& keys, const Hash256& set_digest,
-                       const std::string& network_id, const Crypto& crypto);
 
 // Durable consensus state (persist-before-send). A node is restartable from this plus its
 // engine's Store; the harness saves it after every event, before outgoing messages leave, and a

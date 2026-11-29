@@ -1,0 +1,190 @@
+#pragma once
+// A3.2 N1: the wire format (docs/wire-format.md). One frame per message:
+//
+//   length (4 bytes, big-endian: the bytes after it) | version (1) | network tag (8) | type (1) | body
+//
+// The body of each type is the existing canonical encoding of the object where one exists (blocks,
+// submissions, ring records, consensus values and certificates); the codec only adds the framing and
+// the few fields a message needs around them. Every check that can be made from the 14 header bytes
+// (length, version, network, type, side, size limit of the type) is made before the body is read,
+// and the codec never checks a signature: a refused frame costs no signature check (rule 1).
+//
+// Part of the shared library (rule 3): validator, miner and wallet programs use the same codec.
+// No sockets here; the side table (rule 7) is data for N2/N3 to enforce.
+#include "primechain_next/consensus_messages.hpp"
+#include "primechain_next/parameters.hpp"
+
+#include <array>
+#include <variant>
+
+namespace primechain::next::wire {
+
+constexpr std::uint8_t kWireVersion = 1;
+constexpr std::size_t kLengthBytes = 4;
+constexpr std::size_t kNetworkTagBytes = 8;
+constexpr std::size_t kHeaderBytes = kLengthBytes + 1 + kNetworkTagBytes + 1;  // 14
+constexpr std::size_t kHeaderTail = kHeaderBytes - kLengthBytes;                // counted in the length
+
+using NetworkTag = std::array<std::uint8_t, kNetworkTagBytes>;
+// First 8 bytes of sha3(text("primechain-next/network") || text(network_id)). Only a filter against
+// misdirected traffic; the handshake exchanges the full network ID and genesis hash (F12, N2).
+NetworkTag networkTag(const std::string& network_id);
+
+// Message types. Stable numbers: never renumber, never reuse.
+enum class Type : std::uint8_t {
+    // consensus (validator links only)
+    Proposal = 1,
+    Vote = 2,
+    Decision = 3,
+    SyncRequest = 4,  // decisions from instance (h, k) on (recent window, A3.1)
+    // catch-up by height (N4): blocks with their ring batch and certificates, in chunks
+    BlocksRequest = 16,
+    BlocksChunk = 17,
+    // submissions (public port; validators also relay them to each other)
+    Range = 32,
+    Prime = 33,
+    Transfer = 34,
+    Governance = 35,  // governance votes and ready messages (GovernanceTx)
+    RingCommit = 36,
+    RingPayee = 37,
+    RingReveal = 38,
+    RingWork = 39,
+    // status and replies
+    StatusRequest = 48,
+    Status = 49,
+    SubmissionResult = 50,
+};
+
+// Where a type is accepted (rule 7), as a bit set. A frame of a type not allowed on the side it
+// arrived on is refused from its header.
+enum Side : std::uint8_t {
+    kValidatorLink = 1,  // port 9340: authenticated validator links
+    kPublicPort = 2,     // port 9339: miners, wallets, anyone
+    kBlockFiles = 4,     // port 9341: block files (catch-up by height)
+};
+
+// Where a type's body limit comes from (D20: protocol parameters, by number in
+// docs/protocol-parameters.md), or a fixed bound for small fixed-shape messages (an encoding bound,
+// not a parameter).
+enum class LimitSource : std::uint8_t {
+    Fixed,
+    MessageBytes,           // [15] public message size
+    MiningMessageBytes,     // [34] a RING_WORK
+    RevealBytes,            // [29] certificate size plus kRevealOverhead
+    ValidatorMessageBytes,  // [72] proposal, decision, catch-up chunk
+};
+constexpr std::size_t kRevealOverhead = 512;  // a reveal's fields besides its certificate (as for [35])
+
+struct TypeInfo {
+    Type type;
+    const char* name;
+    std::uint8_t sides;
+    LimitSource source;
+    std::uint32_t fixed_limit;  // LimitSource::Fixed only
+};
+const std::vector<TypeInfo>& typeTable();
+const TypeInfo* typeInfo(std::uint8_t type);  // nullptr for an unknown type
+
+// Body size limits per type, from the parameter values in force.
+struct BodyLimits {
+    std::array<std::uint32_t, 256> body{};  // 0 for unknown types
+    std::uint32_t max_body{0};              // over the types allowed on the context's side
+};
+
+// What a receiver (or sender) knows before reading a frame: its network, the side the frame
+// arrives on (exactly one Side bit), and the limits in force.
+struct Context {
+    std::string network_id;
+    NetworkTag tag{};
+    std::uint8_t side{kValidatorLink};
+    BodyLimits limits;
+    Limits decode_limits;  // hard decoder bounds (model.hpp)
+};
+// Throws std::invalid_argument for a side that is not exactly one Side bit, or values missing a
+// parameter the limits come from.
+Context makeContext(const std::string& network_id, std::uint8_t side, const ParameterValues& values);
+
+// ---------------------------------------------------------------- messages without a canonical encoding yet
+
+struct BlocksRequest {  // heights from_height .. from_height + max_count - 1; the server may send fewer
+    std::uint64_t from_height{0};
+    std::uint64_t max_count{0};
+    bool operator==(const BlocksRequest&) const = default;
+};
+
+struct ChainItem {  // one height: its block, the ring batch applied before it (if any), its certificates
+    Block block;
+    std::optional<RingBatch> ring_batch;
+    std::vector<consensus::Certificate> certificates;  // the retained ones for this height (A3-3)
+};
+
+struct BlocksChunk {  // consecutive heights from from_height; empty = nothing at or after it
+    std::uint64_t from_height{0};
+    std::vector<ChainItem> items;
+};
+
+struct StatusRequest {
+    bool operator==(const StatusRequest&) const = default;
+};
+
+struct Status {
+    std::uint64_t protocol_version{kWireVersion};
+    Hash256 genesis{};               // hash of the genesis block
+    std::uint64_t height{0};         // last finalized block
+    Hash256 tip{};                   // its hash
+    consensus::InstanceId instance;  // open instance
+    std::uint64_t round{0};
+    std::string build;               // build commit (F12), at most 64 bytes
+    bool operator==(const Status&) const = default;
+};
+
+enum class ResultCode : std::uint8_t { Accepted = 1, Refused = 2, Busy = 3 };
+struct SubmissionResult {  // the reply to a submission on the public port
+    Hash256 submission{};  // sha3 of the submission's frame body
+    ResultCode code{ResultCode::Accepted};
+    std::string reason;    // at most 256 bytes
+    bool operator==(const SubmissionResult&) const = default;
+};
+
+using Message = std::variant<consensus::Proposal, consensus::Vote, consensus::Decision, consensus::SyncRequest,
+                             BlocksRequest, BlocksChunk, RangeSubmission, PrimeSubmission, Transfer, GovernanceTx,
+                             RingCommit, RingPayee, RingReveal, RingWork, StatusRequest, Status, SubmissionResult>;
+Type typeOf(const Message& message);
+
+// ---------------------------------------------------------------- frames
+
+enum class Refusal : std::uint8_t {
+    None = 0,
+    Truncated,     // fewer bytes than the length says (or than a header)
+    BadLength,     // length below the header
+    Oversized,     // body above the limit of its type (or of every type on this side)
+    BadVersion,    // unknown wire version
+    WrongNetwork,  // network tag, or a network ID inside the body, not ours
+    UnknownType,
+    WrongSide,     // a type not accepted on this side (rule 7)
+    BadBody,       // the body does not decode exactly
+    TrailingBytes, // bytes after the frame (decodeFrame only)
+};
+const char* refusalName(Refusal refusal);
+
+struct Header {
+    std::uint32_t length{0};  // bytes after the length field
+    std::uint8_t version{0};
+    NetworkTag tag{};
+    std::uint8_t type{0};
+    std::uint32_t body_bytes{0};
+};
+
+// Streaming receive, in three steps (N2/N3 read exactly kLengthBytes, then the rest of the header,
+// then body_bytes): each step refuses as early as it can.
+Refusal checkLength(const std::uint8_t* first4, const Context& context, std::uint32_t& length);
+Refusal checkHeader(const std::uint8_t* first14, const Context& context, Header& out);
+Refusal decodeBody(const Header& header, const Bytes& body, const Context& context, Message& out, std::string& error);
+// The three steps on a buffer holding exactly one frame (tests, tools).
+Refusal decodeFrame(const Bytes& frame, const Context& context, Message& out, std::string& error);
+
+Bytes encodeBody(const Message& message);
+// Refuses (false) to frame a message its receiver would refuse for its size or side.
+bool encodeFrame(const Message& message, const Context& context, Bytes& out, std::string& error);
+
+}  // namespace primechain::next::wire

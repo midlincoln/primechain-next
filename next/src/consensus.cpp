@@ -18,131 +18,15 @@ std::string describe(const InstanceId& id, std::uint64_t round) {
     return "(h=" + std::to_string(id.h) + ", k=" + std::to_string(id.k) + ", r=" + std::to_string(round) + ")";
 }
 
-void writeInstance(Writer& w, const InstanceId& id, std::uint64_t round) {
-    w.varint(id.h);
-    w.varint(id.k);
-    w.varint(round);
-}
-
 }  // namespace
 
-// ---------------------------------------------------------------- crypto, timing, encodings
-
-Crypto mldsa() {
-    return {[](const Bytes& secret, const Bytes& payload) {
-                std::string error;
-                auto signature = primechain::crypto::signProtocolMessage(secret, payload, error);
-                if (!signature) throw std::runtime_error("consensus signing failed: " + error);
-                return *signature;
-            },
-            [](const Bytes& key, const Bytes& payload, const Bytes& signature) {
-                std::string error;
-                return primechain::crypto::verifyProtocolMessageSignature(key, payload, signature, error);
-            }};
-}
-
-Crypto fastMock() {
-    auto tag = [](const Bytes& key, const Bytes& payload) {
-        Writer w;
-        w.text("mock-signature");
-        w.bytes(key);
-        w.bytes(payload);
-        const Hash256 h = sha3(w.data());
-        return Bytes(h.begin(), h.end());
-    };
-    return {[tag](const Bytes& secret, const Bytes& payload) { return tag(secret, payload); },  // secret == public
-            [tag](const Bytes& key, const Bytes& payload, const Bytes& signature) { return tag(key, payload) == signature; }};
-}
+// ---------------------------------------------------------------- timing
+// Crypto, the message encodings and certificate checks are in consensus_messages.cpp (shared).
 
 std::uint64_t Timing::timeout(std::uint64_t round) const {
     std::uint64_t t = base_ms;
     for (std::uint64_t i = 0; i < round && t < cap_ms; ++i) t *= 2;
     return std::min(t, cap_ms);
-}
-
-Bytes encode(const Certificate& c) {
-    Writer w;
-    w.text("primechain-next/consensus-certificate");
-    writeInstance(w, c.id, c.round);
-    w.hash(c.value);
-    w.bytes(Bytes(c.signers.begin(), c.signers.end()));
-    w.varint(c.signatures.size());
-    for (const auto& s : c.signatures) w.bytes(s);
-    return w.data();
-}
-
-Bytes encode(const Value& v) {
-    Writer w;
-    w.text("primechain-next/consensus-value");
-    w.u8(static_cast<std::uint8_t>(v.kind));
-    if (v.kind == Value::Kind::Range) {
-        w.bytes(primechain::next::encode(v.range));
-    } else if (v.kind == Value::Kind::RingBatch) {  // B3.6: the batch, then the works it names (B3.8: their hashes)
-        w.bytes(primechain::next::encode(v.ring.batch));
-        const auto hashes = attachedWorkHashes(v);
-        w.varint(hashes.size());
-        for (const auto& h : hashes) w.hash(h);
-    } else {
-        w.bytes(primechain::next::encode(v.prime));
-        w.varint(v.contents.transfers.size());
-        for (const auto& t : v.contents.transfers) w.bytes(primechain::next::encode(t));
-        w.varint(v.contents.governance.size());
-        for (const auto& g : v.contents.governance) w.bytes(primechain::next::encode(g));
-        // B3.4: ring commits and payee changes are main-block transactions; reveals ride in ring
-        // batches (B3.6).
-        w.varint(v.contents.ring_commits.size());
-        for (const auto& c : v.contents.ring_commits) w.bytes(primechain::next::encode(c));
-        w.varint(v.contents.ring_payees.size());
-        for (const auto& p : v.contents.ring_payees) w.bytes(primechain::next::encode(p));
-        w.hash(v.contents.header_hash);  // the certificate binds the sealed block header (F7)
-    }
-    w.u8(v.previous ? 1 : 0);
-    if (v.previous) w.bytes(encode(*v.previous));
-    return w.data();
-}
-
-Hash256 valueHash(const Value& value) { return sha3(encode(value)); }
-
-std::vector<Hash256> attachedWorkHashes(const Value& v) {
-    if (v.ring_works_dropped) return v.ring_work_hashes;
-    std::vector<Hash256> out;
-    out.reserve(v.ring.works.size());
-    for (const auto& work : v.ring.works) out.push_back(ringWorkHash(work));
-    return out;
-}
-
-Value withoutWorks(const Value& v) {
-    if (v.kind != Value::Kind::RingBatch || v.ring_works_dropped) return v;
-    Value out = v;
-    out.ring_work_hashes = attachedWorkHashes(v);
-    out.ring_works_dropped = true;
-    out.ring.works.clear();
-    out.ring.works.shrink_to_fit();
-    return out;
-}
-
-// D10 domain: tag, network, validator-set digest, (h, k, r), phase, value hash or nil.
-Bytes voteSigningPayload(const std::string& network_id, const Hash256& set_digest, const Vote& vote) {
-    Writer w;
-    w.text("primechain-next/consensus-vote");
-    w.text(network_id);
-    w.hash(set_digest);
-    writeInstance(w, vote.id, vote.round);
-    w.u8(static_cast<std::uint8_t>(vote.phase));
-    w.u8(vote.value ? 1 : 0);
-    if (vote.value) w.hash(*vote.value);
-    return w.data();
-}
-
-Bytes proposalSigningPayload(const std::string& network_id, const Hash256& set_digest, const Proposal& p) {
-    Writer w;
-    w.text("primechain-next/consensus-proposal");
-    w.text(network_id);
-    w.hash(set_digest);
-    writeInstance(w, p.id, p.round);
-    w.varint(static_cast<std::uint64_t>(p.valid_round + 1));
-    w.hash(valueHash(p.value));
-    return w.data();
 }
 
 // ---------------------------------------------------------------- construction and durable state
@@ -758,21 +642,6 @@ std::optional<Certificate> Node::buildCertificate(std::uint64_t round, const Has
 
 bool Node::verifyCertificate(const Certificate& c, const std::vector<Bytes>& keys, const Hash256& set_digest) const {
     return consensus::verifyCertificate(c, keys, set_digest, engine_.policy().network_id, crypto_);
-}
-
-bool verifyCertificate(const Certificate& c, const std::vector<Bytes>& keys, const Hash256& set_digest,
-                       const std::string& network_id, const Crypto& crypto) {
-    const std::size_t n = keys.size();
-    if (c.signers.size() != (n + 7) / 8) return false;
-    std::size_t next = 0;
-    for (std::size_t i = 0; i < c.signers.size() * 8; ++i) {
-        if (!(c.signers[i / 8] >> (i % 8) & 1)) continue;
-        if (i >= n || next >= c.signatures.size()) return false;
-        const Vote v{c.id, c.round, Phase::Precommit, c.value, static_cast<std::uint32_t>(i), {}};
-        if (!crypto.verify(keys[i], voteSigningPayload(network_id, set_digest, v), c.signatures[next++]))
-            return false;
-    }
-    return next == c.signatures.size() && next >= Engine::quorum(n);
 }
 
 bool Node::applyValue(const Value& value, std::string& error) {

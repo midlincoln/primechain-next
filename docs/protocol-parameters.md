@@ -55,8 +55,9 @@ so far. The rest is designed or planned.
 | 12 | proposer skipped after missed turns | 3 | A3-3, engine |
 | 13 | round timeout, base and cap | 1 s, 60 s | D11, engine |
 | 14 | certificate checkpoint every / recent window | 1,000 / 1,000 blocks | A3-3, engine |
-| 15 | message size and pending submissions per miner | to be set | A3.2 |
+| 15 | message size (a public message: range, prime, transfer, governance transaction, ring commit or payee) and pending submissions per miner or wallet | 256 KB and 64 (rule 6, agreed 2026-11-29); bounds 1 KB – 64 MB and 1 – 10⁶ | A3.2, engine table (N1: the wire format; pending enforced from N3) |
 | 16 | validator minimum reserve | to be set | A3-2 |
+| 72 | **validator message size, at most** (proposal, decision, catch-up chunk); must hold a single-item ring-batch proposal, [35] + [34] + 64 KB (checked at every vote), and not be below 15 | 16 MB (proposed, A3.2 N1; a full ring batch with its ~32 works needs ~8.6 MB at the starting values); bounds 1 MB – 256 MB | A3.2 N1, engine table, `wire-format.md` |
 | | **Ring rewards** | | |
 | 17 | **value of a new ring prime (micro-units)** | 100,000 | R6, rule A4 |
 | 18 | exponent x of the weight 1/j^x of ring j (rule A3 only, unused under A4) | 1/2 | R6 |

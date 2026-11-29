@@ -40,6 +40,9 @@ public:
     bool text(std::string& value, std::size_t max_size);
     bool hash(Hash256& value);
     bool done() const { return pos_ == data_.size(); }
+    // Bytes not read yet. A list of n elements needs at least n bytes, so decoders refuse a count
+    // above this before allocating for it (A3.2 N1: allocation follows the bytes received).
+    std::size_t remaining() const { return data_.size() - pos_; }
     const std::string& error() const { return error_; }
 
 private:

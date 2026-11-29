@@ -60,6 +60,9 @@ enum class Param : std::uint32_t {
     RingCostRow = 43,           // [69] units per row recorded (checked, applied, written)
     RingCostGenerator = 44,     // [70] units per generator per started 16,384 byte^2 of its larger coefficient
     RingCostCertificate = 45,   // [71] units per started 64 bytes of a reveal's certificate
+    MessageBytes = 46,          // [15] a public message (submission), at most, in bytes (A3.2 N1, wire format)
+    PendingPerClient = 47,      // [15] pending submissions per miner or wallet, at most (A3.2; enforced from N3)
+    ValidatorMessageBytes = 48, // [72] a proposal, decision or catch-up chunk, at most, in bytes (A3.2 N1)
 };
 
 struct ParamSpec {

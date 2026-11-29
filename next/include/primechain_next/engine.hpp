@@ -3,6 +3,7 @@
 // nothing is reloaded per request (see docs/v1-baseline-measurements.md). Optional persistence
 // (D19) appends every sealed block to a Store and snapshots the state every K blocks.
 #include "primechain_next/assets.hpp"
+#include "primechain_next/consensus_messages.hpp"
 #include "primechain_next/journal.hpp"
 #include "primechain_next/model.hpp"
 #include "primechain_next/parameters.hpp"
@@ -69,7 +70,7 @@ public:
     const std::vector<ValidatorRecord>& validators() const { return validators_; }
     Hash256 validatorSetDigest() const { return validatorEpochDigest(); }
     Hash256 stateRoot() const;
-    static std::size_t quorum(std::size_t n) { return n == 0 ? 0 : (2 * n + 2) / 3; }  // ceil(2n/3)
+    static std::size_t quorum(std::size_t n) { return consensus::quorum(n); }  // ceil(2n/3)
 
     // Governance (A3-2): votes and ready messages are tallied on chain.
     bool submitGovernance(const GovernanceTx& tx, std::string& error);  // form and signature only
@@ -86,13 +87,7 @@ public:
     // Hooks for consensus (A3-1): the proposer builds a value from its queues; every validator
     // checks a proposed value objectively against its own state, and applies a decided value
     // identically, so engines stay bit-identical.
-    struct PrimeContents {
-        std::vector<Transfer> transfers;
-        std::vector<GovernanceTx> governance;
-        std::vector<RingCommit> ring_commits;  // B3.4
-        std::vector<RingPayee> ring_payees;  // reveals ride in ring batches (B3.6)
-        Hash256 header_hash{};  // hash of the sealed header, so a certificate binds the block (F7)
-    };
+    using PrimeContents = next::PrimeContents;  // consensus_messages.hpp (shared library, A3.2)
     std::optional<RangeSubmission> bestPendingRange() const;  // highest end, ties by arrival
     bool applyDecidedRange(const RangeSubmission& range, std::string& error);
     bool submitPrime(const PrimeSubmission& prime, std::string& error);  // form and signature only
@@ -146,10 +141,7 @@ public:
     // B3.6: the batch is the third kind of consensus decision; it also carries the RING_REVEALs
     // (applied after its ring blocks, then the R5 openings for h). Batches touching a paused ring,
     // and every batch under a pause of all rings (parameter 36), are refused.
-    struct RingBatchValue {
-        RingBatch batch;
-        std::vector<RingWork> works;  // the signed messages its groups name (journal data, D15)
-    };
+    using RingBatchValue = next::RingBatchValue;  // the batch and the signed works it names (D15)
     bool submitRingWork(const RingWork& work, std::string& error);
     // B3.8 (parameters 67-71): the cost of a ring batch in units, counted from what it contains with
     // the weights in force at its block h: per attached work (one signature check each), per row, per

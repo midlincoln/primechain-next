@@ -2,6 +2,9 @@
 
 #include "primechain_next/merkle.hpp"
 
+#include <algorithm>
+#include <type_traits>
+
 namespace primechain::next {
 namespace {
 
@@ -119,6 +122,7 @@ bool readRange(Reader& r, RangeSubmission& out, const Limits& l, bool with_signa
     if (!expectTag(r, kRangeTag, out.version) || !r.text(out.network_id, l.max_text) || !r.hash(out.anchor) ||
         !r.integer(out.start) || !r.integer(out.end) || !r.varint(count) || count > kMaxRangeComposites)
         return false;
+    if (count > r.remaining()) return false;  // N1: no allocation beyond the bytes received
     out.divisors.resize(count);
     for (auto& d : out.divisors) if (!r.integer(d)) return false;
     if (!r.text(out.provider, l.max_text) || !r.bytes(out.public_key, l.max_key_bytes)) return false;
@@ -137,6 +141,7 @@ bool readAccepted(Reader& r, AcceptedRange& out, const Limits& l) {
         !r.integer(out.accepted_start) || !r.integer(out.end) || !r.hash(out.submission_hash) ||
         !r.varint(count) || count > kMaxRangeComposites)
         return false;
+    if (count > r.remaining()) return false;  // N1: no allocation beyond the bytes received
     out.divisors.resize(count);
     for (auto& d : out.divisors) if (!r.integer(d)) return false;
     return true;
@@ -159,15 +164,25 @@ bool readTransfer(Reader& r, Transfer& t, const Limits& l) {
         !r.text(t.sender, l.max_text) || !r.varint(n_in) || n_in > l.max_list)
         return false;
     const bool rings = t.version == kTransferVersionRings;
-    t.inputs.resize(n_in);
-    for (auto& in : t.inputs)
+    // A3.2 N1: lists grow only by the elements decoded (memory follows the bytes received).
+    if (n_in > r.remaining()) return false;
+    t.inputs.clear();
+    t.inputs.reserve(std::min<std::uint64_t>(n_in, r.remaining() / 2));  // an input takes at least 2 bytes
+    for (std::uint64_t i = 0; i < n_in; ++i) {
+        TransferInput in;
         if (!r.integer(in.asset) || !readRingIndex(r, rings, in.ring, in.index) || !r.amount(in.amount)) return false;
-    if (!r.varint(n_out) || n_out > l.max_list) return false;
-    t.outputs.resize(n_out);
-    for (auto& out : t.outputs)
+        t.inputs.push_back(std::move(in));
+    }
+    if (!r.varint(n_out) || n_out > l.max_list || n_out > r.remaining()) return false;
+    t.outputs.clear();
+    t.outputs.reserve(std::min<std::uint64_t>(n_out, r.remaining() / 3));  // an output takes at least 3 bytes
+    for (std::uint64_t i = 0; i < n_out; ++i) {
+        TransferOutput out;
         if (!r.integer(out.asset) || !readRingIndex(r, rings, out.ring, out.index) || !r.amount(out.amount) ||
             !r.text(out.receiver, l.max_text))
             return false;
+        t.outputs.push_back(std::move(out));
+    }
     return r.integer(t.fee_asset) && readRingIndex(r, rings, t.fee_ring, t.fee_index) && r.amount(t.fee) &&
            r.varint(t.nonce) && r.bytes(t.public_key, l.max_key_bytes) && r.bytes(t.signature, l.max_signature_bytes);
 }
@@ -204,6 +219,7 @@ bool readProposal(Reader& r, GovernanceProposal& p, const Limits& l) {
     if (p.kind == GovernanceKind::ParamChange) {
         std::uint64_t count = 0;
         if (!r.varint(count) || count == 0 || count > 256) return false;
+        if (count > r.remaining()) return false;
         p.changes.resize(count);
         for (auto& c : p.changes) {
             std::uint64_t id = 0;
@@ -463,43 +479,27 @@ bool decode(const Bytes& data, AcceptedRange& out, const Limits& limits, std::st
 
 bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& error) {
     return decodeStrict(data, out, limits, error, [&](Reader& r, Block& b) {
-        std::uint64_t count = 0;
-        if (!expectTag(r, kBlockTag, b.version) || !readHeader(r, b.header, limits) || !r.varint(count) ||
-            count > limits.max_list)
+        // A3.2 N1: each list grows only by the elements actually decoded, so memory follows the
+        // bytes received, not a count claimed by the sender.
+        auto readList = [&](auto& list, std::size_t max_bytes) {
+            std::uint64_t n = 0;
+            if (!r.varint(n) || n > limits.max_list || n > r.remaining()) return false;
+            list.clear();
+            for (std::uint64_t i = 0; i < n; ++i) {
+                Bytes raw;
+                std::string inner;
+                typename std::decay_t<decltype(list)>::value_type item;
+                if (!r.bytes(raw, max_bytes) || !decode(raw, item, limits, inner)) return false;
+                list.push_back(std::move(item));
+            }
+            return true;
+        };
+        if (!expectTag(r, kBlockTag, b.version) || !readHeader(r, b.header, limits) ||
+            !readList(b.ranges, limits.max_list * (limits.max_integer_bytes + 2)) ||
+            !readList(b.new_keys, limits.max_key_bytes + 1024) ||
+            !readList(b.transfers, limits.max_list * 64 + limits.max_key_bytes + limits.max_signature_bytes) ||
+            !readList(b.governance, 4 * limits.max_key_bytes + 2 * limits.max_signature_bytes + 1024))
             return false;
-        b.ranges.resize(count);
-        for (auto& range : b.ranges) {
-            Bytes raw;
-            std::string inner;
-            if (!r.bytes(raw, limits.max_list * (limits.max_integer_bytes + 2)) || !decode(raw, range, limits, inner)) return false;
-        }
-        std::uint64_t key_count = 0;
-        if (!r.varint(key_count) || key_count > limits.max_list) return false;
-        b.new_keys.resize(key_count);
-        for (auto& key : b.new_keys) {
-            Bytes raw;
-            std::string inner;
-            if (!r.bytes(raw, limits.max_key_bytes + 1024) || !decode(raw, key, limits, inner)) return false;
-        }
-        std::uint64_t transfer_count = 0;
-        if (!r.varint(transfer_count) || transfer_count > limits.max_list) return false;
-        b.transfers.resize(transfer_count);
-        for (auto& t : b.transfers) {
-            Bytes raw;
-            std::string inner;
-            if (!r.bytes(raw, limits.max_list * 64 + limits.max_key_bytes + limits.max_signature_bytes) ||
-                !decode(raw, t, limits, inner))
-                return false;
-        }
-        std::uint64_t governance_count = 0;
-        if (!r.varint(governance_count) || governance_count > limits.max_list) return false;
-        b.governance.resize(governance_count);
-        for (auto& g : b.governance) {
-            Bytes raw;
-            std::string inner;
-            if (!r.bytes(raw, 4 * limits.max_key_bytes + 2 * limits.max_signature_bytes + 1024) || !decode(raw, g, limits, inner))
-                return false;
-        }
         std::uint8_t has_prime = 0;
         if (!r.u8(has_prime) || has_prime > 1) return false;
         b.prime.reset();
@@ -511,17 +511,6 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
                 return false;
             b.prime = prime;
         }
-        auto readList = [&](auto& list, std::size_t max_bytes) {
-            std::uint64_t n = 0;
-            if (!r.varint(n) || n > limits.max_list) return false;
-            list.resize(n);
-            for (auto& item : list) {
-                Bytes raw;
-                std::string inner;
-                if (!r.bytes(raw, max_bytes) || !decode(raw, item, limits, inner)) return false;
-            }
-            return true;
-        };
         const std::size_t tx_bytes = 4 * limits.max_text + limits.max_key_bytes + limits.max_signature_bytes + 256;
         return readList(b.ring_commits, tx_bytes) && readList(b.ring_payees, tx_bytes);
     });
