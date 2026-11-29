@@ -276,7 +276,10 @@ private:
         void drop(const Hash256& h);
     };
     WorkCheckLimits workCheckLimits(std::uint64_t height) const;
-    bool applyRingBatch(const RingBatch& batch, bool append, std::string& error);  // verified; replay too
+    // Verified; replay too. B3.8: segments_checked = every group was matched to a signed work whose
+    // segments were checked in full at these positions under the limits in force (applyDecidedRingBatch),
+    // so the segment check is not repeated (the rows are still built from the chain's primes).
+    bool applyRingBatch(const RingBatch& batch, bool append, std::string& error, bool segments_checked = false);
     bool checkGovernanceForm(const GovernanceTx& tx, std::string& error) const;
     bool applyGovernance(const GovernanceTx& tx, std::string& error);
     bool isScheduled(const Hash256& proposal_id) const;

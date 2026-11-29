@@ -370,7 +370,7 @@ bool Engine::applyDecidedRingBatch(const RingBatchValue& value, std::string& err
     }
     if (named.size() != works.size()) { error = "a work is attached that no group names"; return false; }
     (void)h;
-    return applyRingBatch(value.batch, /*append=*/true, error);
+    return applyRingBatch(value.batch, /*append=*/true, error, /*segments_checked=*/true);
 }
 
 bool Engine::checkCertifiedRingBatch(const RingBatch& batch, const std::vector<Hash256>& work_hashes, std::string& error) const {
@@ -387,7 +387,7 @@ bool Engine::applyCertifiedRingBatch(const RingBatch& batch, const std::vector<H
     return applyRingBatch(batch, /*append=*/true, error);
 }
 
-bool Engine::applyRingBatch(const RingBatch& batch, bool append, std::string& error) {
+bool Engine::applyRingBatch(const RingBatch& batch, bool append, std::string& error, bool segments_checked) {
     const std::uint64_t h = height_ + 1;
     if (batch.version != kVersion1) { error = "unsupported ring batch version"; return false; }
     if (batch.network_id != policy_.network_id) { error = "wrong network"; return false; }
@@ -437,7 +437,7 @@ bool Engine::applyRingBatch(const RingBatch& batch, bool append, std::string& er
                 s.start = pos;
                 const auto primes = chainPrimesFrom(pos, s.rows.size() + 1);
                 std::vector<RingPrime> found;
-                if (!checkSegment(r->d, r->unit, r->number, s, primes, limits, found, error)) {
+                if (!segments_checked && !checkSegment(r->d, r->unit, r->number, s, primes, limits, found, error)) {
                     error = where + error;
                     return false;
                 }
