@@ -55,6 +55,9 @@ const std::vector<ParamSpec> kSpecs = {
     // [65] a policy tool (R10): each coefficient of a recorded generator; 4,096 proposed. The upper
     // bound is the decoders' hard bound for ring records (kMaxGeneratorBytes).
     {Param::GeneratorBytes, "generator bytes per coefficient", 1, 1u << 20, 4096},
+    // [66] B3.8, a policy tool (R2): open rings (paused ones included) plus commits not yet settled,
+    // at most. 50 from B3.7; 0 refuses every new commit (as gate 1 closed). Placeholder upper bound.
+    {Param::OpenRingsMax, "open rings at most", 0, 1000000, 50},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }

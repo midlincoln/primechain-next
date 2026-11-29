@@ -199,6 +199,8 @@ private:
                                        std::string& error);
     // B3.4 (engine_rings.cpp), all for the block being sealed (height_ + 1).
     bool checkRingCommitForm(const RingCommit& c, std::string& error) const;
+    std::size_t ringPlaces(std::uint64_t h) const;                     // B3.8: rings + live commits
+    bool openRingsFull(std::uint64_t h, std::string& error) const;     // parameter 66 reached at h
     bool applyRingCommit(const RingCommit& c, std::uint64_t index, std::string& error);
     bool checkRingPayeeForm(const RingPayee& p, std::string& error) const;
     bool applyRingPayee(const RingPayee& p, std::string& error);

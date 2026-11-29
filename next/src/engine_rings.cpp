@@ -22,6 +22,11 @@
 //  - kappa: a commit is refused while the rings opened in the current epoch reach kappa. Commits
 //    already made may still open, so an epoch can exceed kappa by the commits in flight.
 //  - RING_PAYEE takes effect from its own block; the last change in a block counts.
+//  - B3.8, parameter 66 (R2, agreed: open rings at most): a commit is refused on arrival, and not
+//    included, while the open rings plus the unsettled commits reach the limit in force at the next
+//    block. Paused rings count as open; a revealed commit waiting for an earlier one still counts
+//    (it may open a ring); an expired commit (past its window, so it can no longer be revealed),
+//    a forfeited one and a loser free their place. Commits of one block count in block order.
 #include "primechain_next/engine.hpp"
 
 #include "primechain/crypto/signature.hpp"
@@ -56,9 +61,24 @@ bool Engine::checkRingCommitForm(const RingCommit& c, std::string& error) const 
     return checkSigned(ringCommitSigningPayload(c), c.discoverer, c.public_key, c.signature, error);
 }
 
+// B3.8 (parameter 66): rings plus commits that may still open one, for block h.
+std::size_t Engine::ringPlaces(std::uint64_t h) const {
+    std::size_t n = registry_.rings().size();
+    for (const auto& [key, c] : registry_.commits())
+        if (c.revealed || c.expires_after >= h) ++n;
+    return n;
+}
+
+bool Engine::openRingsFull(std::uint64_t h, std::string& error) const {
+    if (ringPlaces(h) < parameterAt(Param::OpenRingsMax, h)) return false;
+    error = "open rings at most (parameter 66) reached";
+    return true;
+}
+
 bool Engine::submitRingCommit(const RingCommit& c, std::string& error) {
     // R2: while gate 1 is closed a commit is rejected on arrival, and nothing is taken.
     if (parameter(Param::RingGateOpen) == 0) { error = "gate 1 is closed: no new rings"; return false; }
+    if (openRingsFull(height_ + 1, error)) return false;  // B3.8: no fee, nothing queued
     if (!checkRingCommitForm(c, error)) return false;
     if (c.nonce <= nonce(c.discoverer)) { error = "nonce already used"; return false; }
     pending_ring_commits_.push_back(c);
@@ -68,6 +88,7 @@ bool Engine::submitRingCommit(const RingCommit& c, std::string& error) {
 bool Engine::applyRingCommit(const RingCommit& c, std::uint64_t index, std::string& error) {
     const std::uint64_t h = height_ + 1;
     if (parameter(Param::RingGateOpen) == 0) { error = "gate 1 is closed: no new rings"; return false; }
+    if (openRingsFull(h, error)) return false;  // B3.8: a proposer must not include it either
     const std::uint64_t epoch = static_cast<std::uint64_t>(parameter(Param::EpochLength));
     const std::uint64_t epoch_start = (h - 1) / epoch * epoch + 1;
     if (registry_.openedSince(epoch_start) >= parameter(Param::RingsPerEpoch)) {

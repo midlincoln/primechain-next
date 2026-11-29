@@ -1,7 +1,7 @@
 // Tests for B3.4: opening rings (RING_COMMIT, RING_REVEAL, deposit, gate 1, kappa, RING_PAYEE,
 // the registry), with restart and replay. Specification: docs/ring-records.md section 2,
 // docs/rings-design.md R2, R3, R5, R6.
-// Usage: primechain-next-ring-open-tests race|rules|payee|governance|persistence
+// Usage: primechain-next-ring-open-tests race|rules|payee|governance|persistence|cap (B3.8: parameter 66)
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
@@ -652,6 +652,108 @@ void governanceTests() {
     std::cout << "ring gate vote: " << checks << " checks passed\n";
 }
 
+// ---------------------------------------------------------------- B3.8: open rings at most (parameter 66)
+GovernanceTx paramVote(const Engine& e, const Val& v, std::uint32_t id, u128 from, u128 to, std::uint64_t sequence) {
+    GovernanceTx t;
+    t.kind = GovernanceTxKind::Vote;
+    t.proposal.network_id = e.policy().network_id;
+    t.proposal.kind = GovernanceKind::ParamChange;
+    t.proposal.changes = {{id, from, to}};
+    t.proposal.expiry_height = e.height() + 20;
+    t.proposal.sequence = sequence;
+    t.proposal.validator_set_digest = e.validatorSetDigest();
+    t.signer_key = v.consensus.key.public_key;
+    t.signature = sign(v.consensus, governanceSigningPayload(t));
+    return t;
+}
+
+void capTests() {
+    std::string error;
+    Policy policy;
+    policy.governance_notice = 2;
+    policy.epoch_length = 1000;
+    policy.parameters[pid(Param::OpenRingsMax)] = 2;
+    const Val v = newVal(policy.network_id);
+    Genesis genesis;
+    genesis.validators.push_back(v.record);
+    World w(policy, genesis, 10);
+    Engine& e = w.e;
+    require(defaultParameters().at(pid(Param::OpenRingsMax)) == 50, "parameter 66 starts at 50");
+    const Secret s7{salt(0x07), kMinus7}, s4{salt(0x04), kMinus4}, s43{salt(0x43), kMinus43}, s5{salt(0x05), kFive};
+    const Secret s7b{salt(0x7b), kMinus7};
+    // 1. Two places: two commits fill them; a third is refused on arrival, with no fee taken.
+    commit(e, makeCommit(e, w.A, s7, w.a_asset));
+    commit(e, makeCommit(e, w.B, s4, w.b_asset));
+    Block b11 = w.next();  // 11
+    require(b11.ring_commits.size() == 2 && e.rings().commits().size() == 2, "two commits fill the two places");
+    const Amount c0 = e.balance(w.C.address, w.c_asset);
+    const std::size_t queued = e.pendingRingCount();
+    require(!e.submitRingCommit(makeCommit(e, w.C, s43, w.c_asset), error) && error.find("parameter 66") != std::string::npos,
+            "a third commit is refused on arrival: " + error);
+    require(e.balance(w.C.address, w.c_asset) == c0 && e.pendingRingCount() == queued && e.nonce(w.C.address) == 0,
+            "the refused commit costs nothing and is not queued");
+    // 2. An opened ring keeps its place (a paused ring too: rings are never closed).
+    reveal(e, makeReveal(11, 0, s7));
+    w.next();  // 12: ring 1 opens; one ring + one sealed commit
+    require(e.rings().rings().size() == 1 && e.rings().commits().size() == 1, "ring 1 open, one commit sealed");
+    require(!e.submitRingCommit(makeCommit(e, w.C, s43, w.c_asset), error), "an open ring keeps its place");
+    // 3. An expired commit frees its place: B's commit (block 11, window 10) can be revealed up to block 21.
+    while (e.height() < 21) {
+        require(!e.submitRingCommit(makeCommit(e, w.C, s43, w.c_asset), error), "still full while B's commit can be revealed");
+        w.next();
+    }
+    require(e.rings().commits().size() == 1, "B's commit is still recorded after block 21");
+    // The next block is 22, in which B's commit can no longer be revealed: its place is free.
+    const RingCommit c43 = makeCommit(e, w.C, s43, w.c_asset);
+    commit(e, c43);
+    // Inclusion: only one place is free, so of two queued commits the proposer includes the first.
+    const RingCommit a5 = makeCommit(e, w.A, s5, w.a_asset);
+    commit(e, a5);
+    Block b22 = w.next();  // 22: B expires, C's commit fills the place, A's is not included
+    require(b22.ring_commits.size() == 1 && b22.ring_commits[0].commitment == c43.commitment,
+            "only the commit that fits is included");
+    require(e.rings().commits().size() == 1 && e.rings().commit(22, 0), "C's commit holds the second place");
+    {   // a block that includes a commit past the limit is invalid
+        std::vector<Block> blocks = e.blocks();
+        blocks.back().ring_commits.push_back(a5);
+        require(!Engine::replay(e.policy(), Genesis{{v.record}}, blocks, e.ringBatches(), error).has_value() &&
+                    error.find("ring commit") != std::string::npos,
+                "a commit past the limit invalidates a block: " + error);
+    }
+    // 4. C's commit opens ring -43: two rings, full.
+    reveal(e, makeReveal(22, 0, s43));
+    w.next();  // 23
+    require(e.rings().rings().size() == 2 && e.rings().commits().empty(), "two rings open: full");
+    require(!e.submitRingCommit(makeCommit(e, w.A, s7b, w.a_asset), error), "full with two open rings");
+    // 5. A vote raises the limit to 4 (after the notice, never retroactive): commits are accepted again.
+    require(e.submitGovernance(paramVote(e, v, pid(Param::OpenRingsMax), 2, 4, 1), error), "vote: " + error);
+    w.next();  // 24: vote included, effective from 26
+    require(!e.submitRingCommit(makeCommit(e, w.A, s5, w.a_asset), error), "25: still the old limit");
+    w.next();  // 25
+    require(e.parameter(Param::OpenRingsMax) == 4 && e.parameterAt(Param::OpenRingsMax, 25) == 2, "the limit is 4 from block 26");
+    // Two commits for the same ring (Q(sqrt 5)): both take a place.
+    const Secret s5b{salt(0x5b), kFive};
+    commit(e, makeCommit(e, w.A, s5, w.a_asset));
+    commit(e, makeCommit(e, w.B, s5b, w.b_asset));
+    require(w.next().ring_commits.size() == 2, "26: two commits fill the third and fourth places");
+    require(!e.submitRingCommit(makeCommit(e, w.C, s4, w.c_asset), error), "full again (two rings, two commits)");
+    // 6. A loser frees its place: both reveal in block 27; A's earlier commit opens the ring, B's loses.
+    reveal(e, makeReveal(26, 0, s5));
+    reveal(e, makeReveal(26, 1, s5b));
+    w.next();  // 27
+    require(e.rings().commits().empty() && e.rings().rings().size() == 3, "ring 3 open, the loser settled");
+    bool lost = false;
+    for (const auto& o : e.lastRingOutcomes()) lost |= o.kind == RingOutcome::Kind::Lost;
+    require(lost, "B's reveal lost to A's earlier commit");
+    commit(e, makeCommit(e, w.C, s4, w.c_asset));
+    require(w.next().ring_commits.size() == 1, "28: the loser's place is free again (one place, one commit)");
+    require(!e.submitRingCommit(makeCommit(e, w.A, s7b, w.a_asset), error), "four places used: full");
+    // 7. Replay reproduces every refusal and inclusion.
+    require(Engine::replay(e.policy(), Genesis{{v.record}}, e.blocks(), e.ringBatches(), error).has_value(),
+            "cap chain replays: " + error);
+    std::cout << "open rings at most: " << checks << " checks passed\n";
+}
+
 // ---------------------------------------------------------------- restart and replay
 void persistenceTests() {
     namespace fs = std::filesystem;
@@ -754,7 +856,8 @@ int main(int argc, char** argv) {
         else if (mode == "payee") payeeTests();
         else if (mode == "governance") governanceTests();
         else if (mode == "persistence") persistenceTests();
-        else throw std::runtime_error("usage: primechain-next-ring-open-tests race|rules|payee|governance|persistence");
+        else if (mode == "cap") capTests();
+        else throw std::runtime_error("usage: primechain-next-ring-open-tests race|rules|payee|governance|persistence|cap");
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "ring open test failed: " << e.what() << '\n';
