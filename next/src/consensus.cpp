@@ -595,14 +595,6 @@ void Node::receive(const Message& message, std::uint32_t from, std::uint64_t now
         }
         return 0;
     };
-    // Submissions are handed to the engine once; rejected ones (e.g. anchored to a tip this node has
-    // not reached yet) are not remembered, so a re-gossiped copy is tried again later.
-    auto submit = [&](const Bytes& encoded, auto&& accept) {
-        const Hash256 h = sha3(encoded);
-        if (submitted_.count(h) || !accept()) return false;
-        submitted_.insert(h);
-        return true;
-    };
     std::string error;
     std::visit(
         [&](const auto& m) {
@@ -630,25 +622,50 @@ void Node::receive(const Message& message, std::uint32_t from, std::uint64_t now
                 decide(m.value, m.certificate, now, out);
             } else if constexpr (std::is_same_v<T, SyncRequest>) {
                 serve(from, m.from, now, out);
-            } else if constexpr (std::is_same_v<T, RangeSubmission>) {
-                if (submit(primechain::next::encode(m), [&] { return engine_.submitRange(m, error); })) propose(now, out);
-            } else if constexpr (std::is_same_v<T, PrimeSubmission>) {
-                if (submit(primechain::next::encode(m), [&] { return engine_.submitPrime(m, error); })) propose(now, out);
-            } else if constexpr (std::is_same_v<T, Transfer>) {
-                submit(primechain::next::encode(m), [&] { return engine_.submitTransfer(m, error); });
-            } else if constexpr (std::is_same_v<T, GovernanceTx>) {
-                submit(primechain::next::encode(m), [&] { return engine_.submitGovernance(m, error); });
-            } else if constexpr (std::is_same_v<T, RingCommit>) {  // B3.4/B3.6 ring traffic
-                submit(primechain::next::encode(m), [&] { return engine_.submitRingCommit(m, error); });
-            } else if constexpr (std::is_same_v<T, RingPayee>) {
-                submit(primechain::next::encode(m), [&] { return engine_.submitRingPayee(m, error); });
-            } else if constexpr (std::is_same_v<T, RingReveal>) {
-                if (submit(primechain::next::encode(m), [&] { return engine_.submitRingReveal(m, error); })) propose(now, out);
-            } else if constexpr (std::is_same_v<T, RingWork>) {
-                if (submit(primechain::next::encode(m), [&] { return engine_.submitRingWork(m, error); })) propose(now, out);
+            } else {  // submissions: ranges, primes, transfers, governance, ring traffic (B3.4/B3.6)
+                submit(message, now, out, error);
             }
         },
         message);
+}
+
+// Submissions are handed to the engine once; refused ones (e.g. anchored to a tip this node has not
+// reached yet) are not remembered, so a re-gossiped copy is tried again later.
+Node::Submitted Node::submit(const Message& message, std::uint64_t now, std::vector<Outgoing>& out, std::string& error) {
+    Submitted result = Submitted::Refused;
+    std::visit(
+        [&](const auto& m) {
+            using T = std::decay_t<decltype(m)>;
+            constexpr bool kRange = std::is_same_v<T, RangeSubmission>, kPrime = std::is_same_v<T, PrimeSubmission>,
+                           kTransfer = std::is_same_v<T, Transfer>, kGovernance = std::is_same_v<T, GovernanceTx>,
+                           kCommit = std::is_same_v<T, RingCommit>, kPayee = std::is_same_v<T, RingPayee>,
+                           kReveal = std::is_same_v<T, RingReveal>, kWork = std::is_same_v<T, RingWork>;
+            if constexpr (kRange || kPrime || kTransfer || kGovernance || kCommit || kPayee || kReveal || kWork) {
+                const Hash256 h = sha3(primechain::next::encode(m));
+                if (submitted_.count(h)) {
+                    result = Submitted::Duplicate;
+                    return;
+                }
+                bool ok = false;
+                if constexpr (kRange) ok = engine_.submitRange(m, error);
+                else if constexpr (kPrime) ok = engine_.submitPrime(m, error);
+                else if constexpr (kTransfer) ok = engine_.submitTransfer(m, error);
+                else if constexpr (kGovernance) ok = engine_.submitGovernance(m, error);
+                else if constexpr (kCommit) ok = engine_.submitRingCommit(m, error);
+                else if constexpr (kPayee) ok = engine_.submitRingPayee(m, error);
+                else if constexpr (kReveal) ok = engine_.submitRingReveal(m, error);
+                else ok = engine_.submitRingWork(m, error);
+                if (!ok) return;
+                submitted_.insert(h);
+                result = Submitted::Accepted;
+                // Ranges, primes, reveals and works can make a value for the open instance.
+                if constexpr (kRange || kPrime || kReveal || kWork) propose(now, out);
+            } else {
+                error = "not a submission";
+            }
+        },
+        message);
+    return result;
 }
 
 // ---------------------------------------------------------------- certificates and decisions

@@ -2,29 +2,13 @@
 // A3.2 N2: the validator program's files (docs/validator-program.md): the config file, key files,
 // the validator record and the genesis file.
 #include "primechain_next/engine.hpp"
+#include "primechain_next/keyfile.hpp"
 
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace primechain::next::validator {
-
-std::string hex(const Bytes& data);
-std::string hex(const Hash256& h);
-bool unhex(const std::string& text, Bytes& out);
-bool randomBytes(std::uint8_t* out, std::size_t n);
-
-// A key file: "PCNXKEY1" || bytes(public) || bytes(secret) || SHA3-256 of what precedes; mode 0600.
-struct KeyPair {
-    Bytes public_key;
-    Bytes secret_key;
-};
-bool writeKeyFile(const std::string& path, const KeyPair& key, std::string& error);  // refuses to overwrite
-bool readKeyFile(const std::string& path, KeyPair& key, std::string& error);
-std::optional<KeyPair> newKey(std::string& error);
-
-// The key ID of a consensus key: the first 8 bytes of sha3 of the key, in hex (16 characters).
-std::string keyId(const Bytes& consensus_key);
 
 struct Endpoint {
     std::string host;  // numeric IPv4 address
@@ -50,6 +34,16 @@ struct Config {
     std::uint64_t dev_miner_chunk{1000};
     std::size_t queue_bytes{32u << 20};   // per peer send queue, at most (bytes)
     std::size_t queue_frames{10000};      // per peer send queue, at most (frames)
+    // A3.2 N3: the public port (miners, wallets). Off unless public_listen is set; 9339 on the real
+    // hosts (rule 5). The per-client limits are parameters 15 and 74-79 (the table, D20); these are
+    // local settings of this validator's event loop (they do not change what anyone may send).
+    std::optional<Endpoint> public_listen;
+    std::size_t public_queue_bytes{16u << 20};  // submissions waiting for their check, in all (bytes)
+    std::size_t public_checks_per_turn{32};     // submissions checked per loop turn, at most
+    std::uint64_t public_check_ms{20};          // and for at most this long per turn
+    std::size_t public_read_bytes{1u << 20};    // bytes read from all public connections per turn
+    std::size_t public_send_bytes{1u << 20};    // replies waiting per public connection, at most
+    std::uint64_t public_idle_ms{120000};       // a public connection silent this long is closed
 };
 // Lines "key = value"; '#' starts a comment. Unknown keys are refused.
 bool readConfig(const std::string& path, Config& out, std::string& error);

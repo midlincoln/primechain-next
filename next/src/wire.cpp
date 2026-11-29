@@ -26,13 +26,18 @@ constexpr std::uint32_t kVarint = 10;
 constexpr std::uint32_t kVoteBytes = 3 * kVarint + 1 + 1 + 32 + kVarint + kVarint + 8192;  // signature <= 8,192 (Limits)
 constexpr std::uint32_t kMaxBuild = 64;
 constexpr std::uint32_t kMaxReason = 256;
-constexpr std::uint32_t kStatusBytes = 5 * kVarint + 2 * 32 + kVarint + kMaxBuild;
+constexpr std::uint32_t kMaxMainInteger = 64;  // Limits::max_integer_bytes
+constexpr std::uint32_t kStatusBytes = 5 * kVarint + 2 * 32 + kVarint + kMaxBuild + 2 * (kVarint + kMaxMainInteger);
 constexpr std::uint32_t kResultBytes = 32 + 1 + kVarint + kMaxReason;
 constexpr std::uint32_t kMaxNetworkId = 256;   // Limits::max_text
 constexpr std::uint32_t kMaxKey = 4096;        // Limits::max_key_bytes
 constexpr std::uint32_t kMaxSignature = 8192;  // Limits::max_signature_bytes
 constexpr std::uint32_t kHelloBytes = kVarint + (2 + kMaxNetworkId) + 32 + (1 + kMaxBuild) + (2 + kMaxKey) + 32;
 constexpr std::uint32_t kAuthBytes = 2 + kMaxSignature;
+constexpr std::uint32_t kAccountRequestBytes = 2 + kMaxNetworkId;
+constexpr std::uint32_t kHoldingBytes = kVarint + (kVarint + kMaxMainInteger) + kVarint + 19;  // amount: 128-bit varint
+constexpr std::uint32_t kAccountBytes = (2 + kMaxNetworkId) + kVarint + 32 + kVarint + 1 + 1 + kVarint +
+                                        static_cast<std::uint32_t>(kMaxHoldings) * kHoldingBytes;
 
 const std::vector<TypeInfo> kTypes = {
     {Type::Proposal, "PROPOSAL", kValidatorLink, LimitSource::ValidatorMessageBytes, 0},
@@ -54,6 +59,8 @@ const std::vector<TypeInfo> kTypes = {
     {Type::StatusRequest, "STATUS_REQUEST", kAll, LimitSource::Fixed, 0},
     {Type::Status, "STATUS", kAll, LimitSource::Fixed, kStatusBytes},
     {Type::SubmissionResult, "SUBMISSION_RESULT", kSubmission, LimitSource::Fixed, kResultBytes},
+    {Type::AccountRequest, "ACCOUNT_REQUEST", kPublicPort, LimitSource::Fixed, kAccountRequestBytes},
+    {Type::Account, "ACCOUNT", kPublicPort, LimitSource::Fixed, kAccountBytes},
 };
 
 std::uint32_t clamp32(u128 v) { return v > 0xffffffffu ? 0xffffffffu : static_cast<std::uint32_t>(v); }
@@ -167,6 +174,24 @@ struct BodyWriter {
         w.varint(s.instance.k);
         w.varint(s.round);
         w.text(s.build);
+        w.integer(s.chain_frontier);
+        w.integer(s.accepted_frontier);
+    }
+    void operator()(const AccountRequest& a) const { w.text(a.address); }
+    void operator()(const Account& a) const {
+        w.text(a.address);
+        w.varint(a.height);
+        w.hash(a.tip);
+        w.varint(a.nonce);
+        w.u8(a.key_registered ? 1 : 0);
+        w.u8(a.truncated ? 1 : 0);
+        w.varint(a.holdings.size());
+        for (const auto& h : a.holdings) {
+            w.varint(h.ring);
+            w.integer(h.asset);
+            w.varint(h.index);
+            w.amount(h.amount);
+        }
     }
     void operator()(const SubmissionResult& s) const {
         w.hash(s.submission);
@@ -336,7 +361,8 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
     case Type::Status: {
         Status s;
         if (!r.varint(s.protocol_version) || !r.hash(s.genesis) || !r.varint(s.height) || !r.hash(s.tip) ||
-            !r.varint(s.instance.h) || !r.varint(s.instance.k) || !r.varint(s.round) || !r.text(s.build, kMaxBuild))
+            !r.varint(s.instance.h) || !r.varint(s.instance.k) || !r.varint(s.round) || !r.text(s.build, kMaxBuild) ||
+            !r.integer(s.chain_frontier) || !r.integer(s.accepted_frontier))
             return fail("bad status");
         return finish(std::move(s));
     }
@@ -358,6 +384,31 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
     case Type::Auth: {
         Auth a;
         if (!r.bytes(a.signature, kMaxSignature)) return fail("bad auth");
+        return finish(std::move(a));
+    }
+    case Type::AccountRequest: {
+        AccountRequest a;
+        if (!r.text(a.address, kMaxNetworkId)) return fail("bad account request");
+        return finish(std::move(a));
+    }
+    case Type::Account: {
+        Account a;
+        std::uint8_t registered = 0, truncated = 0;
+        std::uint64_t count = 0;
+        if (!r.text(a.address, kMaxNetworkId) || !r.varint(a.height) || !r.hash(a.tip) || !r.varint(a.nonce) ||
+            !r.u8(registered) || registered > 1 || !r.u8(truncated) || truncated > 1 || !r.varint(count) ||
+            count > kMaxHoldings || count > r.remaining())
+            return fail("bad account");
+        a.key_registered = registered == 1;
+        a.truncated = truncated == 1;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            AccountHolding h;
+            std::uint64_t index = 0;
+            if (!r.varint(h.ring) || !r.integer(h.asset) || !r.varint(index) || index > UINT32_MAX || !r.amount(h.amount))
+                return fail("bad account holding");
+            h.index = static_cast<std::uint32_t>(index);
+            a.holdings.push_back(std::move(h));
+        }
         return finish(std::move(a));
     }
     case Type::Range: return decodeCanonical<RangeSubmission>(body, out, limits, error);
@@ -458,7 +509,8 @@ Type typeOf(const Message& m) {
                                       Type::BlocksRequest, Type::BlocksChunk, Type::Range,       Type::Prime,
                                       Type::Transfer,  Type::Governance, Type::RingCommit,       Type::RingPayee,
                                       Type::RingReveal, Type::RingWork,  Type::StatusRequest,    Type::Status,
-                                      Type::SubmissionResult, Type::Hello, Type::Auth};
+                                      Type::SubmissionResult, Type::Hello, Type::Auth, Type::AccountRequest,
+                                      Type::Account};
     static_assert(std::size(kOrder) == std::variant_size_v<Message>);
     return kOrder[m.index()];
 }

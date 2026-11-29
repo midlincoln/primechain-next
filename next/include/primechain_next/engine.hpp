@@ -179,6 +179,25 @@ public:
     struct StoreBytes { std::uint64_t blocks{0}, rings{0}, rows{0}; };
     StoreBytes storeBytes() const;  // file sizes, for measurement (zero without persistence)
 
+    // A3.2 N3 (F9): the mempool is revalidated after every decision. Submissions that no longer apply
+    // (anchored to an old tip, stale nonces, ranges behind the accepted frontier, reveals that no longer
+    // match, transfers a voted fee or output limit now refuses, more than [8] waiting) are dropped and
+    // counted here; included ones are not counted. Statistics of this process, not state.
+    struct MempoolDrops {
+        std::uint64_t ranges{0}, primes{0}, transfers{0}, governance{0}, ring_commits{0}, ring_payees{0},
+            ring_reveals{0}, ring_works{0};
+        std::uint64_t total() const {
+            return ranges + primes + transfers + governance + ring_commits + ring_payees + ring_reveals + ring_works;
+        }
+    };
+    const MempoolDrops& mempoolDrops() const { return drops_; }
+    // sha3 of the canonical encoding of every queued submission (the hash SUBMISSION_RESULT names).
+    std::set<Hash256> mempoolHashes() const;
+    std::size_t mempoolCount() const {
+        return pending_.size() + pending_primes_.size() + pending_transfers_.size() + pending_governance_.size() +
+               pendingRingCount() + pending_works_.size();
+    }
+
     // Key registry: each key is stored once (in the block where it is first accepted).
     bool hasKey(const Address& address) const { return keys_.count(address) != 0; }
 
@@ -315,6 +334,7 @@ private:
     std::vector<Transfer> included_transfers_;              // applied for the block being closed
     std::vector<PrimeSubmission> pending_primes_;
     std::vector<GovernanceTx> pending_governance_;
+    MempoolDrops drops_;  // A3.2 N3 (F9), statistics
     std::vector<GovernanceTx> included_governance_;
     struct Tally {
         GovernanceProposal proposal;

@@ -94,6 +94,12 @@ public:
 
     void start(std::uint64_t now, std::vector<Outgoing>& out);
     void receive(const Message& message, std::uint32_t from, std::uint64_t now, std::vector<Outgoing>& out);
+    // A3.2 N3: a submission (range, prime, transfer, governance, ring message) handed to the engine, with
+    // its outcome for the public port's SUBMISSION_RESULT: accepted into the mempool, already handed to
+    // the engine (a duplicate: nothing is done), or refused (`error` says why). receive() does the same
+    // for submissions relayed on validator links.
+    enum class Submitted : std::uint8_t { Accepted, Duplicate, Refused };
+    Submitted submit(const Message& submission, std::uint64_t now, std::vector<Outgoing>& out, std::string& error);
     void tick(std::uint64_t now, std::vector<Outgoing>& out);
     std::optional<std::uint64_t> nextDeadline() const;
 

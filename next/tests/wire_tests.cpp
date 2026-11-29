@@ -442,11 +442,23 @@ std::vector<Sample> samples(const World& w) {
     s.push_back({"ring reveal", makeReveal()});
     s.push_back({"ring work", makeWork(w)});
     s.push_back({"status request", StatusRequest{}});
-    s.push_back({"status", Status{kWireVersion, hashOf(20), 41, hashOf(21), {42, 1}, 3, "5277843abcde"}});
+    s.push_back({"status", Status{kWireVersion, hashOf(20), 41, hashOf(21), {42, 1}, 3, "5277843abcde", Integer(181), Integer(170)}});
     s.push_back({"submission result", SubmissionResult{hashOf(22), ResultCode::Refused, "nonce is not ahead"}});
     // A3.2 N2: the validator-link handshake.
     s.push_back({"hello", Hello{kWireVersion, kNetwork, hashOf(23), "abb27af", w.keys[0], hashOf(24)}});
     s.push_back({"auth", Auth{Bytes(3309, 0x5a)}});
+    // A3.2 N3 (proposed): the account query of the public port.
+    s.push_back({"account request", AccountRequest{"PCaddress-of-a-wallet"}});
+    {
+        Account a{"PCaddress-of-a-wallet", 41, hashOf(25), 7, true, false, {}};
+        a.holdings.push_back({0, Integer(181), 0, Amount(499999)});
+        a.holdings.push_back({3, Integer(181), 1, Amount(12)});
+        s.push_back({"account", a});
+        Account full{"PCfull", 41, hashOf(26), 0, false, true, {}};
+        for (std::size_t i = 0; i < kMaxHoldings; ++i)
+            full.holdings.push_back({UINT64_MAX, (Integer(1) << 511) + Integer(i), UINT32_MAX, Amount::fromRaw(~u128(0))});
+        s.push_back({"account, largest", full});
+    }
     return s;
 }
 
@@ -513,7 +525,7 @@ bool verifySignatures(const World& w, const Message& m) {
 bool isSigned(Type t) {
     switch (t) {
     case Type::SyncRequest: case Type::BlocksRequest: case Type::BlocksChunk: case Type::RingReveal:
-    case Type::StatusRequest: case Type::Status: case Type::SubmissionResult:
+    case Type::StatusRequest: case Type::Status: case Type::SubmissionResult: case Type::AccountRequest: case Type::Account:
     case Type::Hello: case Type::Auth: return false;  // AUTH is checked against both HELLOs of its link (N2)
     default: return true;
     }
@@ -621,6 +633,7 @@ void unitTest() {
                     require(got.value == sent.value && got.phase == sent.phase && got.signer == sent.signer, "vote: " + s.name);
                 } else if constexpr (std::is_same_v<T, RingWork> || std::is_same_v<T, RingReveal> ||
                                      std::is_same_v<T, Status> || std::is_same_v<T, SubmissionResult> ||
+                                     std::is_same_v<T, AccountRequest> || std::is_same_v<T, Account> ||
                                      std::is_same_v<T, BlocksRequest>) {
                     require(got == sent, "equal after transport: " + s.name);
                 } else if constexpr (std::is_same_v<T, BlocksChunk>) {

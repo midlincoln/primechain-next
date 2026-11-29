@@ -66,6 +66,15 @@ enum class Param : std::uint32_t {
     TransfersPerBlock = 49,     // [8] transfers in one block, at most; also bounds its governance txs, ring commits
                                 //     and payees, each list on its own (A3.2 N2); the waiting part is N3
     RangesPerBlock = 50,        // [73] range decisions (accepted ranges) in one block, at most (A3.2 N2)
+    // A3.2 N3, the public port (per client = per IPv4 address; docs/validator-program.md). They do not
+    // change what is valid, but every validator should treat miners and wallets alike, so they are in
+    // the table (D20) like [15].
+    PublicMessagesPerSecond = 51,  // [74] frames per second per client (token bucket, 2 s of burst)
+    PublicBytesPerSecond = 52,     // [75] bytes per second per client (read no faster: TCP backpressure)
+    PublicConnections = 53,        // [76] public connections, at most, in total
+    PublicConnectionsPerIp = 54,   // [77] public connections per client address, at most
+    PublicViolations = 55,         // [78] violations before a client is closed and its address backed off
+    PublicBackoffSeconds = 56,     // [79] seconds a backed-off address is refused
 };
 
 // A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around

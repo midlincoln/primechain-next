@@ -56,6 +56,10 @@ enum class Type : std::uint8_t {
     StatusRequest = 48,
     Status = 49,
     SubmissionResult = 50,
+    // A3.2 N3 (proposed): a wallet's balance query on the public port. The answer is not proven (the
+    // proof-carrying query API is A4); a wallet should ask more than one validator.
+    AccountRequest = 51,
+    Account = 52,
 };
 
 // Where a type is accepted (rule 7), as a bit set. A frame of a type not allowed on the side it
@@ -145,6 +149,9 @@ struct Status {
     consensus::InstanceId instance;  // open instance
     std::uint64_t round{0};
     std::string build;               // build commit (F12), at most 64 bytes
+    // A3.2 N3: what a miner needs to build the next range or prime (main-chain integers, at most 64 bytes)
+    Integer chain_frontier{0};       // the last prime on the chain
+    Integer accepted_frontier{0};    // the last composite accepted in the open block
     bool operator==(const Status&) const = default;
 };
 
@@ -154,6 +161,30 @@ struct SubmissionResult {  // the reply to a submission on the public port
     ResultCode code{ResultCode::Accepted};
     std::string reason;    // at most 256 bytes
     bool operator==(const SubmissionResult&) const = default;
+};
+
+// A3.2 N3 (proposed): an account's state at the validator's tip, unproven (A4 brings proofs).
+struct AccountRequest {
+    Address address;  // at most 256 bytes
+    bool operator==(const AccountRequest&) const = default;
+};
+struct AccountHolding {  // one asset (ring, asset, index) as in a transfer, and the amount owned
+    std::uint64_t ring{0};
+    Integer asset{0};
+    std::uint32_t index{0};
+    Amount amount;
+    bool operator==(const AccountHolding&) const = default;
+};
+constexpr std::size_t kMaxHoldings = 1000;  // per ACCOUNT; more are cut off (truncated = 1)
+struct Account {
+    Address address;
+    std::uint64_t height{0};
+    Hash256 tip{};
+    std::uint64_t nonce{0};      // the last nonce used (the next transfer uses nonce + 1)
+    bool key_registered{false};  // a transfer may leave its public key out once registered
+    bool truncated{false};
+    std::vector<AccountHolding> holdings;  // in asset order, at most kMaxHoldings
+    bool operator==(const Account&) const = default;
 };
 
 // A3.2 N2: the validator-link handshake (docs/validator-program.md). Each side sends HELLO first,
@@ -180,7 +211,7 @@ Bytes linkAuthPayload(const std::string& network_id, const Hash256& genesis, con
 using Message = std::variant<consensus::Proposal, consensus::Vote, consensus::Decision, consensus::SyncRequest,
                              BlocksRequest, BlocksChunk, RangeSubmission, PrimeSubmission, Transfer, GovernanceTx,
                              RingCommit, RingPayee, RingReveal, RingWork, StatusRequest, Status, SubmissionResult,
-                             Hello, Auth>;
+                             Hello, Auth, AccountRequest, Account>;
 Type typeOf(const Message& message);
 
 // ---------------------------------------------------------------- frames

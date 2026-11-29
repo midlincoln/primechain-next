@@ -375,6 +375,8 @@ if(PRIMECHAIN_BUILD_NEXT)
         next/src/rings.cpp
         next/src/consensus_messages.cpp
         next/src/wire.cpp
+        next/src/keyfile.cpp
+        next/src/mining.cpp
     )
     set_target_properties(primechain_next_shared PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_include_directories(primechain_next_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/include ${PRIMECHAIN_GMPXX_INCLUDE})
@@ -469,25 +471,52 @@ if(PRIMECHAIN_BUILD_NEXT)
     target_link_libraries(primechain-next-validator PRIVATE primechain_next)
     target_compile_definitions(primechain-next-validator PRIVATE PRIMECHAIN_NEXT_BUILD="${PRIMECHAIN_NEXT_BUILD}")
     target_compile_options(primechain-next-validator PRIVATE -Wall -Wextra -Wpedantic)
+    # A3.2 N3: the reference miner and wallet (rule 3): the shared library and the public-port client only.
+    add_library(primechain_next_client STATIC next/clients/client.cpp)
+    set_target_properties(primechain_next_client PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(primechain_next_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/clients)
+    target_link_libraries(primechain_next_client PUBLIC primechain_next_shared)
+    target_compile_options(primechain_next_client PRIVATE -Wall -Wextra -Wpedantic)
+    add_executable(primechain-next-miner next/clients/miner.cpp)
+    set_target_properties(primechain-next-miner PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(primechain-next-miner PRIVATE primechain_next_client)
+    target_compile_options(primechain-next-miner PRIVATE -Wall -Wextra -Wpedantic)
+    add_executable(primechain-next-wallet next/clients/wallet.cpp)
+    set_target_properties(primechain-next-wallet PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(primechain-next-wallet PRIVATE primechain_next_client)
+    target_compile_options(primechain-next-wallet PRIVATE -Wall -Wextra -Wpedantic)
     add_executable(primechain-next-net-tests next/tests/net_tests.cpp next/validator/config.cpp)
     set_target_properties(primechain-next-net-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_include_directories(primechain-next-net-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/next/validator)
-    target_link_libraries(primechain-next-net-tests PRIVATE primechain_next)
+    target_link_libraries(primechain-next-net-tests PRIVATE primechain_next primechain_next_client)
     target_compile_options(primechain-next-net-tests PRIVATE -Wall -Wextra -Wpedantic)
-    add_dependencies(primechain-next-net-tests primechain-next-validator)
-    # Ports: 19340 and up on 127.0.0.1, a block of 8 per test (never 8339-8341 or 9339-9341).
+    add_dependencies(primechain-next-net-tests primechain-next-validator primechain-next-miner primechain-next-wallet)
+    # Ports: 19340 and up on 127.0.0.1, a block of 10 per test for validator links, and the public ports
+    # 60 above them (19400 and up) (never 8339-8341 or 9339-9341).
     set(PCNEXT_NET_ARGS $<TARGET_FILE:primechain-next-validator>)
+    set(PCNEXT_PUBLIC_ARGS $<TARGET_FILE:primechain-next-validator> $<TARGET_FILE:primechain-next-miner>
+        $<TARGET_FILE:primechain-next-wallet>)
     add_test(NAME next_net_state COMMAND primechain-next-net-tests state)
-    add_test(NAME next_net_three COMMAND primechain-next-net-tests three ${PCNEXT_NET_ARGS} 19340)
-    add_test(NAME next_net_restart COMMAND primechain-next-net-tests restart ${PCNEXT_NET_ARGS} 19350)
+    add_test(NAME next_net_three COMMAND primechain-next-net-tests three ${PCNEXT_PUBLIC_ARGS} 19340)
+    add_test(NAME next_net_restart COMMAND primechain-next-net-tests restart ${PCNEXT_PUBLIC_ARGS} 19350)
     add_test(NAME next_net_handshake COMMAND primechain-next-net-tests handshake ${PCNEXT_NET_ARGS} 19360)
     add_test(NAME next_net_corrupt COMMAND primechain-next-net-tests corrupt ${PCNEXT_NET_ARGS} 19370)
+    # A3.2 N3: the public port, the reference miner and wallet.
+    add_test(NAME next_net_public COMMAND primechain-next-net-tests public ${PCNEXT_PUBLIC_ARGS} 19440)
+    add_test(NAME next_net_public_flood COMMAND primechain-next-net-tests flood ${PCNEXT_PUBLIC_ARGS} 19450)
+    add_test(NAME next_net_public_limits COMMAND primechain-next-net-tests limits ${PCNEXT_PUBLIC_ARGS} 19460)
+    add_test(NAME next_net_public_caps COMMAND primechain-next-net-tests conncaps ${PCNEXT_PUBLIC_ARGS} 19470)
+    add_test(NAME next_net_public_backoff COMMAND primechain-next-net-tests backoff ${PCNEXT_PUBLIC_ARGS} 19480)
+    add_test(NAME next_net_public_wallet COMMAND primechain-next-net-tests wallet ${PCNEXT_PUBLIC_ARGS} 19490)
+    add_test(NAME next_net_public_mempool COMMAND primechain-next-net-tests mempool)
     # The N1 carry-overs: items per block and the builders' size stop (engine), the ring batch's size stop.
     add_test(NAME next_net_caps COMMAND primechain-next-tests caps)
     add_test(NAME next_net_ring_size COMMAND primechain-next-ring-mine-tests size
              ${CMAKE_CURRENT_SOURCE_DIR}/experiments/ring_issuance/a4_vectors.txt)
     set_tests_properties(next_net_state next_net_three next_net_restart next_net_handshake next_net_corrupt
-                         next_net_caps next_net_ring_size PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+                         next_net_caps next_net_ring_size next_net_public next_net_public_flood next_net_public_limits
+                         next_net_public_caps next_net_public_backoff next_net_public_wallet next_net_public_mempool
+                         PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     # B3.7 measurement programs: built only on request (not in `all`, no ctest entries).
     # See docs/b3.7-measurements.md.
     add_executable(primechain-next-ring-bench EXCLUDE_FROM_ALL next/bench/ring_bench.cpp)

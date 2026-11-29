@@ -2,6 +2,7 @@
 #include "config.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/keyfile.hpp"
 #include "primechain_next/merkle.hpp"
 
 #include <arpa/inet.h>
@@ -17,22 +18,12 @@
 namespace primechain::next::validator {
 
 namespace {
-constexpr char kKeyMagic[8] = {'P', 'C', 'N', 'X', 'K', 'E', 'Y', '1'};
 
 std::string trim(const std::string& s) {
     const auto a = s.find_first_not_of(" \t\r\n");
     if (a == std::string::npos) return "";
     const auto b = s.find_last_not_of(" \t\r\n");
     return s.substr(a, b - a + 1);
-}
-
-bool readText(const std::string& path, std::string& out, std::string& error) {
-    std::ifstream in(path);
-    if (!in) { error = "cannot read " + path + ": " + std::strerror(errno); return false; }
-    std::stringstream ss;
-    ss << in.rdbuf();
-    out = ss.str();
-    return true;
 }
 
 bool parseU64(const std::string& s, std::uint64_t& v) {
@@ -45,116 +36,7 @@ bool parseU64(const std::string& s, std::uint64_t& v) {
     return true;
 }
 
-bool writeNew(const std::string& path, const std::string& data, mode_t mode, std::string& error) {
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
-    if (fd < 0) { error = "cannot create " + path + ": " + std::strerror(errno); return false; }
-    std::size_t done = 0;
-    while (done < data.size()) {
-        const ssize_t n = ::write(fd, data.data() + done, data.size() - done);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            error = "write " + path + ": " + std::strerror(errno);
-            ::close(fd);
-            return false;
-        }
-        done += static_cast<std::size_t>(n);
-    }
-    const bool ok = ::fsync(fd) == 0;
-    ::close(fd);
-    if (!ok) { error = "fsync " + path + ": " + std::strerror(errno); return false; }
-    return true;
-}
 }  // namespace
-
-std::string hex(const Bytes& data) {
-    static const char* digits = "0123456789abcdef";
-    std::string out;
-    out.reserve(data.size() * 2);
-    for (auto b : data) {
-        out.push_back(digits[b >> 4]);
-        out.push_back(digits[b & 15]);
-    }
-    return out;
-}
-
-std::string hex(const Hash256& h) { return hex(Bytes(h.begin(), h.end())); }
-
-bool unhex(const std::string& text, Bytes& out) {
-    out.clear();
-    if (text.size() % 2) return false;
-    auto nibble = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-    for (std::size_t i = 0; i < text.size(); i += 2) {
-        const int a = nibble(text[i]), b = nibble(text[i + 1]);
-        if (a < 0 || b < 0) return false;
-        out.push_back(static_cast<std::uint8_t>(a * 16 + b));
-    }
-    return true;
-}
-
-bool randomBytes(std::uint8_t* out, std::size_t n) {
-    std::size_t done = 0;
-    while (done < n) {
-        const ssize_t got = ::getrandom(out + done, n - done, 0);
-        if (got < 0) {
-            if (errno == EINTR) continue;
-            return false;
-        }
-        done += static_cast<std::size_t>(got);
-    }
-    return true;
-}
-
-std::optional<KeyPair> newKey(std::string& error) {
-    auto pair = primechain::crypto::generateProtocolSignatureKeyPair(error);
-    if (!pair) return std::nullopt;
-    return KeyPair{pair->public_key, pair->private_key};
-}
-
-bool writeKeyFile(const std::string& path, const KeyPair& key, std::string& error) {
-    Writer w;
-    w.bytes(key.public_key);
-    w.bytes(key.secret_key);
-    Bytes data(kKeyMagic, kKeyMagic + 8);
-    data.insert(data.end(), w.data().begin(), w.data().end());
-    const Hash256 h = sha3(data);
-    data.insert(data.end(), h.begin(), h.end());
-    return writeNew(path, std::string(data.begin(), data.end()), 0600, error);
-}
-
-bool readKeyFile(const std::string& path, KeyPair& key, std::string& error) {
-    std::string text;
-    if (!readText(path, text, error)) return false;
-    const Bytes data(text.begin(), text.end());
-    if (data.size() < 8 + 32 || std::memcmp(data.data(), kKeyMagic, 8) != 0) {
-        error = "corrupt key file " + path + ": bad header";
-        return false;
-    }
-    const Bytes body(data.begin(), data.end() - 32);
-    const Hash256 h = sha3(body);
-    if (!std::equal(h.begin(), h.end(), data.end() - 32)) { error = "corrupt key file " + path + ": checksum mismatch"; return false; }
-    const Bytes inner(body.begin() + 8, body.end());
-    Reader r(inner, 64);
-    if (!r.bytes(key.public_key, 1u << 16) || !r.bytes(key.secret_key, 1u << 16) || !r.done()) {
-        error = "corrupt key file " + path + ": bad contents";
-        return false;
-    }
-    struct stat st{};
-    if (::stat(path.c_str(), &st) == 0 && (st.st_mode & 077) != 0) {
-        error = "key file " + path + " is readable by others (mode must be 0600)";
-        return false;
-    }
-    return true;
-}
-
-std::string keyId(const Bytes& consensus_key) {
-    const Hash256 h = sha3(consensus_key);
-    return hex(Bytes(h.begin(), h.begin() + 8));
-}
 
 bool parseEndpoint(const std::string& text, Endpoint& out, std::string& error) {
     const auto colon = text.rfind(':');
@@ -174,7 +56,7 @@ bool readConfig(const std::string& path, Config& out, std::string& error) {
     out = Config{};
     out.path = path;
     std::string text;
-    if (!readText(path, text, error)) return false;
+    if (!readTextFile(path, text, error)) return false;
     std::istringstream in(text);
     std::string line;
     int number = 0;
@@ -223,6 +105,28 @@ bool readConfig(const std::string& path, Config& out, std::string& error) {
         } else if (key == "queue_frames") {
             if (!parseU64(value, n) || n < 16) return bad("bad queue_frames (at least 16)");
             out.queue_frames = n;
+        } else if (key == "public_listen") {
+            Endpoint e;
+            if (!parseEndpoint(value, e, error)) return bad(error);
+            out.public_listen = e;
+        } else if (key == "public_queue_bytes") {
+            if (!parseU64(value, n) || n < (1u << 20) || n > (1ull << 30)) return bad("bad public_queue_bytes (1 MB - 1 GB)");
+            out.public_queue_bytes = n;
+        } else if (key == "public_checks_per_turn") {
+            if (!parseU64(value, n) || n < 1 || n > 10000) return bad("bad public_checks_per_turn (1 - 10,000)");
+            out.public_checks_per_turn = n;
+        } else if (key == "public_check_ms") {
+            if (!parseU64(value, n) || n < 1 || n > 1000) return bad("bad public_check_ms (1 - 1,000)");
+            out.public_check_ms = n;
+        } else if (key == "public_read_bytes") {
+            if (!parseU64(value, n) || n < (64u << 10) || n > (64u << 20)) return bad("bad public_read_bytes (64 KB - 64 MB)");
+            out.public_read_bytes = n;
+        } else if (key == "public_send_bytes") {
+            if (!parseU64(value, n) || n < (256u << 10) || n > (64u << 20)) return bad("bad public_send_bytes (256 KB - 64 MB)");
+            out.public_send_bytes = n;
+        } else if (key == "public_idle_ms") {
+            if (!parseU64(value, n) || n < 1000 || n > 86400000) return bad("bad public_idle_ms (1 s - 1 day)");
+            out.public_idle_ms = n;
         } else return bad("unknown key '" + key + "'");
     }
     if (out.network_id.empty() || out.data_dir.empty() || out.genesis_path.empty() || !has_listen) {
@@ -234,6 +138,11 @@ bool readConfig(const std::string& path, Config& out, std::string& error) {
     if (v1(out.listen.port)) { error = path + ": ports 8339-8341 belong to v1 and are refused"; return false; }
     for (const auto& p : out.peers)
         if (v1(p.address.port)) { error = path + ": ports 8339-8341 belong to v1 and are refused"; return false; }
+    if (out.public_listen && v1(out.public_listen->port)) { error = path + ": ports 8339-8341 belong to v1 and are refused"; return false; }
+    if (out.public_listen && out.public_listen->port == out.listen.port) {
+        error = path + ": public_listen and listen must be different ports (rule 7)";
+        return false;
+    }
     // Test networks only: an in-process miner (it signs submissions with its own key, miner.key).
     if (out.dev_miner && out.network_id.rfind("test-", 0) != 0) {
         error = path + ": dev_miner is allowed only on networks whose ID starts with 'test-'";
@@ -245,7 +154,7 @@ bool readConfig(const std::string& path, Config& out, std::string& error) {
 bool readGenesisFile(const std::string& path, GenesisFile& out, std::string& error) {
     out = GenesisFile{};
     std::string text;
-    if (!readText(path, text, error)) return false;
+    if (!readTextFile(path, text, error)) return false;
     std::istringstream in(text);
     std::string line;
     int number = 0;
@@ -290,7 +199,7 @@ bool writeGenesisFile(const std::string& path, const GenesisFile& file, std::str
     for (const auto& v : file.genesis.validators) text += "validator " + hex(encode(v)) + "\n";
     for (const auto& [id, value] : file.parameters)
         text += "parameter " + std::to_string(id) + " " + std::to_string(static_cast<std::uint64_t>(value)) + "\n";
-    return writeNew(path, text, 0644, error);
+    return writeNewFile(path, text, 0644, error);
 }
 
 Policy policyFor(const GenesisFile& file) {
@@ -313,7 +222,7 @@ Hash256 genesisHash(const Policy& policy, const Genesis& genesis) {
 
 bool readRecordFile(const std::string& path, ValidatorRecord& out, std::string& error) {
     std::string text;
-    if (!readText(path, text, error)) return false;
+    if (!readTextFile(path, text, error)) return false;
     Bytes raw;
     std::string inner;
     if (!unhex(trim(text), raw) || !decode(raw, out, Limits{}, inner)) {

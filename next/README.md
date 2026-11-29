@@ -21,7 +21,9 @@ The core engine for PrimeChain Next, built from `docs/main-chain-design.md`
 | `consensus_messages.hpp/.cpp` | A3.2: the consensus messages (proposal, vote, decision, certificate, value), their canonical encodings and decoders, signing payloads and the certificate check, moved out of `consensus` into the shared library |
 | `wire.hpp/.cpp` | A3.2 N1 wire format: frames, the type table (numbers, sides, size limits from parameters), a codec for every network message (`docs/wire-format.md`) |
 | `durable_file.hpp/.cpp` | A3.2 N2: the validator's consensus state on disk (`consensus.dat`, `certs.dat`), checksummed, refusing to open when corrupt |
-| `../validator/` | A3.2 N2: `primechain-next-validator`, the validator program (subcommands, event loop, validator links, operator socket; `docs/validator-program.md`) |
+| `../validator/` | A3.2 N2: `primechain-next-validator`, the validator program (subcommands, event loop, validator links, operator socket; `docs/validator-program.md`); N3: the public port |
+| `keyfile.hpp/.cpp`, `mining.hpp/.cpp` | A3.2 N3 (shared library): key files and hex helpers (moved from the validator program), small-number main-chain mining (the reference miner and the dev miner) |
+| `../clients/` | A3.2 N3: `primechain-next-miner` and `primechain-next-wallet` and their public-port client (`docs/miner-and-wallet.md`); they link only the shared library |
 
 Two libraries (A3.2 rule 3): `primechain_next_shared` (numbers, codec, merkle, model, parameters,
 rings, consensus messages, wire) is what a miner or wallet links; `primechain_next` (assets,
@@ -635,10 +637,38 @@ worst decode of a single legal validator frame (above) would still fit.
 Not run here: `next_consensus_chain` and `next_consensus_fuzz` (they need a validator pause). The
 other Next suites pass on this branch (see the report).
 
+## A3.2 N3: public port
+
+Branch `a3.2-n3` (from `main` at 0e7f49c), for review. Spec: `docs/validator-program.md` ("The public
+port"), `docs/miner-and-wallet.md`; plan: `docs/a3.2-plan.md`.
+
+- **Public port** in the validator (`public_listen`), public-side types only (rule 7): validator-side
+  frames are refused from their header. Every refusal is answered with SUBMISSION_RESULT.
+- **Per-client limits** (a client is an IPv4 address): [15] message size and 64 pending submissions,
+  and the new parameters [74] frames per second (50), [75] bytes per second (1 MB, enforced by not
+  reading), [76] connections (256), [77] connections per address (8), [78] violations before back-off
+  (6) and [79] back-off (60 s), as v1's `recordClientViolation` but without its loopback exemption.
+- **Separation (F13):** own listener, buffers and queue; per loop turn validator links and deadlines
+  first, then at most 1 MB read and 32 submissions checked in 20 ms, yielding as soon as a validator
+  link has bytes waiting; addresses served round-robin.
+- **Mempool (F9):** what the engine drops after each decision is counted; at most [8] transfers (and as
+  many governance transactions, ring commits and payees) wait; a voted fee or output limit drops what it
+  now refuses.
+- **Relay:** each submission accepted on the public port is sent to the peers once; relayed copies are
+  not relayed again.
+- **Reference miner and wallet** (rule 3: shared library only); ACCOUNT_REQUEST / ACCOUNT (types 51,
+  52, proposed) for balances; STATUS carries the chain and accepted frontiers. `Node::submit` returns a
+  submission's outcome.
+
+Tests: `ctest -R next_net` (the N3 ones are `next_net_public*`; the table and the flood measurements
+are in `docs/validator-program.md`). `next_net_three` and `next_net_restart` now mine with the reference
+miner over the public port.
+
 ## Deferred
 
 - **Monetary layer:** reserves, loans, banks.
-- **A3.2 N3–N6, A3.3:** the public port, catch-up from the block file, the local testnet, deployment (N1, the wire format, and N2, the validator program and its links, are built).
+- **A3.2 N4–N6, A3.3:** catch-up from the block file, the local testnet, deployment (N1, the wire format, N2, the validator program and its links, and N3, the public port with the reference miner and wallet, are built).
+- **Ring mining in the reference miner** (RING_WORK): not in N3.
 - **B3.7 proposals still open** (`docs/b3.7-measurements.md`, section 6): a one-pass restart (6),
   dropping the divisor map (10). Items 1, 3, 4, 5, 7, 9 and 13 are done in B3.8.
 - An incremental state Merkle tree. `state_root` currently hashes one cached

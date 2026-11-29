@@ -4,11 +4,19 @@
 // consensus Node; the Node's durable state is then written and flushed (DurableFile::save) before any
 // message it produced is queued for a peer (rule 4). The Node also saves from its before-decide hook,
 // so the Store never runs ahead of the saved state.
+//
+// A3.2 N3: the public port (miners, wallets). Public connections have their own accept, read and
+// check budgets and their own queues (F13): each loop turn serves consensus deadlines and validator
+// links first, then reads at most `public_read_bytes` from public connections and checks at most
+// `public_checks_per_turn` queued submissions for at most `public_check_ms`, stopping early when a
+// consensus deadline is due. Per-client limits (a client is an IPv4 address) are parameters 15 and
+// 74-79.
 #include "daemon.hpp"
 
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/durable_file.hpp"
 #include "primechain_next/merkle.hpp"
+#include "primechain_next/mining.hpp"
 #include "primechain_next/wire.hpp"
 
 #include <arpa/inet.h>
@@ -21,7 +29,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <set>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -99,45 +109,15 @@ const char* kindName(const consensus::Value& v) {
     return "?";
 }
 
-// ---------------------------------------------------------------- the dev miner's arithmetic (small numbers)
-
-std::uint64_t smallestFactor(std::uint64_t n) {
-    for (std::uint64_t d = 2; d * d <= n; ++d)
-        if (n % d == 0) return d;
-    return n;
-}
-bool isPrime(std::uint64_t n) { return n >= 2 && smallestFactor(n) == n; }
-std::uint64_t nextPrime(std::uint64_t n) {
-    do ++n;
-    while (!isPrime(n));
-    return n;
-}
-std::uint64_t primitiveRoot(std::uint64_t p) {
-    std::vector<std::uint64_t> qs;
-    for (std::uint64_t m = p - 1, d = 2; m > 1; ++d)
-        if (m % d == 0) {
-            qs.push_back(d);
-            while (m % d == 0) m /= d;
-        }
-    for (std::uint64_t a = 2;; ++a) {
-        bool ok = true;
-        for (auto q : qs) {
-            Integer r;
-            mpz_powm_ui(r.get_mpz_t(), Integer(a).get_mpz_t(), (p - 1) / q, Integer(p).get_mpz_t());
-            if (r == 1) { ok = false; break; }
-        }
-        if (ok) return a;
-    }
-}
-
 // ---------------------------------------------------------------- message conversion
 
 std::optional<consensus::Message> toConsensus(const wire::Message& m) {
     return std::visit(
         [](const auto& x) -> std::optional<consensus::Message> {
             using T = std::decay_t<decltype(x)>;
-            if constexpr (std::is_constructible_v<consensus::Message, T> &&
-                          !std::is_same_v<T, wire::Hello> && !std::is_same_v<T, wire::Auth>)
+            if constexpr (std::is_constructible_v<consensus::Message, T> && !std::is_same_v<T, wire::Hello> &&
+                          !std::is_same_v<T, wire::Auth> && !std::is_same_v<T, wire::AccountRequest> &&
+                          !std::is_same_v<T, wire::Account>)
                 return consensus::Message(x);
             else
                 return std::nullopt;
@@ -193,6 +173,64 @@ struct ControlClient {
     std::uint64_t opened{0};
 };
 
+// ---------------------------------------------------------------- the public port (A3.2 N3)
+
+constexpr std::size_t kPublicAcceptPerTurn = 32;
+constexpr std::size_t kPublicLogPerSecond = 20;  // public log lines, at most (a flood must not fill the log)
+constexpr std::size_t kRelayRemembered = 100000;
+
+struct PublicConn {
+    std::uint64_t id{0};
+    int fd{-1};
+    std::uint32_t ip{0};
+    std::string remote;
+    std::uint64_t opened{0}, last_read{0};
+    std::uint8_t head[wire::kHeaderBytes]{};
+    std::size_t head_got{0};
+    wire::Header header;
+    Bytes body;
+    std::size_t body_got{0};
+    std::size_t skip{0};  // body bytes of a refused frame still to discard (its length was sane)
+    std::deque<Bytes> queue;  // replies (bounded: Config::public_send_bytes)
+    std::size_t queued_bytes{0}, front_sent{0};
+    bool dead{false};
+    std::uint64_t frames_in{0};
+};
+
+// A client is its IPv4 address (A3.2 N3): every connection from one address shares its buckets, its
+// pending submissions and its violations. Miner keys could refine this later.
+struct Client {
+    double frames{0}, bytes{0};  // token buckets: [74] frames and [75] bytes per second, 2 s of burst
+    std::uint64_t refilled{0};
+    std::size_t connections{0};
+    std::size_t queued{0};       // submissions waiting for their check
+    std::set<Hash256> pending;   // accepted and still in the mempool ([15]: queued + pending, at most)
+    std::uint64_t violations{0}, last_violation{0}, backoff_until{0};
+};
+
+struct Queued {
+    std::uint64_t conn{0};
+    std::uint32_t ip{0};
+    wire::Header header;
+    Bytes body;  // kept encoded: decoded objects can be ~40 times larger (wire-format.md, Memory)
+    Hash256 hash{};
+    bool submission{true};  // false: an ACCOUNT_REQUEST (queued too: it scans the ledger)
+};
+
+struct PublicStats {
+    std::uint64_t connections{0}, refused_total{0}, refused_per_ip{0}, refused_backoff{0}, closed{0};
+    std::uint64_t frames{0}, refused_frames{0}, rate_limited{0}, pending_limited{0}, busy{0};
+    std::uint64_t violations{0}, backoffs{0};
+    std::uint64_t checked{0}, accepted{0}, duplicates{0}, refused{0}, stale{0}, dropped_gone{0};
+    std::uint64_t relayed{0}, relay_skipped{0}, results{0}, statuses{0}, accounts{0};
+    std::uint64_t turns_cut_count{0}, turns_cut_time{0}, turns_deferred{0}, turns_yielded{0}, released{0};
+};
+
+std::string ipText(std::uint32_t ip) {
+    return std::to_string(ip >> 24) + "." + std::to_string((ip >> 16) & 255) + "." + std::to_string((ip >> 8) & 255) + "." +
+           std::to_string(ip & 255);
+}
+
 class Daemon {
 public:
     explicit Daemon(Config c) : config_(std::move(c)) {}
@@ -221,6 +259,26 @@ private:
     void sendHello(Link& link);
     void mine(std::uint64_t now);
     void serveControl(ControlClient& client);
+    // A3.2 N3: the public port.
+    bool openPublic(std::string& error);
+    std::uint64_t param(Param p) const { return static_cast<std::uint64_t>(node_->engine().parameter(p)); }
+    void refill(Client& c, std::uint64_t now);
+    void acceptPublic(std::uint64_t now);
+    void readPublic(PublicConn& pc, std::uint64_t now, std::size_t& budget);
+    void onPublicFrame(PublicConn& pc, Client& c, std::uint64_t now);
+    void processPublic();
+    void replyPublic(PublicConn& pc, const wire::Message& m);
+    void result(PublicConn& pc, const Hash256& h, wire::ResultCode code, std::string reason);
+    void flushPublic(PublicConn& pc);
+    void closePublic(PublicConn& pc, const std::string& why);
+    void violation(std::uint32_t ip, const std::string& why, std::uint64_t now);
+    bool stale(const consensus::Message& m, const std::string& error) const;
+    void relay(const consensus::Message& m, const Hash256& h, std::vector<Outgoing>& out);
+    void releasePending();
+    bool linksWaiting() const;
+    void publicLog(const std::string& text);
+    wire::Status statusMessage() const;
+    wire::Account accountOf(const Address& address) const;
     std::string statusText() const;
     std::optional<std::uint32_t> validatorIndex(const Bytes& key) const;
     Link* readyLink(std::uint32_t index);
@@ -249,6 +307,19 @@ private:
     std::uint64_t next_mine_{0};
     std::pair<Hash256, std::string> mine_key_{};
     std::optional<consensus::Message> submission_;
+    // public port (A3.2 N3)
+    int public_fd_{-1};
+    wire::Context public_context_;
+    std::map<std::uint64_t, std::unique_ptr<PublicConn>> public_;
+    std::uint64_t next_conn_{1}, read_cursor_{0};
+    std::map<std::uint32_t, Client> clients_;
+    std::map<std::uint32_t, std::deque<Queued>> public_queue_;  // per address, served round-robin
+    std::uint32_t rr_cursor_{0};
+    std::size_t public_queue_bytes_{0}, public_queue_items_{0};
+    std::set<Hash256> relayed_;
+    std::uint64_t relayed_height_{0};
+    PublicStats ps_;
+    std::uint64_t log_second_{0}, log_count_{0};
 };
 
 Daemon::~Daemon() {
@@ -257,6 +328,9 @@ Daemon::~Daemon() {
     for (auto& c : control_clients_)
         if (c.fd >= 0) ::close(c.fd);
     if (listen_fd_ >= 0) ::close(listen_fd_);
+    if (public_fd_ >= 0) ::close(public_fd_);
+    for (auto& [id, pc] : public_)
+        if (pc->fd >= 0) ::close(pc->fd);
     if (control_fd_ >= 0) {
         ::close(control_fd_);
         ::unlink(control_path_.c_str());
@@ -296,6 +370,24 @@ bool Daemon::openListen(std::string& error) {
         return false;
     }
     return setNonBlocking(listen_fd_);
+}
+
+bool Daemon::openPublic(std::string& error) {
+    if (!config_.public_listen) return true;
+    public_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (public_fd_ < 0) { error = std::string("socket: ") + std::strerror(errno); return false; }
+    const int one = 1;
+    ::setsockopt(public_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(config_.public_listen->port);
+    ::inet_pton(AF_INET, config_.public_listen->host.c_str(), &addr.sin_addr);
+    if (::bind(public_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || ::listen(public_fd_, 128) != 0) {
+        error = "cannot listen on the public port " + config_.public_listen->text() + ": " + std::strerror(errno) +
+                " (the port is not changed and nothing else is touched)";
+        return false;
+    }
+    return setNonBlocking(public_fd_);
 }
 
 bool Daemon::openControl(std::string& error) {
@@ -345,7 +437,7 @@ bool Daemon::startup(std::string& error) {
     for (const auto& p : config_.peers) dials_.push_back({p});
 
     // Ports before the (possibly long) restore: a taken port fails at once.
-    if (!openListen(error) || !openControl(error)) return false;
+    if (!openListen(error) || !openPublic(error) || !openControl(error)) return false;
 
     const std::string chain = config_.data_dir + "/chain";
     std::error_code ec;
@@ -391,6 +483,7 @@ bool Daemon::startup(std::string& error) {
     refreshContext();
     logLine(std::string("start build=") + buildCommit() + " network=" + config_.network_id + " genesis=" + hex(genesis_hash_) +
             " key=" + key_id_ + " index=" + std::to_string(*node_->selfIndex()) + " listen=" + config_.listen.text() +
+            " public=" + (config_.public_listen ? config_.public_listen->text() : std::string("off")) +
             " height=" + std::to_string(node_->engine().height()) + " instance=(" + std::to_string(node_->instance().h) + "," +
             std::to_string(node_->instance().k) + ")" + (found ? " restored" : " new"));
     return true;
@@ -407,6 +500,7 @@ void Daemon::refreshContext() {
     const std::uint64_t next = node_->engine().height() + 1;
     if (next == context_height_) return;
     context_ = wire::makeContext(config_.network_id, wire::kValidatorLink, node_->engine().parameters(), next);
+    public_context_ = wire::makeContext(config_.network_id, wire::kPublicPort, node_->engine().parameters(), next);
     context_height_ = next;
 }
 
@@ -425,7 +519,9 @@ void Daemon::logDecisions() {
 // Rule 4: the state is on disk before anything the event produced leaves.
 void Daemon::afterEvent(std::vector<Outgoing>& out) {
     saveState();
+    const std::uint64_t decided_before = decided_;
     logDecisions();
+    if (decided_ != decided_before) releasePending();  // F9: the engine revalidated its mempool
     refreshContext();
     dispatch(out);
     out.clear();
@@ -730,16 +826,9 @@ bool Daemon::onFrame(Link& link, const wire::Message& message, std::uint64_t now
         return false;
     }
     if (std::holds_alternative<wire::StatusRequest>(message)) {
-        wire::Status s;
-        s.genesis = genesis_hash_;
-        s.height = node_->engine().height();
-        s.tip = node_->engine().tip();
-        s.instance = node_->instance();
-        s.round = node_->round();
-        s.build = std::string(buildCommit()).substr(0, 64);
         Bytes frame;
         std::string error;
-        if (wire::encodeFrame(s, context_, frame, error)) enqueue(link, frame);
+        if (wire::encodeFrame(statusMessage(), context_, frame, error)) enqueue(link, frame);
         return !link.dead;
     }
     const auto m = toConsensus(message);
@@ -755,44 +844,476 @@ bool Daemon::onFrame(Link& link, const wire::Message& message, std::uint64_t now
 void Daemon::mine(std::uint64_t now) {
     next_mine_ = now + config_.dev_miner_period_ms;
     const Engine& e = node_->engine();
-    const std::uint64_t accepted = e.acceptedFrontier().get_ui();
     const std::pair<Hash256, std::string> key{e.tip(), e.acceptedFrontier().get_str()};
     if (key != mine_key_ || !submission_) {
         mine_key_ = key;
-        const std::uint64_t p = nextPrime(e.chainFrontier().get_ui());
-        const Address provider = primechain::crypto::addressFromProtocolPublicKey(miner_.public_key);
+        // The same small-number mining as the reference miner (shared library, mining.hpp).
+        const mining::ChainView view{config_.network_id, e.tip(), e.chainFrontier(), e.acceptedFrontier()};
         std::string error;
-        if (accepted + 1 == p) {
-            PrimeSubmission s;
-            s.network_id = config_.network_id;
-            s.anchor = e.tip();
-            s.prime = p;
-            s.witness = primitiveRoot(p);
-            s.provider = provider;
-            s.public_key = miner_.public_key;
-            auto sig = primechain::crypto::signProtocolMessage(miner_.secret_key, primeSigningPayload(s), error);
-            if (!sig) { logLine("dev miner: " + error); return; }
-            s.signature = *sig;
-            submission_ = s;
-        } else {
-            RangeSubmission r;
-            r.network_id = config_.network_id;
-            r.anchor = e.tip();
-            r.start = accepted + 1;
-            r.end = std::min(p - 1, accepted + config_.dev_miner_chunk);
-            for (std::uint64_t n = accepted + 1; n <= r.end.get_ui(); ++n) r.divisors.emplace_back(smallestFactor(n));
-            r.provider = provider;
-            r.public_key = miner_.public_key;
-            auto sig = primechain::crypto::signProtocolMessage(miner_.secret_key, rangeSigningPayload(r), error);
-            if (!sig) { logLine("dev miner: " + error); return; }
-            r.signature = *sig;
-            submission_ = r;
-        }
+        const auto work = mining::nextWork(view, miner_.public_key, miner_.secret_key, config_.dev_miner_chunk, error);
+        if (!work) { logLine("dev miner: " + error); return; }
+        submission_ = std::visit([](const auto& x) { return consensus::Message(x); }, *work);
     }
     std::vector<Outgoing> out;
     node_->receive(*submission_, kLocalSource, now, out);
     out.push_back({std::nullopt, *submission_});  // relayed to the other validators (submissions are V and P)
     afterEvent(out);
+}
+
+// ---------------------------------------------------------------- the public port (A3.2 N3)
+
+void Daemon::publicLog(const std::string& text) {
+    const std::uint64_t second = nowMs() / 1000;
+    if (second != log_second_) {
+        log_second_ = second;
+        log_count_ = 0;
+    }
+    if (++log_count_ <= kPublicLogPerSecond) logLine(text);
+}
+
+wire::Status Daemon::statusMessage() const {
+    const Engine& e = node_->engine();
+    wire::Status s;
+    s.genesis = genesis_hash_;
+    s.height = e.height();
+    s.tip = e.tip();
+    s.instance = node_->instance();
+    s.round = node_->round();
+    s.build = std::string(buildCommit()).substr(0, 64);
+    s.chain_frontier = e.chainFrontier();
+    s.accepted_frontier = e.acceptedFrontier();
+    return s;
+}
+
+// Unproven (A4 brings proof-carrying answers): the owned amount of every asset that has a history,
+// in asset order, at most wire::kMaxHoldings.
+wire::Account Daemon::accountOf(const Address& address) const {
+    const Engine& e = node_->engine();
+    wire::Account a;
+    a.address = address;
+    a.height = e.height();
+    a.tip = e.tip();
+    a.nonce = e.nonce(address);
+    a.key_registered = e.hasKey(address);
+    for (const auto& x : e.assets().movedAssets()) {
+        const Amount owned = e.assets().owned(x, address);
+        if (owned == Amount{}) continue;
+        if (a.holdings.size() >= wire::kMaxHoldings) {
+            a.truncated = true;
+            break;
+        }
+        a.holdings.push_back({x.ring, x.q, x.i, owned});
+    }
+    return a;
+}
+
+// Token buckets: [74] frames and [75] bytes per second, holding 2 s of each (and at least one frame of
+// the largest size the port accepts, so every legal frame can be sent).
+void Daemon::refill(Client& c, std::uint64_t now) {
+    const double fps = static_cast<double>(param(Param::PublicMessagesPerSecond));
+    const double bps = static_cast<double>(param(Param::PublicBytesPerSecond));
+    const double frames_cap = std::max(2 * fps, 1.0);
+    const double bytes_cap = std::max(2 * bps, static_cast<double>(public_context_.limits.max_body + wire::kHeaderBytes));
+    if (c.refilled == 0) {
+        c.frames = frames_cap;
+        c.bytes = bytes_cap;
+    } else if (now > c.refilled) {
+        const double dt = static_cast<double>(now - c.refilled) / 1000.0;
+        c.frames = std::min(frames_cap, c.frames + dt * fps);
+        c.bytes = std::min(bytes_cap, c.bytes + dt * bps);
+    }
+    c.refilled = now;
+}
+
+void Daemon::violation(std::uint32_t ip, const std::string& why, std::uint64_t now) {
+    ++ps_.violations;
+    Client& c = clients_[ip];
+    if (c.backoff_until > now) return;
+    c.last_violation = now;
+    if (++c.violations < param(Param::PublicViolations)) return;
+    // [78] violations: every connection of the address is closed and it is refused for [79] seconds.
+    c.violations = 0;
+    const std::uint64_t seconds = param(Param::PublicBackoffSeconds);
+    c.backoff_until = now + 1000 * seconds;
+    ++ps_.backoffs;
+    logLine("public client " + ipText(ip) + " backed off for " + std::to_string(seconds) + " s after " +
+            std::to_string(param(Param::PublicViolations)) + " violations (last: " + why + ")");
+    for (auto& [id, pc] : public_)
+        if (!pc->dead && pc->ip == ip) closePublic(*pc, "backed off: " + why);
+}
+
+void Daemon::closePublic(PublicConn& pc, const std::string& why) {
+    if (pc.dead) return;
+    pc.dead = true;
+    if (pc.fd >= 0) ::close(pc.fd);
+    pc.fd = -1;
+    pc.queue.clear();
+    pc.queued_bytes = 0;
+    pc.body.clear();
+    pc.body.shrink_to_fit();
+    if (const auto it = clients_.find(pc.ip); it != clients_.end() && it->second.connections > 0) --it->second.connections;
+    ++ps_.closed;
+    publicLog("public closed " + pc.remote + ": " + why);
+}
+
+void Daemon::flushPublic(PublicConn& pc) {
+    while (!pc.dead && !pc.queue.empty()) {
+        const Bytes& f = pc.queue.front();
+        const ssize_t n = ::send(pc.fd, f.data() + pc.front_sent, f.size() - pc.front_sent, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            closePublic(pc, std::string("send: ") + std::strerror(errno));
+            return;
+        }
+        pc.front_sent += static_cast<std::size_t>(n);
+        if (pc.front_sent == f.size()) {
+            pc.queued_bytes -= f.size();
+            pc.queue.pop_front();
+            pc.front_sent = 0;
+        }
+    }
+}
+
+void Daemon::replyPublic(PublicConn& pc, const wire::Message& m) {
+    if (pc.dead) return;
+    Bytes frame;
+    std::string error;
+    if (!wire::encodeFrame(m, public_context_, frame, error)) {
+        publicLog("public reply not sent: " + error);
+        return;
+    }
+    // A client that does not read its replies is closed rather than buffered for (F13: bounded queues).
+    if (pc.queued_bytes + frame.size() > config_.public_send_bytes) {
+        closePublic(pc, "replies not read (" + std::to_string(pc.queued_bytes) + " bytes waiting)");
+        return;
+    }
+    pc.queued_bytes += frame.size();
+    pc.queue.push_back(std::move(frame));
+    flushPublic(pc);
+}
+
+void Daemon::result(PublicConn& pc, const Hash256& h, wire::ResultCode code, std::string reason) {
+    if (reason.size() > 256) reason.resize(256);
+    ++ps_.results;
+    replyPublic(pc, wire::SubmissionResult{h, code, std::move(reason)});
+}
+
+void Daemon::acceptPublic(std::uint64_t now) {
+    for (std::size_t i = 0; i < kPublicAcceptPerTurn; ++i) {
+        sockaddr_in addr{};
+        socklen_t len = sizeof addr;
+        const int fd = ::accept4(public_fd_, reinterpret_cast<sockaddr*>(&addr), &len, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd < 0) return;
+        const std::uint32_t ip = ntohl(addr.sin_addr.s_addr);
+        const std::string remote = ipText(ip) + ":" + std::to_string(ntohs(addr.sin_port));
+        Client& c = clients_[ip];
+        std::string refuse;
+        if (c.backoff_until > now) {
+            refuse = "backed off for repeated violations (" + std::to_string((c.backoff_until - now + 999) / 1000) + " s left)";
+            ++ps_.refused_backoff;
+        } else if (public_.size() >= param(Param::PublicConnections)) {
+            refuse = "too many public connections (parameter 76)";
+            ++ps_.refused_total;
+        } else if (c.connections >= param(Param::PublicConnectionsPerIp)) {
+            refuse = "too many connections from this address (parameter 77)";
+            ++ps_.refused_per_ip;
+        }
+        if (!refuse.empty()) {
+            // One best-effort reply, so the client knows why; then the connection is closed.
+            Bytes frame;
+            std::string error;
+            if (wire::encodeFrame(wire::SubmissionResult{Hash256{}, wire::ResultCode::Busy, refuse}, public_context_, frame, error))
+                (void)!::send(fd, frame.data(), frame.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+            ::close(fd);
+            publicLog("public connection from " + remote + " refused: " + refuse);
+            continue;
+        }
+        const int one = 1;
+        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        auto pc = std::make_unique<PublicConn>();
+        pc->id = next_conn_++;
+        pc->fd = fd;
+        pc->ip = ip;
+        pc->remote = remote;
+        pc->opened = pc->last_read = now;
+        ++c.connections;
+        ++ps_.connections;
+        public_.emplace(pc->id, std::move(pc));
+    }
+}
+
+// Reads what the client's byte bucket and this turn's budget allow: a client over [75] is simply not
+// read (TCP pushes back on it). Frames are checked from their header as on validator links, against
+// the public side (rule 7): a validator-side type is refused from its header.
+void Daemon::readPublic(PublicConn& pc, std::uint64_t now, std::size_t& budget) {
+    Client& c = clients_[pc.ip];
+    refill(c, now);
+    std::uint8_t buffer[kReadChunk];
+    const std::size_t per_connection = public_context_.limits.max_body + wire::kHeaderBytes;  // one largest frame
+    std::size_t total = 0;
+    while (!pc.dead && budget > 0 && total < per_connection) {
+        const std::size_t allowed = std::min({sizeof buffer, budget, per_connection - total, static_cast<std::size_t>(c.bytes)});
+        if (allowed == 0) return;  // throttled
+        const ssize_t n = ::recv(pc.fd, buffer, allowed, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            closePublic(pc, std::string("receive: ") + std::strerror(errno));
+            return;
+        }
+        if (n == 0) {
+            closePublic(pc, "closed by the client");
+            return;
+        }
+        const std::size_t got = static_cast<std::size_t>(n);
+        total += got;
+        budget -= std::min(budget, got);
+        c.bytes -= static_cast<double>(got);
+        pc.last_read = now;
+        std::size_t at = 0;
+        while (at < got && !pc.dead) {
+            if (pc.skip > 0) {  // the body of a refused frame
+                const std::size_t take = std::min(pc.skip, got - at);
+                pc.skip -= take;
+                at += take;
+                continue;
+            }
+            if (pc.head_got < wire::kHeaderBytes) {
+                const std::size_t take = std::min(wire::kHeaderBytes - pc.head_got, got - at);
+                std::memcpy(pc.head + pc.head_got, buffer + at, take);
+                pc.head_got += take;
+                at += take;
+                std::uint32_t length = 0;
+                wire::Refusal r = wire::Refusal::None;
+                if (pc.head_got >= wire::kLengthBytes) r = wire::checkLength(pc.head, public_context_, length);
+                if (r == wire::Refusal::None && pc.head_got == wire::kHeaderBytes) r = wire::checkHeader(pc.head, public_context_, pc.header);
+                // A length below the header or above every public limit, another version or another
+                // network: the stream cannot be trusted further, so the connection is closed.
+                if (r == wire::Refusal::BadLength || r == wire::Refusal::BadVersion || r == wire::Refusal::WrongNetwork ||
+                    (r == wire::Refusal::Oversized && length - wire::kHeaderTail > public_context_.limits.max_body)) {
+                    ++ps_.refused_frames;
+                    result(pc, Hash256{}, wire::ResultCode::Refused, std::string("refused frame: ") + wire::refusalName(r));
+                    violation(pc.ip, std::string("refused frame: ") + wire::refusalName(r), now);
+                    closePublic(pc, std::string("refused frame: ") + wire::refusalName(r));
+                    return;
+                }
+                if (pc.head_got < wire::kHeaderBytes) continue;
+                ++pc.frames_in;
+                ++ps_.frames;
+                std::string refuse;
+                wire::ResultCode code = wire::ResultCode::Refused;
+                if (r != wire::Refusal::None) {
+                    // Unknown type, a type not accepted here (validator-side), or over its type's limit:
+                    // the length is sane, so the body is skipped unread and the stream goes on.
+                    const wire::TypeInfo* info = wire::typeInfo(pc.header.type);
+                    refuse = std::string("refused frame: ") + wire::refusalName(r) + " (" +
+                             (info ? info->name : "type " + std::to_string(pc.header.type)) +
+                             (r == wire::Refusal::WrongSide ? " is not accepted on the public port" : "") + ")";
+                    ++ps_.refused_frames;
+                } else if (c.frames < 1) {
+                    refuse = "rate limit: at most " + std::to_string(param(Param::PublicMessagesPerSecond)) +
+                             " frames per second per client (parameter 74)";
+                    code = wire::ResultCode::Busy;
+                    ++ps_.rate_limited;
+                } else {
+                    c.frames -= 1;
+                }
+                if (!refuse.empty()) {
+                    result(pc, Hash256{}, code, refuse);
+                    violation(pc.ip, refuse, now);
+                    if (pc.dead) return;
+                    pc.head_got = 0;
+                    pc.skip = pc.header.body_bytes;
+                    continue;
+                }
+                pc.body.assign(pc.header.body_bytes, 0);
+                pc.body_got = 0;
+            }
+            if (pc.body_got < pc.body.size()) {
+                const std::size_t take = std::min(pc.body.size() - pc.body_got, got - at);
+                std::memcpy(pc.body.data() + pc.body_got, buffer + at, take);
+                pc.body_got += take;
+                at += take;
+            }
+            if (pc.body_got == pc.body.size()) {
+                onPublicFrame(pc, c, now);
+                pc.head_got = 0;
+                pc.body.clear();
+                pc.body_got = 0;
+            }
+        }
+    }
+}
+
+void Daemon::onPublicFrame(PublicConn& pc, Client& c, std::uint64_t now) {
+    wire::Message m;
+    std::string error;
+    const Hash256 h = sha3(pc.body);
+    const wire::Refusal r = wire::decodeBody(pc.header, pc.body, public_context_, m, error);
+    if (r != wire::Refusal::None) {
+        ++ps_.refused_frames;
+        result(pc, h, wire::ResultCode::Refused, std::string("refused frame: ") + wire::refusalName(r) + " " + error);
+        violation(pc.ip, std::string("refused frame: ") + wire::refusalName(r), now);
+        return;
+    }
+    const auto type = static_cast<wire::Type>(pc.header.type);
+    if (type == wire::Type::StatusRequest) {
+        ++ps_.statuses;
+        replyPublic(pc, statusMessage());
+        return;
+    }
+    const bool account = type == wire::Type::AccountRequest;
+    if (!account && !toConsensus(m)) {  // STATUS, SUBMISSION_RESULT, ACCOUNT: replies, not requests
+        ++ps_.refused_frames;
+        result(pc, h, wire::ResultCode::Refused, std::string(wire::typeInfo(pc.header.type)->name) + " is a reply, not a request");
+        violation(pc.ip, "a reply sent as a request", now);
+        return;
+    }
+    // [15]: pending submissions per client, waiting for their check or accepted and still in the mempool.
+    if (!account && c.queued + c.pending.size() >= param(Param::PendingPerClient)) {
+        ++ps_.pending_limited;
+        result(pc, h, wire::ResultCode::Busy,
+               "pending submissions per client (parameter 15) reached: " + std::to_string(param(Param::PendingPerClient)));
+        violation(pc.ip, "pending submissions over parameter 15", now);
+        return;
+    }
+    if (public_queue_bytes_ + pc.body.size() > config_.public_queue_bytes) {
+        ++ps_.busy;
+        result(pc, h, wire::ResultCode::Busy, "the validator's public queue is full; try again later");
+        return;
+    }
+    public_queue_bytes_ += pc.body.size();
+    ++public_queue_items_;
+    if (!account) ++c.queued;
+    public_queue_[pc.ip].push_back(Queued{pc.id, pc.ip, pc.header, std::move(pc.body), h, !account});
+}
+
+// A refusal an honest client can run into (it raced a decision, or the mempool is full): no violation.
+bool Daemon::stale(const consensus::Message& m, const std::string& error) const {
+    if (error.rfind("busy", 0) == 0) return true;
+    const Engine& e = node_->engine();
+    return std::visit(
+        [&](const auto& x) -> bool {
+            using T = std::decay_t<decltype(x)>;
+            if constexpr (std::is_same_v<T, RangeSubmission>)
+                return x.anchor != e.tip() || x.end <= e.acceptedFrontier() || x.start > e.acceptedFrontier() + 1 ||
+                       error.find("parameter 73") != std::string::npos;
+            else if constexpr (std::is_same_v<T, PrimeSubmission>)
+                return x.anchor != e.tip() || x.prime <= e.chainFrontier() || x.prime > e.acceptedFrontier() + 1;
+            else if constexpr (std::is_same_v<T, Transfer>)
+                return x.nonce <= e.nonce(x.sender);
+            else
+                return false;
+        },
+        m);
+}
+
+// Accepted submissions go to the other validators once (N1 proposal 3): each validator relays only what
+// it accepted from its own public port, never what a peer relayed to it, so with every pair linked one
+// hop reaches all. The set of relayed hashes is cleared at every new block.
+void Daemon::relay(const consensus::Message& m, const Hash256& h, std::vector<Outgoing>& out) {
+    if (node_->engine().height() != relayed_height_ || relayed_.size() >= kRelayRemembered) {
+        relayed_.clear();
+        relayed_height_ = node_->engine().height();
+    }
+    if (!relayed_.insert(h).second) {
+        ++ps_.relay_skipped;
+        return;
+    }
+    ++ps_.relayed;
+    out.push_back({std::nullopt, m});
+}
+
+// F9: after every decision the engine has revalidated its mempool; a client's pending submissions are
+// those still in it.
+void Daemon::releasePending() {
+    bool any = false;
+    for (const auto& [ip, c] : clients_) any = any || !c.pending.empty();
+    if (!any) return;
+    const std::set<Hash256> live = node_->engine().mempoolHashes();
+    for (auto& [ip, c] : clients_)
+        ps_.released += std::erase_if(c.pending, [&](const Hash256& h) { return live.count(h) == 0; });
+}
+
+// F13: true when a validator link has bytes waiting (a zero-timeout poll): public work then yields to
+// the next loop turn, which serves the links first.
+bool Daemon::linksWaiting() const {
+    pollfd fds[32];
+    nfds_t n = 0;
+    for (const auto& l : links_)
+        if (!l->dead && l->state == Link::State::Ready && n < 32) fds[n++] = {l->fd, POLLIN, 0};
+    return n > 0 && ::poll(fds, n, 0) > 0;
+}
+
+// Bounded per turn (F13): at most public_checks_per_turn submissions, for at most public_check_ms,
+// never past a due consensus deadline, and never while a validator link has bytes waiting. Addresses
+// are served round-robin, so one client's backlog does not delay another's.
+void Daemon::processPublic() {
+    if (public_queue_items_ == 0) return;
+    const std::uint64_t start = nowMs();
+    std::vector<Outgoing> out;
+    std::size_t checked = 0;
+    while (public_queue_items_ > 0) {
+        const std::uint64_t now = nowMs();
+        if (checked >= config_.public_checks_per_turn) { ++ps_.turns_cut_count; break; }
+        if (now - start >= config_.public_check_ms) { ++ps_.turns_cut_time; break; }
+        if (const auto d = node_->nextDeadline(); d && *d <= now) { ++ps_.turns_deferred; break; }
+        if (checked > 0 && linksWaiting()) { ++ps_.turns_yielded; break; }
+        auto it = public_queue_.upper_bound(rr_cursor_);
+        if (it == public_queue_.end()) it = public_queue_.begin();
+        rr_cursor_ = it->first;
+        Queued q = std::move(it->second.front());
+        it->second.pop_front();
+        if (it->second.empty()) public_queue_.erase(it);
+        --public_queue_items_;
+        public_queue_bytes_ -= q.body.size();
+        const auto cit = clients_.find(q.ip);
+        if (q.submission && cit != clients_.end() && cit->second.queued > 0) --cit->second.queued;
+        const auto pit = public_.find(q.conn);
+        if (pit == public_.end() || pit->second->dead) {  // the client left: its submission is not checked
+            ++ps_.dropped_gone;
+            continue;
+        }
+        PublicConn& pc = *pit->second;
+        ++checked;
+        ++ps_.checked;
+        wire::Message m;
+        std::string error;
+        if (wire::decodeBody(q.header, q.body, public_context_, m, error) != wire::Refusal::None) {  // a limit changed by vote
+            result(pc, q.hash, wire::ResultCode::Refused, "refused: " + error);
+            continue;
+        }
+        if (!q.submission) {
+            ++ps_.accounts;
+            replyPublic(pc, accountOf(std::get<wire::AccountRequest>(m).address));
+            continue;
+        }
+        const consensus::Message cm = *toConsensus(m);
+        switch (node_->submit(cm, now, out, error)) {
+        case Node::Submitted::Accepted:
+            ++ps_.accepted;
+            if (cit != clients_.end()) cit->second.pending.insert(q.hash);
+            relay(cm, q.hash, out);
+            result(pc, q.hash, wire::ResultCode::Accepted, "");
+            break;
+        case Node::Submitted::Duplicate:
+            ++ps_.duplicates;
+            result(pc, q.hash, wire::ResultCode::Accepted, "already in this validator's mempool");
+            break;
+        case Node::Submitted::Refused:
+            if (stale(cm, error)) {
+                ++ps_.stale;
+                result(pc, q.hash, error.rfind("busy", 0) == 0 ? wire::ResultCode::Busy : wire::ResultCode::Refused, error);
+            } else {
+                ++ps_.refused;
+                result(pc, q.hash, wire::ResultCode::Refused, error);
+                violation(q.ip, "invalid submission: " + error, now);
+            }
+            break;
+        }
+    }
+    if (checked > 0) afterEvent(out);  // rule 4: a proposal the checks produced is saved before it leaves
 }
 
 // ---------------------------------------------------------------- operator socket
@@ -829,6 +1350,57 @@ std::string Daemon::statusText() const {
           << " in=" << l->frames_in << " out=" << l->frames_out << "\n";
     }
     s << "links_ready: " << ready << "\n";
+    // A3.2 N3: the mempool (F9) and the public port.
+    const auto& drops = e.mempoolDrops();
+    s << "mempool: " << e.mempoolCount() << "\n"
+      << "mempool_dropped: " << drops.total() << "\n"
+      << "mempool_dropped_detail: ranges=" << drops.ranges << " primes=" << drops.primes << " transfers=" << drops.transfers
+      << " governance=" << drops.governance << " ring_commits=" << drops.ring_commits << " ring_payees=" << drops.ring_payees
+      << " ring_reveals=" << drops.ring_reveals << " ring_works=" << drops.ring_works << "\n"
+      << "public: " << (config_.public_listen ? config_.public_listen->text() : std::string("off")) << "\n";
+    if (config_.public_listen) {
+        std::size_t open = 0, pending = 0, backed_off = 0;
+        const std::uint64_t now = nowMs();
+        for (const auto& [id, pc] : public_) open += pc->dead ? 0 : 1;
+        for (const auto& [ip, c] : clients_) {
+            pending += c.pending.size();
+            backed_off += c.backoff_until > now ? 1 : 0;
+        }
+        s << "public_connections: " << open << "\n"
+          << "public_clients: " << clients_.size() << "\n"
+          << "public_backed_off: " << backed_off << "\n"
+          << "public_queue: " << public_queue_items_ << "\n"
+          << "public_queue_bytes: " << public_queue_bytes_ << "\n"
+          << "public_pending: " << pending << "\n"
+          << "public_connections_total: " << ps_.connections << "\n"
+          << "public_refused_connections: " << ps_.refused_total << "\n"
+          << "public_refused_per_ip: " << ps_.refused_per_ip << "\n"
+          << "public_refused_backoff: " << ps_.refused_backoff << "\n"
+          << "public_closed: " << ps_.closed << "\n"
+          << "public_frames: " << ps_.frames << "\n"
+          << "public_refused_frames: " << ps_.refused_frames << "\n"
+          << "public_rate_limited: " << ps_.rate_limited << "\n"
+          << "public_pending_limited: " << ps_.pending_limited << "\n"
+          << "public_busy: " << ps_.busy << "\n"
+          << "public_violations: " << ps_.violations << "\n"
+          << "public_backoffs: " << ps_.backoffs << "\n"
+          << "public_checked: " << ps_.checked << "\n"
+          << "public_accepted: " << ps_.accepted << "\n"
+          << "public_duplicates: " << ps_.duplicates << "\n"
+          << "public_refused: " << ps_.refused << "\n"
+          << "public_stale: " << ps_.stale << "\n"
+          << "public_dropped_gone: " << ps_.dropped_gone << "\n"
+          << "public_relayed: " << ps_.relayed << "\n"
+          << "public_relay_skipped: " << ps_.relay_skipped << "\n"
+          << "public_results: " << ps_.results << "\n"
+          << "public_statuses: " << ps_.statuses << "\n"
+          << "public_accounts: " << ps_.accounts << "\n"
+          << "public_released: " << ps_.released << "\n"
+          << "public_turns_cut_count: " << ps_.turns_cut_count << "\n"
+          << "public_turns_cut_time: " << ps_.turns_cut_time << "\n"
+          << "public_turns_deferred: " << ps_.turns_deferred << "\n"
+          << "public_turns_yielded: " << ps_.turns_yielded << "\n";
+    }
     return s.str();
 }
 
@@ -889,6 +1461,19 @@ void Daemon::loop() {
             else if (!l->queue.empty() && now - l->stall_since > kSendStallMs) closeLink(*l, "send stalled");
         }
         std::erase_if(links_, [](const auto& l) { return l->dead; });
+        // A3.2 N3: public connections that stay silent are closed; idle clients are forgotten once any
+        // back-off and the memory of their violations ([79] seconds) are over.
+        for (auto& [id, pc] : public_)
+            if (!pc->dead && now > pc->last_read && now - pc->last_read > config_.public_idle_ms) closePublic(*pc, "idle");
+        std::erase_if(public_, [](const auto& entry) { return entry.second->dead; });
+        if (config_.public_listen) {
+            const std::uint64_t memory = 1000 * param(Param::PublicBackoffSeconds);
+            std::erase_if(clients_, [&](const auto& entry) {
+                const Client& c = entry.second;
+                return c.connections == 0 && c.queued == 0 && c.pending.empty() && c.backoff_until <= now &&
+                       now >= c.last_violation && now - c.last_violation > memory;
+            });
+        }
         std::erase_if(control_clients_, [&](const ControlClient& c) {
             if (c.fd >= 0 && now - c.opened > 2000) ::close(c.fd);
             return c.fd < 0 || now - c.opened > 2000;
@@ -896,6 +1481,7 @@ void Daemon::loop() {
 
         std::uint64_t wake = now + 500;
         if (const auto d = node_->nextDeadline()) wake = std::min(wake, *d);
+        if (public_queue_items_ > 0) wake = now;  // submissions wait for their check
         if (config_.dev_miner) wake = std::min(wake, next_mine_);
         for (const auto& d : dials_)
             if (!d.active && key_id_ < d.peer.key_id) wake = std::min(wake, d.next_attempt);
@@ -911,10 +1497,30 @@ void Daemon::loop() {
             fds.push_back({l->fd, events, 0});
             polled.push_back(l.get());
         }
+        // The public port after everything else (F13): its listener, then its connections. A client
+        // whose byte bucket is empty is not polled for input until it refills.
+        const std::size_t first_public = fds.size();
+        std::vector<PublicConn*> public_polled;
+        if (public_fd_ >= 0) {
+            fds.push_back({public_fd_, POLLIN, 0});
+            for (auto& [id, pc] : public_) {
+                Client& c = clients_[pc->ip];
+                refill(c, now);
+                short events = 0;
+                if (c.bytes >= 1) events |= POLLIN;
+                else wake = std::min(wake, now + 20);
+                if (!pc->queue.empty()) events |= POLLOUT;
+                fds.push_back({pc->fd, events, 0});
+                public_polled.push_back(pc.get());
+            }
+        }
         const int timeout = wake > now ? static_cast<int>(wake - now) : 0;
         const int rc = ::poll(fds.data(), fds.size(), timeout);
         if (rc < 0 && errno != EINTR) throw std::runtime_error(std::string("poll: ") + std::strerror(errno));
-        if (rc <= 0) continue;
+        if (rc <= 0) {
+            if (public_queue_items_ > 0) processPublic();  // it stops at a due consensus deadline itself
+            continue;
+        }
         now = nowMs();
         if (fds[0].revents & POLLIN) accept(now);
         if (fds[1].revents & POLLIN) {
@@ -956,6 +1562,31 @@ void Daemon::loop() {
             if (re & (POLLIN | POLLHUP | POLLERR)) readLink(l, now);
             if (!l.dead && (re & POLLOUT)) flush(l, now);
         }
+        if (public_fd_ < 0) continue;
+        // Public traffic only once validator links are served, and not at all in a turn where a consensus
+        // deadline is already due (it is handled first in the next turn).
+        now = nowMs();
+        if (const auto d = node_->nextDeadline(); d && *d <= now) continue;
+        for (std::size_t i = 0; i < public_polled.size(); ++i) {
+            PublicConn& pc = *public_polled[i];
+            if (!pc.dead && (fds[first_public + 1 + i].revents & POLLOUT)) flushPublic(pc);
+        }
+        // Reads within this turn's budget, starting after the connection served first last time.
+        std::size_t budget = config_.public_read_bytes;
+        const std::size_t count = public_polled.size();
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < count; ++i)
+            if (public_polled[i]->id > read_cursor_) { start = i; break; }
+        for (std::size_t k = 0; k < count && budget > 0; ++k) {
+            const std::size_t i = (start + k) % count;
+            PublicConn& pc = *public_polled[i];
+            if (pc.dead || !(fds[first_public + 1 + i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            if (k > 0 && linksWaiting()) { ++ps_.turns_yielded; break; }  // validator traffic first
+            read_cursor_ = pc.id;
+            readPublic(pc, now, budget);
+        }
+        if (fds[first_public].revents & POLLIN) acceptPublic(now);
+        processPublic();
     }
 }
 

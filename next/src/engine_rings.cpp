@@ -79,6 +79,10 @@ bool Engine::submitRingCommit(const RingCommit& c, std::string& error) {
     // R2: while gate 1 is closed a commit is rejected on arrival, and nothing is taken.
     if (parameter(Param::RingGateOpen) == 0) { error = "gate 1 is closed: no new rings"; return false; }
     if (openRingsFull(height_ + 1, error)) return false;  // B3.8: no fee, nothing queued
+    if (pending_ring_commits_.size() >= parameter(Param::TransfersPerBlock)) {  // A3.2 N3: [8] waiting
+        error = "busy: the mempool holds the most ring commits parameter 8 allows";
+        return false;
+    }
     if (!checkRingCommitForm(c, error)) return false;
     if (c.nonce <= nonce(c.discoverer)) { error = "nonce already used"; return false; }
     pending_ring_commits_.push_back(c);
@@ -137,6 +141,10 @@ bool Engine::checkRingPayeeForm(const RingPayee& p, std::string& error) const {
 }
 
 bool Engine::submitRingPayee(const RingPayee& p, std::string& error) {
+    if (pending_ring_payees_.size() >= parameter(Param::TransfersPerBlock)) {  // A3.2 N3: [8] waiting
+        error = "busy: the mempool holds the most ring payees parameter 8 allows";
+        return false;
+    }
     if (!checkRingPayeeForm(p, error)) return false;
     if (p.nonce <= nonce(registry_.ring(p.ring)->payees.back().second)) { error = "nonce already used"; return false; }
     pending_ring_payees_.push_back(p);

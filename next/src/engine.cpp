@@ -293,7 +293,7 @@ std::optional<AcceptedRange> Engine::decideNextRange() {
     accepted.divisors.assign(chosen.range.divisors.begin() + static_cast<std::ptrdiff_t>(offset.get_ui()),
                              chosen.range.divisors.end());
     applyAccepted(accepted);
-    std::erase_if(pending_, stale);
+    drops_.ranges += std::erase_if(pending_, stale);
     return accepted;
 }
 
@@ -379,6 +379,12 @@ bool Engine::checkTransferForm(const Transfer& t, std::string& error) const {
 }
 
 bool Engine::submitTransfer(const Transfer& t, std::string& error) {
+    // A3.2 N3: at most [8] transfers waiting (rule 6: "transfers per block and waiting"); checked first,
+    // before the signature.
+    if (pending_transfers_.size() >= parameter(Param::TransfersPerBlock)) {
+        error = "busy: the mempool holds the most transfers parameter 8 allows";
+        return false;
+    }
     if (!checkTransferForm(t, error)) return false;
     if (t.nonce <= nonce(t.sender)) { error = "nonce already used"; return false; }
     pending_transfers_.push_back(t);
@@ -444,6 +450,10 @@ bool Engine::checkGovernanceForm(const GovernanceTx& tx, std::string& error) con
 }
 
 bool Engine::submitGovernance(const GovernanceTx& tx, std::string& error) {
+    if (pending_governance_.size() >= parameter(Param::TransfersPerBlock)) {  // A3.2 N3: [8] waiting
+        error = "busy: the mempool holds the most governance transactions parameter 8 allows";
+        return false;
+    }
     if (!checkGovernanceForm(tx, error)) return false;
     pending_governance_.push_back(tx);
     return true;
@@ -1285,8 +1295,27 @@ bool Engine::applyDecidedRange(const RangeSubmission& range, std::string& error)
     const Integer offset = accepted.accepted_start - range.start;
     accepted.divisors.assign(range.divisors.begin() + static_cast<std::ptrdiff_t>(offset.get_ui()), range.divisors.end());
     applyAccepted(accepted);
-    std::erase_if(pending_, [&](const Pending& p) { return p.hash == accepted.submission_hash || p.range.end <= accepted_frontier_; });
+    // F9 (A3.2 N3): queued ranges that end at or below the new accepted frontier no longer apply.
+    std::erase_if(pending_, [&](const Pending& p) {
+        if (p.hash == accepted.submission_hash) return true;
+        if (p.range.end > accepted_frontier_) return false;
+        ++drops_.ranges;
+        return true;
+    });
     return true;
+}
+
+std::set<Hash256> Engine::mempoolHashes() const {
+    std::set<Hash256> out;
+    for (const auto& p : pending_) out.insert(sha3(encode(p.range)));
+    for (const auto& p : pending_primes_) out.insert(sha3(encode(p)));
+    for (const auto& t : pending_transfers_) out.insert(sha3(encode(t)));
+    for (const auto& g : pending_governance_) out.insert(sha3(encode(g)));
+    for (const auto& c : pending_ring_commits_) out.insert(sha3(encode(c)));
+    for (const auto& p : pending_ring_payees_) out.insert(sha3(encode(p)));
+    for (const auto& v : pending_ring_reveals_) out.insert(sha3(encode(v)));
+    for (const auto& w : pending_works_) out.insert(sha3(encode(w.work)));
+    return out;
 }
 
 bool Engine::submitPrime(const PrimeSubmission& s, std::string& error) {
@@ -1346,6 +1375,9 @@ std::optional<Block> Engine::applyDecidedPrime(const PrimeSubmission& prime, con
                                                std::string& error) {
     if (!validatePrime(prime, error)) return std::nullopt;
     if (!prime.public_key.empty() && !registerKey(prime.provider, prime.public_key, error)) return std::nullopt;
+    const std::size_t ranges_waiting = pending_.size();
+    std::size_t primes_waiting = 0;
+    for (const auto& p : pending_primes_) primes_waiting += submissionHash(p) == submissionHash(prime) ? 0 : 1;
     auto block = closeAccepted(acceptedFrom(prime), contents, /*strict=*/true, error);
     if (!block) return std::nullopt;
     if (blockHash(block->header) != contents.header_hash) {  // checked before deciding; a mismatch here is a bug
@@ -1353,32 +1385,57 @@ std::optional<Block> Engine::applyDecidedPrime(const PrimeSubmission& prime, con
         return std::nullopt;
     }
     // Mempool revalidation against the new finalized state (F9): drop what is now included or stale.
+    // A3.2 N3: what is dropped without being included is counted (drops_). Ranges and the other primes
+    // were anchored to the previous tip, so none of them applies any more (closeAccepted cleared them).
+    drops_.ranges += ranges_waiting;
+    drops_.primes += primes_waiting;
     std::set<Hash256> included;
     for (const auto& t : block->transfers) included.insert(sha3(encode(t)));
+    const Amount min_fee = Amount::fromRaw(parameter(Param::MinFee));
+    const u128 max_outputs = parameter(Param::MaxOutputs);
     std::erase_if(pending_transfers_, [&](const Transfer& t) {
-        return included.count(sha3(encode(t))) || t.nonce <= nonce(t.sender);
+        if (included.count(sha3(encode(t)))) return true;
+        // A3.2 N3: a stale nonce, or a form a voted parameter now refuses (no signature check again:
+        // the signature was checked on arrival and does not depend on the parameters).
+        if (t.nonce > nonce(t.sender) && !(t.fee < min_fee) && t.outputs.size() <= max_outputs) return false;
+        ++drops_.transfers;
+        return true;
     });
+    // At most [8] waiting (a vote may have lowered it): the latest arrivals go first.
+    if (const auto cap = static_cast<std::size_t>(parameter(Param::TransfersPerBlock)); pending_transfers_.size() > cap) {
+        drops_.transfers += pending_transfers_.size() - cap;
+        pending_transfers_.resize(cap);
+    }
     std::set<Hash256> included_gov;
     for (const auto& g : block->governance) included_gov.insert(sha3(encode(g)));
     std::erase_if(pending_governance_, [&](const GovernanceTx& g) {
-        return included_gov.count(sha3(encode(g))) ||
-               (g.kind == GovernanceTxKind::Vote && (g.proposal.expiry_height <= height_ || g.proposal.sequence <= last_sequence_)) ||
-               (g.kind == GovernanceTxKind::Ready &&
-                (ready_.count(proposalId(g.proposal)) ||
-                 readyDead(proposalId(g.proposal), g.proposal.expiry_height, g.proposal.sequence, height_ + 1)));
+        if (included_gov.count(sha3(encode(g)))) return true;
+        const bool stale =
+            (g.kind == GovernanceTxKind::Vote && (g.proposal.expiry_height <= height_ || g.proposal.sequence <= last_sequence_)) ||
+            (g.kind == GovernanceTxKind::Ready &&
+             (ready_.count(proposalId(g.proposal)) ||
+              readyDead(proposalId(g.proposal), g.proposal.expiry_height, g.proposal.sequence, height_ + 1)));
+        drops_.governance += stale ? 1 : 0;
+        return stale;
     });
     // B3.4: drop included ring records, stale nonces, and reveals that no longer match.
     std::set<Hash256> included_ring;
     for (const auto& c : block->ring_commits) included_ring.insert(sha3(encode(c)));
     for (const auto& p : block->ring_payees) included_ring.insert(sha3(encode(p)));
     std::erase_if(pending_ring_commits_, [&](const RingCommit& c) {
-        return included_ring.count(sha3(encode(c))) || c.nonce <= nonce(c.discoverer);
+        if (included_ring.count(sha3(encode(c)))) return true;
+        const bool stale = c.nonce <= nonce(c.discoverer);
+        drops_.ring_commits += stale ? 1 : 0;
+        return stale;
     });
     std::erase_if(pending_ring_payees_, [&](const RingPayee& p) {
+        if (included_ring.count(sha3(encode(p)))) return true;
         const RingEntry* r = registry_.ring(p.ring);
-        return included_ring.count(sha3(encode(p))) || !r || p.nonce <= nonce(r->payees.back().second);
+        const bool stale = !r || p.nonce <= nonce(r->payees.back().second);
+        drops_.ring_payees += stale ? 1 : 0;
+        return stale;
     });
-    std::erase_if(pending_ring_reveals_, [&](const RingReveal& v) {  // revealed in a batch, or expired
+    drops_.ring_reveals += std::erase_if(pending_ring_reveals_, [&](const RingReveal& v) {  // revealed in a batch, or expired
         std::string ignored;
         return !matchReveal(v, height_ + 1, ignored);
     });

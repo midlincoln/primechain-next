@@ -89,6 +89,16 @@ const std::vector<ParamSpec> kSpecs = {
     // [73] A3.2 N2 (new, proposed): range decisions per block. 1,000 x 1,024 composites covers any
     // prime gap expected below 2^512 many times over (rule below). Placeholder bounds 16 - 10^6.
     {Param::RangesPerBlock, "ranges per block", 16, 1000000, 1000},
+    // [74]-[79] A3.2 N3 (new, proposed): the public port's per-client limits; a client is an IPv4 address.
+    // 50 frames and 1 MB per second (a miner submits a few per second; 2 s of burst), 256 connections in
+    // all and 8 per address, 6 violations then a 60 s back-off (v1's recordClientViolation: 6 and 60 s).
+    // Placeholder bounds.
+    {Param::PublicMessagesPerSecond, "public frames per second per client", 1, 1000000, 50},
+    {Param::PublicBytesPerSecond, "public bytes per second per client", 64u << 10, 1u << 30, 1u << 20},
+    {Param::PublicConnections, "public connections", 1, 65536, 256},
+    {Param::PublicConnectionsPerIp, "public connections per client address", 1, 65536, 8},
+    {Param::PublicViolations, "public violations before back-off", 1, 1000000, 6},
+    {Param::PublicBackoffSeconds, "public back-off seconds", 1, 86400, 60},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }

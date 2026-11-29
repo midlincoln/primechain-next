@@ -1,15 +1,20 @@
 // Tests for PrimeChain Next A3.2 N2: the validator program and its links (docs/validator-program.md).
-// Usage: primechain-next-net-tests state
-//        primechain-next-net-tests three|restart|handshake|corrupt <validator binary> <first port>
+// A3.2 N3: the public port, the reference miner and the wallet (docs/miner-and-wallet.md).
+// Usage: primechain-next-net-tests state | mempool
+//        primechain-next-net-tests handshake|corrupt <validator binary> <first port>
+//        primechain-next-net-tests three|restart|public|flood|limits|conncaps|backoff|wallet
+//                                  <validator> <miner> <wallet> <first port>
 //
 // `state` runs in process (the durable state file, the deciding record). The other modes start real
 // validator processes on 127.0.0.1, ports <first port> .. +7 (CTest uses 19340 and up; never v1's
 // 8339-8341, never 9339-9341). Each process runs in its own systemd scope with MemoryMax=150M (when
 // `systemd-run --user` works; PCNEXT_NET_NO_SCOPE=1 turns that off). Processes are stopped by the PID
 // this program started, never by name.
+#include "client.hpp"
 #include "config.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/mining.hpp"
 #include "primechain_next/durable_file.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/wire.hpp"
@@ -34,6 +39,9 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <algorithm>
+#include <atomic>
+#include <random>
 #include <thread>
 #include <unistd.h>
 
@@ -45,6 +53,7 @@ namespace crypto = primechain::crypto;
 namespace {
 
 std::size_t checks = 0;
+std::string g_miner, g_wallet;  // A3.2 N3: the reference miner and wallet binaries
 void require(bool condition, const std::string& message) {
     ++checks;
     if (!condition) throw std::runtime_error("FAILED: " + message);
@@ -218,7 +227,16 @@ std::uint64_t num(const std::map<std::string, std::string>& s, const std::string
 
 // ---------------------------------------------------------------- a network of validator processes
 
+// A3.2 N3: how a test network is set up.
+struct NetOptions {
+    bool dev_miner{true};
+    bool public_port{false};
+    std::map<Param, std::uint64_t> parameters;  // genesis starting values
+    std::string extra;                          // more config lines, for every validator
+};
+
 struct Net {
+    NetOptions options;
     std::string binary, root, network;
     std::uint16_t base{0};
     std::size_t n{3};
@@ -227,8 +245,8 @@ struct Net {
     std::vector<Usage> last_usage;
     std::string genesis;
 
-    Net(std::string bin, std::uint16_t first_port, std::string net = "test-n2", std::size_t count = 3)
-        : binary(std::move(bin)), root(tempRoot()), network(std::move(net)), base(first_port), n(count) {
+    Net(std::string bin, std::uint16_t first_port, std::string net = "test-n2", std::size_t count = 3, NetOptions o = {})
+        : options(std::move(o)), binary(std::move(bin)), root(tempRoot()), network(std::move(net)), base(first_port), n(count) {
         for (std::size_t i = 0; i < n; ++i) {
             dirs.push_back(root + "/v" + std::to_string(i));
             const std::string out = root + "/init" + std::to_string(i) + ".txt";
@@ -244,6 +262,11 @@ struct Net {
         for (const auto& d : dirs) args.push_back(d + "/record.txt");
         Proc g = spawnPlain(args, root + "/genesis-out.txt");
         require(waitExit(g, 60) == 0, "genesis file");
+        if (!options.parameters.empty()) {  // starting values (D20), the same for every validator
+            std::ofstream out(genesis, std::ios::app);
+            for (const auto& [id, value] : options.parameters)
+                out << "parameter " << static_cast<std::uint32_t>(id) << " " << value << "\n";
+        }
         for (std::size_t i = 0; i < n; ++i) {
             configs.push_back(root + "/v" + std::to_string(i) + ".conf");
             writeConfig(i);
@@ -274,14 +297,19 @@ struct Net {
         return {pid, log};
     }
     std::uint16_t port(std::size_t i) const { return static_cast<std::uint16_t>(base + i); }
+    // A3.2 N3: public ports 60 above the validator links (19400 and up in CTest).
+    std::uint16_t publicPort(std::size_t i) const { return static_cast<std::uint16_t>(base + 60 + i); }
+    client::Endpoint publicEndpoint(std::size_t i) const { return {"127.0.0.1", publicPort(i)}; }
     void writeConfig(std::size_t i, const std::string& extra = "") {
         std::ostringstream c;
         c << "network = " << network << "\n"
           << "data_dir = " << dirs[i] << "\n"
           << "genesis = " << genesis << "\n"
-          << "listen = 127.0.0.1:" << port(i) << "\n"
-          << "dev_miner = on\n"
-          << "dev_miner_period_ms = 200\n";
+          << "listen = 127.0.0.1:" << port(i) << "\n";
+        if (options.dev_miner) c << "dev_miner = on\n"
+                                 << "dev_miner_period_ms = 200\n";
+        if (options.public_port) c << "public_listen = 127.0.0.1:" << publicPort(i) << "\n";
+        c << options.extra;
         for (std::size_t j = 0; j < n; ++j)
             if (j != i) c << "peer = 127.0.0.1:" << port(j) << " " << ids[j] << "\n";
         c << extra;
@@ -365,13 +393,208 @@ std::vector<std::size_t> allOf(const Net& net) {
     return v;
 }
 
+
+// ---------------------------------------------------------------- A3.2 N3: miner and wallet processes
+
+// The public-port options most tests use: no dev miner, the public port on.
+NetOptions publicNet(std::map<Param, std::uint64_t> parameters = {}) {
+    NetOptions o;
+    o.dev_miner = false;
+    o.public_port = true;
+    o.parameters = std::move(parameters);
+    return o;
+}
+
+// Runs a short tool (keygen, balance, transfer) to completion; its output goes to `out`.
+int runTool(const std::string& binary, const std::vector<std::string>& args, const std::string& out, double timeout_s = 60) {
+    const pid_t pid = ::fork();
+    require(pid >= 0, "fork");
+    if (pid == 0) {
+        const int fd = ::open(out.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) { ::dup2(fd, 1); ::dup2(fd, 2); ::close(fd); }
+        std::vector<std::string> argv{binary};
+        argv.insert(argv.end(), args.begin(), args.end());
+        std::vector<char*> c;
+        for (auto& a : argv) c.push_back(a.data());
+        c.push_back(nullptr);
+        ::execv(c[0], c.data());
+        ::_exit(127);
+    }
+    Proc p{pid, out};
+    const int rc = waitExit(p, timeout_s);
+    if (rc < 0) killHard(p);
+    return rc;
+}
+
+std::string newMinerKey(const Net& net, const std::string& name) {
+    const std::string key = net.root + "/" + name + ".key";
+    require(runTool(g_miner, {"keygen", "--key", key}, net.root + "/" + name + "-keygen.txt") == 0, "miner keygen " + name);
+    return key;
+}
+
+std::string addressOf(const Net& net, const std::string& key) {
+    const std::string out = net.root + "/address.txt";
+    require(runTool(g_wallet, {"address", "--key", key}, out) == 0, "address of " + key);
+    std::string a = slurp(out);
+    while (!a.empty() && (a.back() == '\n' || a.back() == '\r')) a.pop_back();
+    return a;
+}
+
+// The reference miner, connected from `bind` to the public ports of `to` (the first one first).
+Proc startMiner(const Net& net, const std::string& key, const std::string& name, const std::vector<std::size_t>& to,
+                const std::string& bind, const std::vector<std::string>& extra = {}) {
+    std::vector<std::string> args{"mine", "--network", net.network, "--key", key, "--bind", bind, "--period-ms", "100"};
+    for (auto i : to) {
+        args.push_back("--connect");
+        args.push_back("127.0.0.1:" + std::to_string(net.publicPort(i)));
+    }
+    args.insert(args.end(), extra.begin(), extra.end());
+    return spawn(g_miner, args, net.root + "/" + name + ".log");
+}
+
+void stopProc(Proc& p) {  // SIGTERM by the PID we started, then SIGKILL
+    if (p.pid <= 0) return;
+    ::kill(p.pid, SIGTERM);
+    if (waitExit(p, 10) < 0) killHard(p);
+}
+
+std::size_t occurrences(const std::string& text, const std::string& what) {
+    std::size_t c = 0;
+    for (auto at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++c;
+    return c;
+}
+
+// Decision times (UTC seconds, from the log's timestamps) in [from, to).
+double wallSeconds() {
+    timespec ts{};
+    ::clock_gettime(CLOCK_REALTIME, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) / 1e9;
+}
+std::vector<double> decisionTimes(const std::string& log, double from, double to) {
+    std::vector<double> out;
+    std::istringstream in(log);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.find(" decided h=") == std::string::npos || line.size() < 24) continue;
+        std::tm tm{};
+        if (!::strptime(line.substr(0, 19).c_str(), "%Y-%m-%dT%H:%M:%S", &tm)) continue;
+        const double t = static_cast<double>(::timegm(&tm)) + std::atof(line.substr(19, 4).c_str());
+        if (t >= from && t < to) out.push_back(t);
+    }
+    return out;
+}
+struct Intervals {
+    std::size_t decisions{0};
+    double median{0}, mean{0}, p90{0}, max{0};
+    std::string text() const {
+        std::ostringstream o;
+        o << decisions << " decisions, interval median " << median * 1000 << " ms, mean " << mean * 1000 << " ms, p90 "
+          << p90 * 1000 << " ms, max " << max * 1000 << " ms";
+        return o.str();
+    }
+};
+// How long after the first of the others validator `i` decided each instance (its lag), in [from, to).
+std::vector<double> decisionLags(const Net& net, std::size_t i, double from, double to) {
+    std::vector<std::map<std::string, double>> at(net.n);
+    for (std::size_t v = 0; v < net.n; ++v) {
+        std::istringstream in(slurp(net.log(v)));
+        std::string line;
+        while (std::getline(in, line)) {
+            const auto d = line.find(" decided h=");
+            if (d == std::string::npos || line.size() < 24) continue;
+            std::tm tm{};
+            if (!::strptime(line.substr(0, 19).c_str(), "%Y-%m-%dT%H:%M:%S", &tm)) continue;
+            const auto kind = line.find(" kind=", d);
+            at[v][line.substr(d, kind - d)] = static_cast<double>(::timegm(&tm)) + std::atof(line.substr(19, 4).c_str());
+        }
+    }
+    std::vector<double> lags;
+    for (const auto& [id, t] : at[i]) {
+        if (t < from || t >= to) continue;
+        double first = t;
+        for (std::size_t v = 0; v < net.n; ++v)
+            if (v != i && at[v].count(id)) first = std::min(first, at[v].at(id));
+        lags.push_back(t - first);
+    }
+    std::sort(lags.begin(), lags.end());
+    return lags;
+}
+std::string lagText(const std::vector<double>& lags) {
+    if (lags.empty()) return "none";
+    std::ostringstream o;
+    o << "median " << lags[lags.size() / 2] * 1000 << " ms, p90 " << lags[std::min(lags.size() - 1, lags.size() * 9 / 10)] * 1000
+      << " ms, max " << lags.back() * 1000 << " ms";
+    return o.str();
+}
+
+Intervals intervals(const std::vector<double>& t) {
+    Intervals r;
+    r.decisions = t.size();
+    std::vector<double> d;
+    for (std::size_t i = 1; i < t.size(); ++i) d.push_back(t[i] - t[i - 1]);
+    if (d.empty()) return r;
+    std::vector<double> s = d;
+    std::sort(s.begin(), s.end());
+    r.median = s[s.size() / 2];
+    r.p90 = s[std::min(s.size() - 1, s.size() * 9 / 10)];
+    r.max = s.back();
+    for (double x : d) r.mean += x;
+    r.mean /= static_cast<double>(d.size());
+    return r;
+}
+
+// A frame with any header: for refusals the validator must make from the header alone.
+Bytes rawFrame(const std::string& network, std::uint8_t type, const Bytes& body, std::optional<std::uint32_t> length = std::nullopt) {
+    const std::uint32_t len = length ? *length : static_cast<std::uint32_t>(wire::kHeaderTail + body.size());
+    Bytes f;
+    for (int shift = 24; shift >= 0; shift -= 8) f.push_back(static_cast<std::uint8_t>(len >> shift));
+    f.push_back(wire::kWireVersion);
+    const auto tag = wire::networkTag(network);
+    f.insert(f.end(), tag.begin(), tag.end());
+    f.push_back(type);
+    f.insert(f.end(), body.begin(), body.end());
+    return f;
+}
+
+wire::Context publicContext(const Net& net) { return wire::makeContext(net.network, wire::kPublicPort, defaultParameters()); }
+
+// Reads replies for `timeout_s`, or until `want` arrived; false if the validator closed the connection.
+bool replies(client::Connection& c, double timeout_s, std::vector<wire::Message>& got, std::size_t want = SIZE_MAX) {
+    const double until = seconds() + timeout_s;
+    while (got.size() < want) {
+        const double left = until - seconds();
+        if (left <= 0) return true;
+        wire::Message m;
+        std::string error;
+        if (c.receive(m, left, error)) { got.push_back(std::move(m)); continue; }
+        if (!c.connected()) return false;
+    }
+    return true;
+}
+
+std::size_t countResults(const std::vector<wire::Message>& got, wire::ResultCode code, const std::string& reason = "") {
+    std::size_t n = 0;
+    for (const auto& m : got)
+        if (const auto* r = std::get_if<wire::SubmissionResult>(&m); r && r->code == code && r->reason.find(reason) != std::string::npos) ++n;
+    return n;
+}
+std::size_t countStatus(const std::vector<wire::Message>& got) {
+    std::size_t n = 0;
+    for (const auto& m : got) n += std::holds_alternative<wire::Status>(m) ? 1 : 0;
+    return n;
+}
+
 // ---------------------------------------------------------------- three: three processes decide blocks
 
 void threeTest(const std::string& binary, std::uint16_t base) {
     const double t0 = seconds();
-    Net net(binary, base);
+    // A3.2 N3: the blocks are mined by the reference miner over the public port (no dev miner).
+    Net net(binary, base, "test-n2", 3, publicNet());
     for (std::size_t i = 0; i < 3; ++i) net.start(i);
-    require(net.waitHeight(15, 120, allOf(net)), "three validators decide blocks (height 15)");
+    Proc miner = startMiner(net, newMinerKey(net, "miner"), "miner", {0, 1, 2}, "127.0.0.2");
+    require(net.waitHeight(15, 180, allOf(net)), "three validators decide blocks (height 15) mined over the public port");
+    stopProc(miner);
+    require(slurp(net.root + "/miner.log").find(": accepted") != std::string::npos, "the miner's submissions were accepted");
     std::uint64_t h = 0;
     require(net.agree(allOf(net), 30, h), "the three agree on the tip");
     for (std::size_t i = 0; i < 3; ++i) {
@@ -405,8 +628,10 @@ void threeTest(const std::string& binary, std::uint16_t base) {
 
 void restartTest(const std::string& binary, std::uint16_t base) {
     const double t0 = seconds();
-    Net net(binary, base);
+    // A3.2 N3: the reference miner, connected to all three public ports, moves on when its validator dies.
+    Net net(binary, base, "test-n2", 3, publicNet());
     for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    Proc miner = startMiner(net, newMinerKey(net, "miner"), "miner", {0, 1, 2}, "127.0.0.2");
     require(net.waitHeight(8, 120, allOf(net)), "the network runs (height 8)");
     for (std::size_t victim = 0; victim < 3; ++victim) {
         std::vector<std::size_t> others;
@@ -429,6 +654,7 @@ void restartTest(const std::string& binary, std::uint16_t base) {
         std::cout << "  validator " << victim << " killed at height " << before << ", restarted, agreed at " << h << "\n";
         require(slurp(net.log(victim)).find(" restored") != std::string::npos, "the restart restored the saved state");
     }
+    stopProc(miner);
     for (std::size_t i = 0; i < 3; ++i) net.stop(i);
     std::cout << "net restart: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
 }
@@ -902,6 +1128,656 @@ void stateTest() {
     std::cout << "net state: PASS (" << checks << " checks)\n";
 }
 
+
+// ---------------------------------------------------------------- A3.2 N3: public: the miner over the public port
+
+// Three validators and the reference miner, which talks only to validator 0's public port: validator 0
+// relays what it accepts, so every proposer has the work and nearly every decision is in round 0.
+void publicTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n3", 3, publicNet());
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    Proc miner = startMiner(net, newMinerKey(net, "miner"), "miner", {0}, "127.0.0.2");
+    require(net.waitHeight(12, 180, allOf(net)), "three validators decide blocks mined over validator 0's public port (height 12)");
+    std::uint64_t h = 0;
+    require(net.agree(allOf(net), 30, h), "the three agree on the tip");
+    stopProc(miner);
+    const auto s0 = net.status(0), s1 = net.status(1), s2 = net.status(2);
+    require(num(s0, "public_accepted") > 0 && num(s0, "public_relayed") == num(s0, "public_accepted"),
+            "validator 0 accepted the miner's submissions and relayed each once");
+    require(num(s1, "public_accepted") == 0 && num(s2, "public_accepted") == 0 && num(s1, "public_relayed") == 0,
+            "validators 1 and 2 got the work only by relay (and relay nothing further)");
+    require(num(s0, "public_statuses") > 0, "the miner read STATUS");
+    require(num(s0, "public_violations") == 0, "an honest miner causes no violation");
+    // Relay: proposers other than validator 0 had the work, so decisions are in round 0.
+    const std::string log1 = slurp(net.log(1));
+    const std::size_t decided = occurrences(log1, " decided h="), round0 = occurrences(log1, " round=0 ");
+    require(decided >= 10 && round0 * 10 >= decided * 8, "at least 80% of decisions in round 0 (" + std::to_string(round0) + " of " +
+                                                              std::to_string(decided) + ")");
+    // STATUS carries the frontiers a miner needs (the miner's `status` command).
+    {
+        const std::string out = net.root + "/miner-status.txt";
+        require(runTool(g_miner, {"status", "--network", net.network, "--connect", "127.0.0.1:" + std::to_string(net.publicPort(1)),
+                                  "--bind", "127.0.0.2"},
+                        out) == 0,
+                "miner status");
+        const std::string text = slurp(out);
+        require(text.find("chain_frontier: ") != std::string::npos && text.find("accepted_frontier: ") != std::string::npos,
+                "STATUS carries the chain and accepted frontiers");
+    }
+    // Pending submissions are released after their decisions (F9): none is left pending.
+    require(num(net.status(0), "public_pending") <= 1, "pending submissions released after decisions");
+    const std::string mlog = slurp(net.root + "/miner.log");
+    std::cout << "  miner: " << occurrences(mlog, ": accepted") << " accepted, " << occurrences(mlog, ": refused") << " refused (stale), "
+              << occurrences(mlog, ": busy") << " busy; validator 1: " << round0 << " of " << decided << " decisions in round 0\n";
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net public: PASS (" << checks << " checks; height " << h << ", " << seconds() - t0 << " s)\n" << net.usageReport();
+}
+
+// ---------------------------------------------------------------- A3.2 N3: flood
+
+// One machine, one core: the flooder sleeps between bursts (about a third of the CPU at most) and runs
+// for a fixed time, so the test stays bounded. Its network has rate limits and back-off raised so high
+// that they never stop the flood: only the event loop's separation (F13) protects consensus.
+struct Flood {
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> frames{0}, bytes{0}, connects{0}, closed{0};
+};
+
+void floodLoop(const Net& net, Flood& f, const std::string& bind, std::uint32_t seed) {
+    std::mt19937_64 rng(seed);
+    const wire::Context ctx = publicContext(net);
+    std::string error;
+    auto junkKey = newKey(error);
+    if (!junkKey) return;
+    // A correctly built range, anchored to the current tip, whose signature is then broken: the most
+    // expensive junk (divisors checked, then one ML-DSA verification) for a validator to refuse.
+    auto badRange = [&](const wire::Status& s) {
+        mining::ChainView v{net.network, s.tip, s.chain_frontier, s.accepted_frontier};
+        auto w = mining::nextWork(v, junkKey->public_key, junkKey->secret_key, 200, error);
+        if (!w) return Bytes{};
+        wire::Message m = std::visit([](const auto& x) { return wire::Message(x); }, *w);
+        std::visit([](auto& x) {
+            using T = std::decay_t<decltype(x)>;
+            if constexpr (std::is_same_v<T, RangeSubmission> || std::is_same_v<T, PrimeSubmission>) x.signature[7] ^= 0x40;
+        }, m);
+        Bytes out;
+        wire::encodeFrame(m, ctx, out, error);
+        return out;
+    };
+    // The junk is made once (the flooder's CPU goes into sending it, not into making it).
+    std::vector<Bytes> bursts(6);
+    for (int i = 0; i < 50; ++i) {  // 1: validator-side types, votes and proposals with junk bodies
+        Bytes body(200 + rng() % 2000);
+        for (auto& b : body) b = static_cast<std::uint8_t>(rng());
+        const auto f2 = rawFrame(net.network, i % 2 ? 1 : 2, body);
+        bursts[1].insert(bursts[1].end(), f2.begin(), f2.end());
+    }
+    for (int i = 0; i < 20; ++i) {  // 2: undecodable submissions of legal size
+        Bytes body(1000 + rng() % 60000);
+        for (auto& b : body) b = static_cast<std::uint8_t>(rng());
+        const auto f2 = rawFrame(net.network, static_cast<std::uint8_t>(32 + rng() % 8), body);
+        bursts[2].insert(bursts[2].end(), f2.begin(), f2.end());
+    }
+    {
+        const Bytes req = frameOf(wire::StatusRequest{}, ctx);  // 3: status requests at full speed
+        for (int i = 0; i < 500; ++i) bursts[3].insert(bursts[3].end(), req.begin(), req.end());
+    }
+    bursts[4] = rawFrame(net.network, 34, Bytes(1000, 0x11), 64u << 20);  // 4: oversized (closed from 4 bytes)
+    bursts[5].resize(65536);                                               // 5 (and 0 without a range): junk bytes
+    for (auto& b : bursts[5]) b = static_cast<std::uint8_t>(rng());
+    bursts[0] = bursts[5];
+    while (!f.stop) {
+        const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_in local{}, addr{};
+        local.sin_family = addr.sin_family = AF_INET;
+        ::inet_pton(AF_INET, bind.c_str(), &local.sin_addr);
+        addr.sin_port = htons(net.publicPort(0));
+        ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (fd < 0 || ::bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof local) != 0 ||
+            ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) {
+            if (fd >= 0) ::close(fd);
+            sleepMs(20);
+            continue;
+        }
+        ++f.connects;
+        // A fresh anchor for the expensive junk: ask for STATUS on this connection.
+        Bytes range;
+        {
+            Bytes req = frameOf(wire::StatusRequest{}, ctx);
+            (void)!::send(fd, req.data(), req.size(), MSG_NOSIGNAL);
+            Bytes buf;
+            const double until = seconds() + 1;
+            while (seconds() < until && range.empty()) {
+                pollfd p{fd, POLLIN, 0};
+                if (::poll(&p, 1, 50) <= 0) continue;
+                std::uint8_t chunk[4096];
+                const ssize_t n = ::recv(fd, chunk, sizeof chunk, 0);
+                if (n <= 0) break;
+                buf.insert(buf.end(), chunk, chunk + n);
+                while (buf.size() >= 4) {
+                    const std::uint32_t len = (std::uint32_t(buf[0]) << 24) | (std::uint32_t(buf[1]) << 16) | (std::uint32_t(buf[2]) << 8) | buf[3];
+                    if (buf.size() < 4 + len) break;
+                    wire::Message m;
+                    if (wire::decodeFrame(Bytes(buf.begin(), buf.begin() + 4 + len), ctx, m, error) == wire::Refusal::None)
+                        if (const auto* s = std::get_if<wire::Status>(&m)) range = badRange(*s);
+                    buf.erase(buf.begin(), buf.begin() + 4 + len);
+                }
+            }
+        }
+        // Bursts until the validator closes the connection or the flood ends.
+        Bytes many;  // too many submissions: 100 copies of the broken range (each a fresh frame)
+        for (int i = 0; i < 100 && !range.empty(); ++i) many.insert(many.end(), range.begin(), range.end());
+        bool open = true;
+        for (int burst = 0; open && !f.stop; ++burst) {
+            const std::size_t kind = rng() % 6;
+            const Bytes& out = kind == 0 && !many.empty() ? many : bursts[kind];
+            std::size_t done = 0;
+            const double until = seconds() + 0.05;
+            while (done < out.size() && seconds() < until) {
+                const ssize_t n = ::send(fd, out.data() + done, out.size() - done, MSG_NOSIGNAL | MSG_DONTWAIT);
+                if (n > 0) {
+                    done += static_cast<std::size_t>(n);
+                    f.bytes += static_cast<std::uint64_t>(n);
+                    continue;
+                }
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { sleepMs(1); continue; }
+                open = false;
+                break;
+            }
+            f.frames += 1;
+            // Drain replies without reading them carefully (a flooder may not read at all; the validator
+            // then closes it for not reading its replies).
+            std::uint8_t sink[65536];
+            while (::recv(fd, sink, sizeof sink, MSG_DONTWAIT) > 0) {}
+            sleepMs(15);  // CPU bound: a burst, then a pause
+        }
+        ++f.closed;
+        ::close(fd);
+    }
+}
+
+void floodTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    // Limits that never stop the flood (rate, bytes, back-off): what protects consensus is the loop.
+    Net net(binary, base, "test-n3-flood", 3,
+            publicNet({{Param::PublicMessagesPerSecond, 1000000}, {Param::PublicBytesPerSecond, 1u << 30},
+                       {Param::PublicViolations, 1000000}, {Param::PublicConnectionsPerIp, 64}}));
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    // Two honest miners: "pace" on validator 1 (not flooded) keeps consensus fed whatever happens to
+    // validator 0's public port, so the decision interval measures consensus (validator 0 still proposes
+    // in its rounds and votes in every one); "honest" is the second client on validator 0, next to the
+    // flood, whose valid submissions must still get in.
+    Proc pace = startMiner(net, newMinerKey(net, "pace"), "pace", {1}, "127.0.0.2");
+    Proc miner = startMiner(net, newMinerKey(net, "honest"), "honest", {0}, "127.0.0.7", {"--period-ms", "150"});
+    require(net.waitHeight(5, 180, allOf(net)), "the network runs (height 5)");
+    const double window = std::getenv("PCNEXT_FLOOD_SECONDS") ? std::atof(std::getenv("PCNEXT_FLOOD_SECONDS")) : 30;
+    // 1. Baseline: no flood.
+    for (std::size_t i = 0; i < 3; ++i) net.sample(i);
+    std::vector<Usage> u0 = net.last_usage;
+    const std::string honest_log = net.root + "/honest.log";
+    const double b0 = wallSeconds();
+    sleepMs(static_cast<int>(window * 1000));
+    const double b1 = wallSeconds();
+    for (std::size_t i = 0; i < 3; ++i) net.sample(i);
+    std::vector<Usage> u1 = net.last_usage;
+    const std::size_t honest_before = occurrences(slurp(honest_log), ": accepted");
+    const std::size_t honest_offset = slurp(honest_log).size();
+    const Usage tester0 = usageOf(::getpid()), miner0 = usageOf(miner.pid);
+    // 2. The flood: four addresses, each reconnecting as soon as it is closed.
+    Flood flood;
+    std::vector<std::thread> threads;
+    const double f0 = wallSeconds();
+    for (int i = 0; i < 2; ++i)
+        threads.emplace_back([&, i] {
+            const std::string a = "127.0.0." + std::to_string(3 + i);
+            floodLoop(net, flood, a, 1234u + static_cast<std::uint32_t>(i));
+        });
+    std::uint64_t peak_kb = 0;
+    const double until = seconds() + window;
+    while (seconds() < until) {
+        sleepMs(1000);
+        if (net.procs[0].running()) peak_kb = std::max(peak_kb, usageOf(net.procs[0].pid).rss_kb);
+        for (std::size_t i = 0; i < 3; ++i)
+            if (exited(net.procs[i])) throw std::runtime_error("validator " + std::to_string(i) + " died under the flood:\n" + slurp(net.log(i)));
+    }
+    flood.stop = true;
+    for (auto& t : threads) t.join();
+    const double f1 = wallSeconds();
+    for (std::size_t i = 0; i < 3; ++i) net.sample(i);
+    std::vector<Usage> u2 = net.last_usage;
+    const std::size_t honest_during = occurrences(slurp(honest_log), ": accepted") - honest_before;
+    const Usage tester1 = usageOf(::getpid()), miner1 = usageOf(miner.pid);
+    // The honest miner's round trip (submission to its SUBMISSION_RESULT), before and during the flood.
+    auto roundTrips = [&](const std::string& text) {
+        std::vector<double> v;
+        for (auto at = text.find(" ms\n"); at != std::string::npos; at = text.find(" ms\n", at + 1)) {
+            const auto in = text.rfind(" in ", at);
+            if (in != std::string::npos) v.push_back(std::atof(text.substr(in + 4, at - in - 4).c_str()) / 1000.0);
+        }
+        std::sort(v.begin(), v.end());
+        return v;
+    };
+    const std::string hl = slurp(honest_log);
+    const auto rtt_before = roundTrips(hl.substr(0, honest_offset)), rtt_during = roundTrips(hl.substr(honest_offset));
+    sleepMs(2000);
+    stopProc(miner);
+    stopProc(pace);
+    const auto s0 = net.status(0);
+    const Intervals base_iv = intervals(decisionTimes(slurp(net.log(0)), b0, b1));
+    const Intervals flood_iv = intervals(decisionTimes(slurp(net.log(0)), f0, f1));
+    const auto base_lag = decisionLags(net, 0, b0, b1), flood_lag = decisionLags(net, 0, f0, f1);
+    std::cout << "  without flood: " << base_iv.text() << "\n  with flood:    " << flood_iv.text() << "\n"
+              << "  validator 0's decision lag behind the first of the others: without flood " << lagText(base_lag)
+              << "; with flood " << lagText(flood_lag) << "\n"
+              << "  flood: " << flood.connects << " connections, " << flood.frames << " bursts, " << flood.bytes / 1048576.0
+              << " MB sent in " << f1 - f0 << " s\n"
+              << "  validator 0: frames " << num(s0, "public_frames") << ", refused frames " << num(s0, "public_refused_frames")
+              << ", checked " << num(s0, "public_checked") << ", refused submissions " << num(s0, "public_refused")
+              << ", pending-limited " << num(s0, "public_pending_limited") << ", busy " << num(s0, "public_busy") << ", closed "
+              << num(s0, "public_closed") << ", turns cut by count/time/deadline " << num(s0, "public_turns_cut_count") << "/"
+              << num(s0, "public_turns_cut_time") << "/" << num(s0, "public_turns_deferred") << ", yielded to validator links "
+              << num(s0, "public_turns_yielded") << "\n"
+              << "  honest miner: " << honest_before << " accepted before the flood, " << honest_during << " during it; "
+              << "submission round trip before: " << lagText(rtt_before) << "; during: " << lagText(rtt_during) << "\n"
+              << "  CPU during the flood: the flooder (test process) " << (tester1.cpu_s - tester0.cpu_s) / (f1 - f0) * 100
+              << "%, the honest miner " << (miner1.cpu_s - miner0.cpu_s) / (f1 - f0) * 100 << "%\n";
+    for (std::size_t i = 0; i < 3; ++i)
+        std::cout << "  validator " << i << ": CPU " << (u1[i].cpu_s - u0[i].cpu_s) / (b1 - b0) * 100 << "% without, "
+                  << (u2[i].cpu_s - u1[i].cpu_s) / (f1 - f0) * 100 << "% with the flood; RSS " << u2[i].rss_kb / 1024.0
+                  << " MB, peak " << u2[i].peak_kb / 1024.0 << " MB\n";
+    require(flood.connects > 10 && num(s0, "public_refused_frames") > 100, "the flood reached validator 0");
+    require(base_iv.decisions >= 5 && flood_iv.decisions >= 5, "decisions with and without the flood");
+    // Consensus keeps its pace: the median interval (in the flooded validator's own log) at most 1.5 times
+    // (plus 100 ms) the baseline.
+    require(flood_iv.median <= base_iv.median * 1.5 + 0.1,
+            "the decision interval under the flood stays near the baseline (" + std::to_string(flood_iv.median) + " s vs " +
+                std::to_string(base_iv.median) + " s)");
+    require(honest_during > 0, "the honest client's valid submissions still get in during the flood");
+    // The flooded validator itself keeps up: it decides within 250 ms of the others (median).
+    require(!flood_lag.empty() && flood_lag[flood_lag.size() / 2] <= 0.25, "validator 0 keeps up with the others under the flood");
+    std::uint64_t h = 0;
+    require(net.agree(allOf(net), 30, h), "the three agree after the flood");
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net flood: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
+}
+
+// ---------------------------------------------------------------- A3.2 N3: per-client limits
+
+void limitsTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    // One validator (it decides alone), small limits, and no back-off within the test.
+    Net net(binary, base, "test-n3-limits", 1,
+            publicNet({{Param::PendingPerClient, 4}, {Param::PublicMessagesPerSecond, 5},
+                       {Param::PublicBytesPerSecond, 128u << 10}, {Param::PublicViolations, 1000000}}));
+    net.start(0);
+    const wire::Context ctx = publicContext(net);
+    std::string error;
+    // 1. Message size [15]: a RANGE body over 256 KB but within the largest public frame (a reveal) is
+    //    refused from its header, its body skipped, and the connection goes on; a length above every
+    //    public limit closes the connection.
+    {
+        client::Connection c(net.network);
+        require(c.open(net.publicEndpoint(0), "127.0.0.2", 5, error), "connect: " + error);
+        require(c.sendRaw(rawFrame(net.network, 32, Bytes((256u << 10) + 100, 7)), error), "send: " + error);
+        std::vector<wire::Message> got;
+        replies(c, 5, got, 1);
+        require(countResults(got, wire::ResultCode::Refused, "oversized") == 1, "a RANGE over parameter 15 is refused (oversized)");
+        require(c.status(5, error).has_value(), "the connection goes on after a refused frame: " + error);
+        require(c.sendRaw(rawFrame(net.network, 34, Bytes(16, 7), 300u << 10), error), "send");
+        got.clear();
+        require(!replies(c, 5, got) && countResults(got, wire::ResultCode::Refused, "oversized") == 1,
+                "a length above every public limit is refused and the connection closed");
+        std::cout << "  message size: refused (and skipped), or refused and closed\n";
+    }
+    // 2. Validator-side types (rule 7): refused from the header, the connection goes on.
+    {
+        client::Connection c(net.network);
+        require(c.open(net.publicEndpoint(0), "127.0.0.7", 5, error), "connect");
+        std::size_t sent = 0;
+        for (std::uint8_t t : {1, 2, 3, 4, 5, 6, 16, 17}) {
+            require(c.sendRaw(rawFrame(net.network, t, Bytes(100, 1)), error), "send");
+            ++sent;
+        }
+        std::vector<wire::Message> got;
+        replies(c, 5, got, sent);
+        require(countResults(got, wire::ResultCode::Refused, "is not accepted on the public port") == sent,
+                "PROPOSAL, VOTE, DECISION, SYNC_REQUEST, HELLO, AUTH, BLOCKS_* are refused on the public port");
+        require(c.status(5, error).has_value(), "and the connection goes on: " + error);
+        std::cout << "  validator-side types: " << sent << " refused from the header\n";
+    }
+    sleepMs(2500);  // the frame bucket refills
+    // 3. Pending submissions per client [15] = 4. Alice mines a few blocks (the reference miner), then
+    //    sends ten valid transfers with nonces 2..11 in one write: they wait in the mempool (nonce 1 is
+    //    missing), so four are accepted and stay pending, and the other six are refused as busy.
+    {
+        const std::string key_path = newMinerKey(net, "alice");
+        Proc miner = startMiner(net, key_path, "alice-miner", {0}, "127.0.0.8", {"--period-ms", "400", "--height", "5"});
+        require(waitExit(miner, 120) == 0, "Alice mines to height 5");
+        KeyPair alice;
+        require(readKeyFile(key_path, alice, error), "key: " + error);
+        const Address a = crypto::addressFromProtocolPublicKey(alice.public_key);
+        client::Connection probe(net.network);  // queries from another address: this one's frames are counted
+        require(probe.open(net.publicEndpoint(0), "127.0.0.6", 5, error), "connect");
+        const auto account = probe.account(a, 5, error);
+        require(account && !account->holdings.empty() && account->nonce == 0, "Alice's account: " + error);
+        const auto& h = account->holdings.front();
+        Bytes all;
+        for (std::uint64_t nonce = 2; nonce <= 11; ++nonce) {
+            Transfer t;
+            t.network_id = net.network;
+            t.sender = a;
+            t.inputs.push_back({h.asset, Amount(2)});
+            t.outputs.push_back({h.asset, Amount(1), "PCsomeone"});
+            t.fee_asset = h.asset;
+            t.fee = Amount(1);
+            t.nonce = nonce;
+            t.signature = *crypto::signProtocolMessage(alice.secret_key, transferSigningPayload(t), error);
+            const auto f = frameOf(t, ctx);
+            all.insert(all.end(), f.begin(), f.end());
+        }
+        client::Connection c(net.network);
+        require(c.open(net.publicEndpoint(0), "127.0.0.3", 5, error), "connect");
+        require(c.sendRaw(all, error), "send");
+        std::vector<wire::Message> got;
+        replies(c, 10, got, 10);
+        const std::size_t busy = countResults(got, wire::ResultCode::Busy, "parameter 15");
+        const std::size_t accepted = countResults(got, wire::ResultCode::Accepted);
+        require(accepted == 4 && busy == 6, "pending per client: " + std::to_string(accepted) + " accepted, " + std::to_string(busy) +
+                                                " busy");
+        require(num(net.status(0), "public_pending") == 4, "four pending in the status");
+        std::cout << "  pending submissions per client (4): 4 accepted and pending, 6 refused as busy\n";
+    }
+    sleepMs(2500);
+    // 4. Frames per second [74] = 5 (10 of burst): 30 STATUS_REQUESTs at once, 10 answered, 20 refused.
+    {
+        client::Connection c(net.network);
+        require(c.open(net.publicEndpoint(0), "127.0.0.4", 5, error), "connect");
+        Bytes all;
+        const Bytes req = frameOf(wire::StatusRequest{}, ctx);
+        for (int i = 0; i < 30; ++i) all.insert(all.end(), req.begin(), req.end());
+        require(c.sendRaw(all, error), "send");
+        std::vector<wire::Message> got;
+        replies(c, 5, got, 30);
+        const std::size_t statuses = countStatus(got), limited = countResults(got, wire::ResultCode::Busy, "parameter 74");
+        require(statuses >= 10 && statuses <= 12 && statuses + limited == 30,
+                "frames per second per client: " + std::to_string(statuses) + " answered, " + std::to_string(limited) + " rate-limited");
+        std::cout << "  frames per second: " << statuses << " answered, " << limited << " refused (rate limit)\n";
+    }
+    // 5. Bytes per second [75] = 128 KB/s: 1 MB of frames is read no faster (TCP backpressure), and every
+    //    frame is still answered.
+    {
+        client::Connection c(net.network);
+        require(c.open(net.publicEndpoint(0), "127.0.0.5", 5, error), "connect");
+        Bytes all;
+        for (int i = 0; i < 4; ++i) {
+            const auto f = rawFrame(net.network, 39, Bytes(250u << 10, static_cast<std::uint8_t>(i)));  // undecodable RING_WORKs
+            all.insert(all.end(), f.begin(), f.end());
+        }
+        const double start = seconds();
+        std::thread writer([&] { std::string e; c.sendRaw(all, e); });
+        std::vector<wire::Message> got;
+        replies(c, 30, got, 4);
+        writer.join();
+        const double took = seconds() - start;
+        require(countResults(got, wire::ResultCode::Refused, "bad body") == 4, "the four frames are answered");
+        require(took >= 4.0, "1 MB at 128 KB/s (256.5 KB of burst) takes at least 4 s (" + std::to_string(took) + " s)");
+        std::cout << "  bytes per second: 1 MB read in " << took << " s at 128 KB/s\n";
+    }
+    const auto s = net.status(0);
+    require(num(s, "public_backoffs") == 0, "no back-off with parameter 78 this high");
+    net.stop(0);
+    std::cout << "net limits: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
+}
+
+// ---------------------------------------------------------------- A3.2 N3: connection caps
+
+void connCapsTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n3-caps", 1, publicNet({{Param::PublicConnections, 6}, {Param::PublicConnectionsPerIp, 3}}));
+    net.start(0);
+    std::string error;
+    std::vector<std::unique_ptr<client::Connection>> open;
+    auto connect = [&](const std::string& from) {
+        auto c = std::make_unique<client::Connection>(net.network);
+        require(c->open(net.publicEndpoint(0), from, 5, error), "connect from " + from + ": " + error);
+        return c;
+    };
+    // A refused connection gets one SUBMISSION_RESULT naming the parameter, then is closed.
+    auto refused = [&](const std::string& from, const std::string& why) {
+        auto c = connect(from);
+        std::vector<wire::Message> got;
+        const bool still_open = replies(*c, 5, got);
+        return !still_open && countResults(got, wire::ResultCode::Busy, why) == 1;
+    };
+    for (int i = 0; i < 3; ++i) {
+        open.push_back(connect("127.0.0.2"));
+        require(open.back()->status(5, error).has_value(), "connection " + std::to_string(i) + " from 127.0.0.2 is served");
+    }
+    require(refused("127.0.0.2", "parameter 77"), "a fourth connection from one address is refused (parameter 77)");
+    for (int i = 0; i < 3; ++i) {
+        open.push_back(connect("127.0.0.3"));
+        require(open.back()->status(5, error).has_value(), "connections from 127.0.0.3 are served");
+    }
+    require(refused("127.0.0.4", "parameter 76"), "a seventh connection in all is refused (parameter 76)");
+    open.erase(open.begin());  // one closes
+    sleepMs(300);
+    open.push_back(connect("127.0.0.4"));
+    require(open.back()->status(5, error).has_value(), "after one closes, a new address is served");
+    const auto s = net.status(0);
+    require(num(s, "public_refused_per_ip") == 1 && num(s, "public_refused_connections") == 1 && num(s, "public_connections") == 6,
+            "the refusals are counted, six connections open");
+    open.clear();
+    net.stop(0);
+    std::cout << "net conncaps: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
+}
+
+// ---------------------------------------------------------------- A3.2 N3: back-off
+
+void backoffTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n3-backoff", 1, publicNet({{Param::PublicViolations, 3}, {Param::PublicBackoffSeconds, 3}}));
+    net.start(0);
+    std::string error;
+    // Three violations (validator-side frames): the connection is closed and the address backed off.
+    {
+        client::Connection c(net.network);
+        require(c.open(net.publicEndpoint(0), "127.0.0.2", 5, error), "connect");
+        require(c.status(5, error).has_value(), "served before its violations");
+        for (int i = 0; i < 3; ++i) require(c.sendRaw(rawFrame(net.network, 2, Bytes(50, 1)), error), "send");
+        std::vector<wire::Message> got;
+        require(!replies(c, 5, got), "after 3 violations the connection is closed");
+        require(countResults(got, wire::ResultCode::Refused, "is not accepted on the public port") == 3, "each violation was answered");
+    }
+    const double backed = seconds();
+    {
+        client::Connection c(net.network);
+        require(c.open(net.publicEndpoint(0), "127.0.0.2", 5, error), "connect");
+        std::vector<wire::Message> got;
+        require(!replies(c, 3, got) && countResults(got, wire::ResultCode::Busy, "backed off") == 1,
+                "a backed-off address is refused at once, with the reason");
+    }
+    {
+        client::Connection c(net.network);
+        require(c.open(net.publicEndpoint(0), "127.0.0.3", 5, error) && c.status(5, error).has_value(),
+                "another address is served meanwhile");
+    }
+    while (seconds() < backed + 3.5) sleepMs(100);
+    {
+        client::Connection c(net.network);
+        require(c.open(net.publicEndpoint(0), "127.0.0.2", 5, error) && c.status(5, error).has_value(),
+                "after parameter 79 (3 s) the address is served again");
+    }
+    require(logHas(net, 0, "public client 127.0.0.2 backed off for 3 s"), "the back-off is logged");
+    require(num(net.status(0), "public_backoffs") == 1 && num(net.status(0), "public_refused_backoff") == 1, "and counted");
+    net.stop(0);
+    std::cout << "net backoff: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
+}
+
+// ---------------------------------------------------------------- A3.2 N3: a wallet transfer end to end
+
+void walletTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n3-wallet", 3, publicNet());
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    const std::string key = newMinerKey(net, "alice");  // the miner's key is also Alice's wallet key
+    Proc miner = startMiner(net, key, "miner", {0, 1, 2}, "127.0.0.2");
+    require(net.waitHeight(6, 180, allOf(net)), "the miner earns rewards (height 6)");
+    const std::string pub = "127.0.0.1:" + std::to_string(net.publicPort(1));
+    auto wallet = [&](std::vector<std::string> args, const std::string& name) {
+        args.insert(args.end(), {"--network", net.network, "--connect", pub, "--bind", "127.0.0.3"});
+        const std::string out = net.root + "/" + name + ".txt";
+        const int rc = runTool(g_wallet, args, out, 120);
+        return std::make_pair(rc, slurp(out));
+    };
+    const auto [rc0, before] = wallet({"balance", "--key", key}, "alice-before");
+    require(rc0 == 0 && before.find("holding: prime ") != std::string::npos && before.find("nonce: 0") != std::string::npos,
+            "Alice's balance shows main-chain primes and nonce 0:\n" + before);
+    const std::string bob_key = net.root + "/bob.key";
+    require(runTool(g_wallet, {"keygen", "--key", bob_key}, net.root + "/bob-keygen.txt") == 0, "wallet keygen");
+    const std::string bob = addressOf(net, bob_key);
+    const auto [rc1, sent] = wallet({"transfer", "--key", key, "--to", bob, "--amount", "1000", "--fee", "1", "--wait", "90"}, "transfer");
+    require(rc1 == 0 && sent.find(": accepted") != std::string::npos && sent.find("included by height") != std::string::npos,
+            "the transfer is accepted and included:\n" + sent);
+    const auto at = sent.find("of prime ");
+    const std::string prime = sent.substr(at + 9, sent.find(' ', at + 9) - at - 9);
+    stopProc(miner);
+    // Every validator agrees on Bob's balance (asked on each public port in turn).
+    for (std::size_t i = 0; i < 3; ++i) {
+        const std::string out = net.root + "/bob-" + std::to_string(i) + ".txt";
+        require(runTool(g_wallet, {"balance", "--address", bob, "--network", net.network, "--connect",
+                                   "127.0.0.1:" + std::to_string(net.publicPort(i)), "--bind", "127.0.0.3"},
+                        out) == 0,
+                "Bob's balance");
+        require(slurp(out).find("holding: prime " + prime + " 1000") != std::string::npos,
+                "validator " + std::to_string(i) + " shows Bob 1000 of prime " + prime + ":\n" + slurp(out));
+    }
+    const auto [rc2, after] = wallet({"balance", "--key", key}, "alice-after");
+    require(rc2 == 0 && after.find("nonce: 1") != std::string::npos && after.find("key_registered: yes") != std::string::npos,
+            "Alice's nonce is 1 after the transfer");
+    std::cout << "  Alice sent 1000 micro-units of prime " << prime << " to Bob (fee 1); every validator shows it\n";
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net wallet: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
+}
+
+// ---------------------------------------------------------------- A3.2 N3: mempool revalidation (in process)
+
+void mempoolTest() {
+    using namespace consensus;
+    std::string error;
+    auto key = newKey(error), payout = newKey(error), alice = newKey(error), bob = newKey(error);
+    require(key && payout && alice && bob, "keys");
+    ValidatorRecord rec;
+    rec.consensus_key = key->public_key;
+    rec.payout_key = payout->public_key;
+    rec.payout_address = crypto::addressFromProtocolPublicKey(payout->public_key);
+    Policy policy;
+    policy.network_id = "test-mempool";
+    policy.epoch_length = 1000;
+    const Bytes payload = validatorBindingPayload(policy.network_id, rec);
+    rec.consensus_signature = *crypto::signProtocolMessage(key->secret_key, payload, error);
+    rec.payout_signature = *crypto::signProtocolMessage(payout->secret_key, payload, error);
+    Genesis genesis{{rec}};
+    const Address a = crypto::addressFromProtocolPublicKey(alice->public_key);
+    const Address b = crypto::addressFromProtocolPublicKey(bob->public_key);
+    auto work = [&](const Engine& e, std::uint64_t chunk) {
+        const mining::ChainView v{policy.network_id, e.tip(), e.chainFrontier(), e.acceptedFrontier()};
+        auto w = mining::nextWork(v, alice->public_key, alice->secret_key, chunk, error);
+        require(w.has_value(), "work: " + error);
+        return std::visit([](const auto& x) { return Message(x); }, *w);
+    };
+    auto transfer = [&](const Engine& e, std::uint64_t nonce, std::uint64_t fee, const Integer& asset) {
+        Transfer t;
+        t.network_id = policy.network_id;
+        t.sender = a;
+        t.inputs.push_back({asset, Amount(10 + fee)});
+        t.outputs.push_back({asset, Amount(10), b});
+        t.fee_asset = asset;
+        t.fee = Amount(fee);
+        t.nonce = nonce;
+        if (!e.hasKey(a)) t.public_key = alice->public_key;
+        t.signature = *crypto::signProtocolMessage(alice->secret_key, transferSigningPayload(t), error);
+        return t;
+    };
+    // A single validator decides alone, so each accepted submission is decided at once.
+    Node node(key->public_key, key->secret_key, Engine(policy, genesis), mldsa());
+    std::uint64_t now = 1000;
+    std::vector<Outgoing> out;
+    node.start(now, out);
+    while (node.engine().height() < 6) {
+        out.clear();
+        require(node.submit(work(node.engine(), 1000), now += 10, out, error) == Node::Submitted::Accepted, "mine: " + error);
+    }
+    const Engine& e = node.engine();
+    Integer asset;
+    for (const auto& x : e.assets().movedAssets())
+        if (x.isMain() && !(e.assets().owned(x, a) < Amount(100))) asset = x.q;
+    require(asset > 0, "Alice holds a main-chain prime");
+    // 1. Node::submit outcomes: accepted, duplicate, refused.
+    const Transfer t1 = transfer(e, 1, 1, asset), t1b = transfer(e, 1, 2, asset), t3 = transfer(e, 3, 1, asset);
+    require(node.submit(t1, now += 10, out, error) == Node::Submitted::Accepted, "a transfer is accepted: " + error);
+    require(node.submit(t1, now += 10, out, error) == Node::Submitted::Duplicate, "the same transfer again is a duplicate");
+    Transfer broken = transfer(e, 2, 1, asset);
+    broken.signature[5] ^= 1;
+    require(node.submit(broken, now += 10, out, error) == Node::Submitted::Refused, "a broken signature is refused: " + error);
+    require(node.submit(t1b, now += 10, out, error) == Node::Submitted::Accepted, "a second transfer with nonce 1 waits too");
+    require(node.submit(t3, now += 10, out, error) == Node::Submitted::Accepted, "a transfer with nonce 3 waits");
+    const auto hashes = e.mempoolHashes();
+    require(hashes.count(sha3(encode(t1))) && hashes.count(sha3(encode(t1b))) && hashes.count(sha3(encode(t3))) && e.mempoolCount() == 3,
+            "the mempool names its three transfers by the hash SUBMISSION_RESULT uses");
+    // 2. The block: t1 is included; t1b's nonce is now used, so it is dropped and counted (F9); t3 waits.
+    const auto drops_before = e.mempoolDrops();
+    const std::uint64_t h = e.height();
+    while (node.engine().height() == h) {
+        out.clear();
+        require(node.submit(work(node.engine(), 1000), now += 10, out, error) == Node::Submitted::Accepted, "mine: " + error);
+    }
+    require(e.blocks().back().transfers.size() == 1 && sha3(encode(e.blocks().back().transfers[0])) == sha3(encode(t1)),
+            "the block includes t1");
+    require(e.mempoolDrops().transfers == drops_before.transfers + 1, "t1b (nonce already used) is dropped and counted");
+    require(e.pendingTransferCount() == 1 && e.mempoolHashes().count(sha3(encode(t3))), "t3 (nonce 3) still waits");
+    // 3. Ranges: two queued ranges, the longer decided; the shorter no longer applies (dropped, counted).
+    //    4. Primes: two miners' submissions of the same prime; one closes the block, the other is dropped.
+    Engine x(policy, genesis);
+    bool ranges_done = false, primes_done = false;
+    for (int i = 0; i < 400 && !(ranges_done && primes_done); ++i) {
+        const Message shortm = work(x, 1), longm = work(x, 1000);
+        const auto* sr = std::get_if<RangeSubmission>(&shortm);
+        const auto* lr = std::get_if<RangeSubmission>(&longm);
+        if (sr && lr && lr->end > sr->end && !ranges_done) {
+            require(x.submitRange(*sr, error) && x.submitRange(*lr, error), "two ranges queued: " + error);
+            const auto before = x.mempoolDrops().ranges;
+            require(x.applyDecidedRange(*lr, error), "the longer is decided: " + error);
+            require(x.mempoolDrops().ranges == before + 1 && x.pendingCount() == 0, "the shorter is dropped and counted");
+            ranges_done = true;
+            continue;
+        }
+        if (lr) {
+            require(x.applyDecidedRange(*lr, error), "range: " + error);
+            continue;
+        }
+        const auto& p = std::get<PrimeSubmission>(longm);
+        const auto before = x.mempoolDrops().primes;
+        if (!primes_done) {
+            PrimeSubmission other = p;  // the same prime from Bob
+            other.provider = b;
+            other.public_key = bob->public_key;
+            other.signature = *crypto::signProtocolMessage(bob->secret_key, primeSigningPayload(other), error);
+            require(x.submitPrime(p, error) && x.submitPrime(other, error), "two primes queued: " + error);
+        }
+        const auto c = x.buildPrimeContents(p, error);
+        require(c && x.applyDecidedPrime(p, *c, error).has_value(), "prime: " + error);
+        if (!primes_done) {
+            require(x.mempoolDrops().primes == before + 1 && x.mempoolCount() == 0, "the other prime is dropped and counted");
+            primes_done = true;
+        }
+    }
+    require(ranges_done && primes_done, "both cases met");
+    std::cout << "  drops: transfers " << e.mempoolDrops().transfers << " (node), ranges " << x.mempoolDrops().ranges << ", primes "
+              << x.mempoolDrops().primes << " (engine)\n";
+    std::cout << "net mempool: PASS (" << checks << " checks)\n";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -911,15 +1787,34 @@ int main(int argc, char** argv) {
             stateTest();
             return 0;
         }
-        if (argc < 4) throw std::runtime_error("usage: primechain-next-net-tests state | three|restart|handshake|corrupt <validator> <port>");
+        if (mode == "mempool") {
+            mempoolTest();
+            return 0;
+        }
+        if (argc != 4 && argc != 6)
+            throw std::runtime_error("usage: primechain-next-net-tests state | mempool | handshake|corrupt <validator> <port> | "
+                                     "three|restart|public|flood|limits|conncaps|backoff|wallet <validator> <miner> <wallet> <port>");
         const std::string binary = argv[2];
-        const auto port = static_cast<std::uint16_t>(std::stoul(argv[3]));
-        if ((port <= 8341 && port + 8 >= 8339) || (port <= 9341 && port + 8 >= 9339))
+        if (argc == 6) {
+            g_miner = argv[3];
+            g_wallet = argv[4];
+        }
+        const auto port = static_cast<std::uint16_t>(std::stoul(argv[argc - 1]));
+        const bool needs_clients = mode != "handshake" && mode != "corrupt";
+        if (needs_clients && g_miner.empty()) throw std::runtime_error(mode + " needs the miner and wallet binaries");
+        if ((port <= 8341 && port + 8 >= 8339) || (port <= 9341 && port + 8 >= 9339) ||
+            (port + 60 <= 9341 && port + 68 >= 9339) || (port + 60 <= 8341 && port + 68 >= 8339))
             throw std::runtime_error("refusing ports near 8339-8341 (v1) and 9339-9341");
         if (mode == "three") threeTest(binary, port);
         else if (mode == "restart") restartTest(binary, port);
         else if (mode == "handshake") handshakeTest(binary, port);
         else if (mode == "corrupt") corruptTest(binary, port);
+        else if (mode == "public") publicTest(binary, port);
+        else if (mode == "flood") floodTest(binary, port);
+        else if (mode == "limits") limitsTest(binary, port);
+        else if (mode == "conncaps") connCapsTest(binary, port);
+        else if (mode == "backoff") backoffTest(binary, port);
+        else if (mode == "wallet") walletTest(binary, port);
         else throw std::runtime_error("unknown mode " + mode);
         return 0;
     } catch (const std::exception& e) {

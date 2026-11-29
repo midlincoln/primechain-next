@@ -490,10 +490,11 @@ bool Engine::applyRingBatch(const RingBatch& batch, bool append, std::string& er
     for (const auto& r : batch.reveals)
         if (!applyRingReveal(r, error)) throw std::logic_error("a checked reveal does not apply: " + error);
     openRings();
-    std::erase_if(pending_ring_reveals_, [&](const RingReveal& r) {
+    const std::size_t reveals_dropped = std::erase_if(pending_ring_reveals_, [&](const RingReveal& r) {
         std::string ignored;
         return !matchReveal(r, h, ignored);
     });
+    if (!ledger_.journalActive()) drops_.ring_reveals += reveals_dropped;  // F9 counts (not in dry runs)
     last_ring_batch_ = h;
     open_batch_hash_ = ringBatchHash(batch);
     RingBatch kept = batch;  // as written to the rings file: segments without ring ID and start
@@ -501,7 +502,9 @@ bool Engine::applyRingBatch(const RingBatch& batch, bool append, std::string& er
         for (auto& g : b.groups)
             for (auto& s : g.segments) { s.ring_id = {}; s.start = 0; }
     ring_batches_.push_back(std::move(kept));
-    std::erase_if(pending_works_, [&](const PendingWork& w) { return w.lasts.back() <= registry_.ring(w.ring)->frontier; });
+    const std::size_t works_dropped =
+        std::erase_if(pending_works_, [&](const PendingWork& w) { return w.lasts.back() <= registry_.ring(w.ring)->frontier; });
+    if (!ledger_.journalActive()) drops_.ring_works += works_dropped;  // F9 counts (not in dry runs)
     if (!ledger_.journalActive())  // B3.8: works recorded in full are not needed again (a dry run keeps them)
         for (const auto& b : batch.blocks)
             for (const auto& g : b.groups)

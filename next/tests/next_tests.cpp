@@ -909,7 +909,8 @@ void chainTest(std::uint64_t limit) {
 // a block over either is refused, and so is a range past [73] or a replayed block holding more.
 void capsTests() {
     std::string error;
-    // 1. Parameter 8: the proposer takes 3 of 5 transfers; a value with 4 is refused.
+    // 1. Parameter 8: at most 3 transfers wait (A3.2 N3: "per block and waiting"), the proposer takes
+    //    them, a value with 4 is refused, and after the block two more can wait.
     {
         Policy policy;
         policy.epoch_length = 1000;
@@ -923,7 +924,10 @@ void capsTests() {
         std::vector<Transfer> ts;
         for (std::uint64_t n = 1; n <= 5; ++n) {
             ts.push_back(makeTransfer(e, A, {{asset, Amount(2)}}, {{asset, Amount(1), B.address}}, asset, 1, n));
-            require(e.submitTransfer(ts.back(), error), "transfer queued: " + error);
+            if (n <= 3) require(e.submitTransfer(ts.back(), error), "transfer queued: " + error);
+            else
+                require(!e.submitTransfer(ts.back(), error) && error.find("parameter 8") != std::string::npos,
+                        "no more than parameter 8 transfers wait: " + error);
         }
         const auto p = nextPrime(e.chainFrontier().get_ui());
         const auto a = e.chainFrontier().get_ui() + 1;
@@ -940,7 +944,8 @@ void capsTests() {
         require(!e.checkPrimeValue(prime, four, error) && error.find("parameter 8") != std::string::npos,
                 "a value with 4 transfers is refused: " + error);
         require(e.applyDecidedPrime(prime, *built, error).has_value(), "the block of 3 applies: " + error);
-        require(e.blocks().back().transfers.size() == 3 && e.pendingTransferCount() == 2, "two transfers wait for the next block");
+        require(e.blocks().back().transfers.size() == 3 && e.pendingTransferCount() == 0, "the block took the three");
+        require(e.submitTransfer(ts[3], error) && e.submitTransfer(ts[4], error), "after the block two more can wait: " + error);
         // Replay refuses a block holding more transfers than [8] (built by hand with 4).
         auto blocks = e.blocks();
         blocks.back().transfers.push_back(ts[3]);
