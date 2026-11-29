@@ -98,6 +98,9 @@ public:
     Bytes encodeEntry(const RingEntry& r) const;
     Bytes encodeCommit(const OpenCommit& c) const;
     std::vector<Bytes> leaves() const;  // ring records by number, then the open commits in order
+    // B3.8 (b3.7-measurements.md problem 4): merkleRoot(extensionLeaves(*this, batch_hash)) from
+    // cached leaf hashes; only records changed since the last call are encoded and hashed again.
+    Hash256 extensionRoot(const Hash256& batch_hash) const;
     Hash256 digest() const;
     void encode(Writer& w) const;
     bool decode(Reader& r, std::size_t max_text, std::string& error);
@@ -120,6 +123,9 @@ private:
         MapUndo<std::map<Hash256, std::uint64_t>> by_id;
     };
     Journal journal_;
+    // Leaf hashes of extension_root (not state): an entry is dropped whenever its record may change.
+    mutable std::map<std::uint64_t, Hash256> ring_leaf_;
+    mutable std::map<Key, Hash256> commit_leaf_;
 };
 
 // B3.6: the leaves of a main header's extension_root: the ring records by number, the open

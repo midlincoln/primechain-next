@@ -66,6 +66,7 @@ Hash256 ringGenesisHash(std::uint64_t number, const Hash256& ring_id, const Hash
 
 OpenCommit* RingRegistry::commit(std::uint64_t height, std::uint64_t index) {
     journal_.commits.note(commits_, {height, index});  // the caller may change it
+    commit_leaf_.erase({height, index});
     const auto it = commits_.find({height, index});
     return it == commits_.end() ? nullptr : &it->second;
 }
@@ -78,11 +79,13 @@ const OpenCommit* RingRegistry::commit(std::uint64_t height, std::uint64_t index
 void RingRegistry::addCommit(OpenCommit c) {
     const Key key{c.height, c.index};
     journal_.commits.note(commits_, key);
+    commit_leaf_.erase(key);
     if (!commits_.emplace(key, std::move(c)).second) throw std::logic_error("registry: commit recorded twice");
 }
 
 void RingRegistry::eraseCommit(std::uint64_t height, std::uint64_t index) {
     journal_.commits.note(commits_, {height, index});
+    commit_leaf_.erase({height, index});
     commits_.erase({height, index});
 }
 
@@ -106,6 +109,7 @@ const RingEntry& RingRegistry::open(RingEntry entry) {
     if (entry.number != nextNumber() || by_id_.count(entry.ring_id)) throw std::logic_error("registry: bad ring opening");
     journal_.by_id.note(by_id_, entry.ring_id);
     journal_.rings.note(rings_, entry.number);
+    ring_leaf_.erase(entry.number);
     by_id_.emplace(entry.ring_id, entry.number);
     return rings_.emplace(entry.number, std::move(entry)).first->second;
 }
@@ -114,6 +118,7 @@ void RingRegistry::advance(std::uint64_t number, const Integer& frontier, const 
     const auto it = rings_.find(number);
     if (it == rings_.end() || frontier <= it->second.frontier) throw std::logic_error("registry: bad ring advance");
     journal_.rings.note(rings_, number);
+    ring_leaf_.erase(number);
     it->second.frontier = frontier;
     it->second.tip = tip;
 }
@@ -122,6 +127,7 @@ bool RingRegistry::setPaused(std::uint64_t number, bool paused) {
     const auto it = rings_.find(number);
     if (it == rings_.end()) return false;
     journal_.rings.note(rings_, number);
+    ring_leaf_.erase(number);
     it->second.paused = paused;
     return true;
 }
@@ -133,6 +139,7 @@ bool RingRegistry::setPayee(std::uint64_t number, std::uint64_t height, const Ad
     auto& payees = it->second.payees;
     if (payee.empty() || height < payees.back().first) { error = "invalid payee change"; return false; }
     journal_.rings.note(rings_, number);
+    ring_leaf_.erase(number);
     if (payees.back().first == height) payees.back().second = payee;
     else payees.emplace_back(height, payee);
     return true;
@@ -204,6 +211,30 @@ std::vector<Bytes> extensionLeaves(const RingRegistry& registry, const Hash256& 
     return out;
 }
 
+Hash256 RingRegistry::extensionRoot(const Hash256& batch_hash) const {
+    std::vector<Hash256> hashes;
+    hashes.reserve(rings_.size() + commits_.size() + 1);
+    for (const auto& [n, r] : rings_) {
+        auto it = ring_leaf_.find(n);
+        if (it == ring_leaf_.end()) it = ring_leaf_.emplace(n, merkleLeafHash(encodeEntry(r))).first;
+        hashes.push_back(it->second);
+    }
+    for (const auto& [k, c] : commits_) {
+        auto it = commit_leaf_.find(k);
+        if (it == commit_leaf_.end()) it = commit_leaf_.emplace(k, merkleLeafHash(encodeCommit(c))).first;
+        hashes.push_back(it->second);
+    }
+    // Entries of records that no longer exist (a rolled-back opening) are dropped above by the
+    // journal; erased commits drop theirs in eraseCommit.
+    if (batch_hash != Hash256{}) {
+        Writer w;
+        w.text("primechain-next/extension-ring-batch");
+        w.hash(batch_hash);
+        hashes.push_back(merkleLeafHash(w.data()));
+    }
+    return merkleRootOfLeafHashes(hashes);
+}
+
 Hash256 RingRegistry::digest() const {
     Writer w;
     w.text("primechain-next/ring-registry");
@@ -230,6 +261,8 @@ void RingRegistry::beginJournal() {
 
 void RingRegistry::rollbackJournal() {
     if (!journal_.active()) throw std::logic_error("registry: no journal to roll back");
+    journal_.commits.forEachKey([&](const Key& k) { commit_leaf_.erase(k); });
+    journal_.rings.forEachKey([&](std::uint64_t n) { ring_leaf_.erase(n); });
     journal_.commits.rollback(commits_);
     journal_.rings.rollback(rings_);
     journal_.by_id.rollback(by_id_);
@@ -237,6 +270,8 @@ void RingRegistry::rollbackJournal() {
 
 bool RingRegistry::decode(Reader& r, std::size_t max_text, std::string& error) {
     if (journal_.active()) throw std::logic_error("registry: decoded during a dry run");
+    ring_leaf_.clear();
+    commit_leaf_.clear();
     std::string tag;
     std::uint64_t version = 0, count = 0;
     commits_.clear();

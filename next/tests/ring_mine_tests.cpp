@@ -1637,9 +1637,20 @@ Block closeTwin(Twin& t, const Miner& ranger, const Miner& finder, const std::ve
     PrimeSubmission wrong = s;
     wrong.witness = 1;
     t.checkPrime(wrong, *ca, "a bad Pratt witness");
+    const std::size_t scheduled = t.a.scheduledChanges();
     const auto ba = t.a.applyDecidedPrime(s, *ca, ea);
     const auto bb = t.b.applyDecidedPrime(s, *ca, eb);
     require(ba && bb && encode(*ba) == encode(*bb), "both seal the same block: " + ea + " / " + eb);
+    // B3.8 (problem 4): extension_root from the cached leaf hashes equals the root over every leaf. (Not
+    // when a scheduled change took effect at the end of the block: a pause then changed a ring record
+    // after the header was sealed; the next block's root covers it.)
+    if (t.a.scheduledChanges() == scheduled) {
+        Hash256 batch{};
+        for (const auto& rb : t.a.ringBatches())
+            if (rb.open_height == ba->header.height) batch = ringBatchHash(rb);
+        require(ba->header.extension_root == merkleRoot(extensionLeaves(t.a.rings(), batch)),
+                "cached extension_root equals the full root at " + std::to_string(ba->header.height));
+    }
     t.same("after block " + std::to_string(t.a.height()));
     return *ba;
 }

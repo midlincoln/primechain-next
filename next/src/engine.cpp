@@ -773,7 +773,7 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     // ring-records section 3 (proposed form): the ring records with their tips and pause state,
     // ordered by number, the open commits, then the ring batch decided for this block (its ring
     // blocks and reveals), if any (B3.6: the root covers every ring batch since the last prime).
-    h.extension_root = merkleRoot(extensionLeaves(registry_, open_batch_hash_));
+    h.extension_root = registry_.extensionRoot(open_batch_hash_);  // B3.8: cached leaf hashes
     open_batch_hash_ = {};
     tip_ = blockHash(h);
     blocks_.push_back(block);
