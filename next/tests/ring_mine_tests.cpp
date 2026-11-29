@@ -3,7 +3,7 @@
 // Specification: docs/ring-records.md sections 3-5, docs/rings-design.md R7-R13,
 // docs/protocol-parameters.md (rule A4, parameter 65). Reference model and vectors:
 // experiments/ring_issuance/a4_rows.py -> a4_vectors.txt.
-// Usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun <a4_vectors.txt>
+// Usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun|budget <a4_vectors.txt>
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
@@ -1477,6 +1477,118 @@ void pauseTests(const Vectors& vec) {
     std::cout << "ring pausing: " << checks << " checks passed\n";
 }
 
+// ---------------------------------------------------------------- B3.8: the cost budget per ring batch (parameters 67-71)
+void budgetTests(const Vectors& vec) {
+    std::string error;
+    const Miner A = newMiner(), B = newMiner(), D = newMiner(), E = newMiner();
+    Policy policy;
+    policy.governance_notice = 3;
+    // Small numbers, so that the budget binds: a work costs 40, a row 10, a generator 1 per 16,384 byte^2.
+    policy.parameters[pid(Param::RingBatchCost)] = 200;
+    policy.parameters[pid(Param::RingCostSignature)] = 40;
+    policy.parameters[pid(Param::RingCostRow)] = 10;
+    policy.parameters[pid(Param::RingCostGenerator)] = 1;
+    policy.parameters[pid(Param::RingCostCertificate)] = 5;
+    const Val val = newVal(policy.network_id);
+    Genesis genesis;
+    genesis.validators.push_back(val.record);
+    Engine e(policy, genesis);
+    for (int k = 0; e.height() < 20; ++k) closeNext(e, k % 2 ? A : B, k % 2 ? B : A);
+    const std::uint64_t g4 = openRing(e, A, B, certificate(vec, -4), 1);
+    const std::uint64_t g7 = openRing(e, B, A, certificate(vec, -7), 2);
+    while (e.height() < 60) closeNext(e, A, B);
+    auto costOf = [&](const Engine::RingBatchValue& v) { return e.ringBatchCost(v.batch, e.height() + 1); };
+    // 1. The count: one work, its rows and generators.
+    const auto segs = makeSegments(vec, -4, 2, 16);
+    const RingWork w = makeWork(e, D, -4, segs);
+    {
+        const auto v = handValue(e, g4, w, 0, 2);
+        const auto c = costOf(v);
+        std::uint64_t rows = 0, gens = 0;
+        for (std::size_t i = 0; i < 2; ++i) { rows += segs[i].rows.size(); gens += segs[i].generators.size(); }
+        require(c.works == 1 && c.rows == rows && c.generators == gens && c.generator_units == gens && c.items == 2 &&
+                    c.cost == u128(40 + 10 * rows + gens),
+                "cost of two segments: one signature, their rows and generators");
+    }
+    // 2. Over the budget: refused (also when applied); the proposer stops before the budget.
+    std::size_t over = 2;
+    while (costOf(handValue(e, g4, w, 0, over)).cost <= 200) ++over;
+    require(over < segs.size(), "the work is larger than the budget");
+    refused(e, handValue(e, g4, w, 0, over), "cost budget", "a batch over the cost budget");
+    require(e.submitRingWork(w, error), "work queued: " + error);
+    const auto v1 = mineBatch(e);
+    require(costOf(v1).cost <= 200 && v1.batch.blocks.size() == 1 && v1.batch.blocks[0].groups[0].segments.size() == over - 1,
+            "the proposer takes the segments that fit, and stops before the budget");
+    require(e.pendingRingWorkCount() == 1, "the rest of the work stays queued");
+    closeNext(e, A, B);
+    const auto v2 = mineBatch(e);  // the rest of the work, from where the last batch stopped
+    require(costOf(v2).cost <= 200 && v2.batch.blocks[0].start == nextPrime(lastOf(-4, segs[over - 2])),
+            "the next batch continues the work");
+    closeNext(e, A, B);
+    // 3. A single segment over the budget is valid (alone), so a ring can always advance.
+    GovernanceProposal p;
+    p.kind = GovernanceKind::ParamChange;
+    p.changes = {{pid(Param::RingCostRow), 10, 100}};
+    p.sequence = 1;
+    require(e.submitGovernance(voteOn(e, val, p), error), "vote on the row weight: " + error);
+    const std::uint64_t voted = e.height() + 1;
+    closeNext(e, A, B);
+    while (e.height() + 1 < voted + 3) closeNext(e, A, B);
+    require(e.parameter(Param::RingCostRow) == 100 && e.parameterAt(Param::RingCostRow, voted + 2) == 10,
+            "the weight is voted, in force after the notice and not before");
+    const std::uint64_t start7 = nextPrime(e.rings().ring(g7)->frontier.get_ui());
+    const RingWork w7 = makeWork(e, E, -7, makeSegments(vec, -7, start7, 3));
+    require(costOf(handValue(e, g7, w7, 0, 1)).cost > 200, "one segment now costs more than the budget");
+    refused(e, handValue(e, g7, w7, 0, 2), "cost budget", "two segments over the budget");
+    require(e.submitRingWork(w7, error), "work queued: " + error);
+    const auto v3 = mineBatch(e);
+    require(v3.batch.blocks.size() == 1 && v3.batch.blocks[0].groups[0].segments.size() == 1 && v3.batch.reveals.empty(),
+            "a single segment over the budget is a batch of its own");
+    closeNext(e, A, B);
+    // 4. Many works on both rings: every batch the proposer builds stays within the budget (or is one item).
+    std::size_t built = 0;
+    for (int k = 0; k < 12; ++k) {
+        for (const auto& [ring, d] : {std::pair<std::uint64_t, long>{g4, -4}, {g7, -7}}) {
+            const std::uint64_t start = nextPrime(e.rings().ring(ring)->frontier.get_ui());
+            const RingWork x = makeWork(e, k % 2 ? D : E, d, makeSegments(vec, d, start, 2), false);
+            std::string ignored;
+            e.submitRingWork(x, ignored);  // may compete with a queued one
+        }
+        const auto v = e.buildRingBatch();
+        if (v) {
+            const auto c = costOf(*v);
+            require(c.cost <= e.parameter(Param::RingBatchCost) || c.items == 1, "the proposer stays within the budget");
+            require(e.checkRingBatch(*v, error) && e.applyDecidedRingBatch(*v, error), "the batch applies: " + error);
+            ++built;
+        }
+        closeNext(e, A, B);
+    }
+    require(built >= 10, "batches built under the budget");
+    // 5. A reveal is counted by its certificate's size.
+    {
+        RingBatch b;
+        RingReveal r;
+        r.certificate = Bytes(3000, 1);
+        b.reveals.push_back(r);
+        const auto c = e.ringBatchCost(b, e.height() + 1);
+        require(c.reveals == 1 && c.certificate_chunks == 47 && c.cost == 235 && c.items == 1, "a reveal of 3,000 bytes: 47 chunks of 64 bytes at 5 units");
+    }
+    // 6. Replay checks every batch against the weights in force at its own block (never retroactive).
+    const auto replayed = Engine::replay(policy, genesis, e.blocks(), e.ringBatches(), error);
+    require(replayed && replayed->tip() == e.tip() && replayed->stateRoot() == e.stateRoot() && replayed->rings() == e.rings(),
+            "the chain replays with the voted weight: " + error);
+    // 7. Starting values and bounds (D20).
+    const auto d = defaultParameters();
+    require(d.at(pid(Param::RingBatchCost)) >= 100 && d.at(pid(Param::RingCostSignature)) >= 1 && d.at(pid(Param::RingCostRow)) >= 1,
+            "starting values within the bounds");
+    Policy zero;
+    zero.parameters[pid(Param::RingCostRow)] = 0;
+    bool threw = false;
+    try { Engine bad(zero); } catch (const std::invalid_argument&) { threw = true; }
+    require(threw, "a weight of 0 is out of bounds");
+    std::cout << "ring batch cost budget: " << checks << " checks passed\n";
+}
+
 // ---------------------------------------------------------------- B3.8: dry runs on an undo log
 // Two engines driven with the same messages: `a` runs its dry runs (checkRingBatch,
 // buildPrimeContents, checkPrimeValue) on its undo logs, `b` on a copy of itself (the old path).
@@ -1839,7 +1951,7 @@ void dryRunTests(const Vectors& vec) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 3) throw std::runtime_error("usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun <a4_vectors.txt>");
+        if (argc < 3) throw std::runtime_error("usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun|budget <a4_vectors.txt>");
         const std::string mode = argv[1];
         const Vectors vec = load(argv[2]);
         if (mode == "rows") rowTests(vec);
@@ -1848,6 +1960,7 @@ int main(int argc, char** argv) {
         else if (mode == "persistence") persistenceTests(vec);
         else if (mode == "pause") pauseTests(vec);
         else if (mode == "dryrun") dryRunTests(vec);
+        else if (mode == "budget") budgetTests(vec);
         else throw std::runtime_error("unknown mode " + mode);
         return 0;
     } catch (const std::exception& e) {

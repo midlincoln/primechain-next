@@ -19,8 +19,20 @@
 //    not the signature (D15), as blocks do for ranges.
 //  - Every row of a segment is recorded, inert rows too (one row per main-chain prime, R7).
 //  - A work is checked in full when submitted and queued until each of its segments is recorded.
-//  - The proposer fills a batch ring by ring in number order and stops at the first group that
-//    would exceed the ring batch size limit (parameter 35).
+//  - The proposer fills a batch ring by ring and stops at the first group that would exceed the
+//    ring batch size limit (parameter 35). B3.8: it also stops before the first segment that would
+//    take the batch over its cost budget (parameter 67), so a group may carry only the first segments
+//    of its work (the rest stays queued); and it starts at ring (h mod open rings) and goes round, so
+//    a tight budget does not always serve the same rings first (the blocks are then put in ring order).
+//    At each position it still takes the work that reaches furthest (ties by arrival), which is the one
+//    with the most rows behind one signature from there.
+//  - B3.8, cost (parameters 67-71, proposed): works attached x [68] + rows x [69] + for each generator
+//    ceil(b^2 / 16,384) x [70], b the bytes of its larger coefficient (the norm and the unit products
+//    multiply them) + for each reveal ceil(certificate bytes / 64) x [71] (the verifier's cost is
+//    linear in the certificate: one generator check per prime below the Minkowski bound, each bounded by
+//    parameter 30). Over the budget the batch is invalid, unless it has a single item (one reveal or
+//    one segment): every valid reveal and segment can then be recorded, alone if need be, and no rule
+//    has to tie the budget to parameters 29-32 and 65 (a maximal reveal of 256 KB would need ~5 x 10^5 units).
 //  - B3.8: a work is checked in full (signature, segments) once per node. A positive result stays
 //    true while the limits it used are unchanged: rings are never removed and their identity never
 //    changes, keys are never unregistered, and a complete segment stays complete as the chain grows.
@@ -157,29 +169,91 @@ bool Engine::submitRingWork(const RingWork& w, std::string& error) {
     return true;
 }
 
+namespace {
+
+u128 ceilDiv(u128 a, u128 b) { return (a + b - 1) / b; }
+
+std::size_t coefficientBytes(const Integer& v) { return integerMagnitude(v < 0 ? Integer(-v) : v).size(); }
+
+std::uint64_t generatorUnits(const QuadElement& g) {  // ceil(b^2 / 16,384), b the larger coefficient's bytes
+    const u128 b = std::max<std::size_t>({std::size_t{1}, coefficientBytes(g.c0), coefficientBytes(g.c1)});
+    return static_cast<std::uint64_t>(ceilDiv(b * b, 16384));
+}
+
+}  // namespace
+
+Engine::RingBatchCostOf Engine::ringBatchCost(const RingBatch& batch, std::uint64_t h) const {
+    RingBatchCostOf c;
+    std::set<Hash256> works;
+    for (const auto& b : batch.blocks)
+        for (const auto& g : b.groups) {
+            works.insert(g.work_hash);
+            for (const auto& s : g.segments) {
+                ++c.items;
+                c.rows += s.rows.size();
+                c.generators += s.generators.size();
+                for (const auto& gen : s.generators) c.generator_units += generatorUnits(gen);
+            }
+        }
+    c.works = works.size();
+    for (const auto& r : batch.reveals) {
+        ++c.items;
+        ++c.reveals;
+        c.certificate_chunks += static_cast<std::uint64_t>(ceilDiv(r.certificate.size(), 64));
+    }
+    c.cost = u128(c.works) * parameterAt(Param::RingCostSignature, h) + u128(c.rows) * parameterAt(Param::RingCostRow, h) +
+             u128(c.generator_units) * parameterAt(Param::RingCostGenerator, h) +
+             u128(c.certificate_chunks) * parameterAt(Param::RingCostCertificate, h);
+    return c;
+}
+
 std::optional<Engine::RingBatchValue> Engine::buildRingBatch() const {
     const std::uint64_t h = height_ + 1;
     if (last_ring_batch_ >= h || ringsPausedAt(h)) return std::nullopt;
     const std::size_t limit = static_cast<std::size_t>(parameterAt(Param::RingBatchBytes, h));
     const SegmentLimits limits = segmentLimitsAt(h);
+    // B3.8: the cost budget (parameter 67) and its weights, in force at h.
+    const u128 budget = parameterAt(Param::RingBatchCost, h), w_sig = parameterAt(Param::RingCostSignature, h),
+               w_row = parameterAt(Param::RingCostRow, h), w_gen = parameterAt(Param::RingCostGenerator, h),
+               w_cert = parameterAt(Param::RingCostCertificate, h);
+    u128 cost = 0;
+    std::size_t items = 0;
+    bool single = false;  // the batch holds one item over the budget: nothing else may join it
+    auto segmentCost = [&](const Segment& s) {
+        u128 c = u128(s.rows.size()) * w_row;
+        for (const auto& g : s.generators) c += u128(generatorUnits(g)) * w_gen;
+        return c;
+    };
     RingBatchValue v;
     v.batch.network_id = policy_.network_id;
     v.batch.open_height = h;
     v.batch.previous_main = tip_;
-    // B3.6: the reveals first (each commit has a deadline), in arrival order, within the limit.
+    // B3.6: the reveals first (each commit has a deadline), in arrival order, within the limits.
     std::set<std::pair<std::uint64_t, std::uint64_t>> revealed;
     for (const auto& r : pending_ring_reveals_) {
+        if (single) break;
         std::string why;
-        if (!matchReveal(r, h, why) || !revealed.insert({r.commit_height, r.commit_index}).second) continue;
+        if (!matchReveal(r, h, why) || revealed.count({r.commit_height, r.commit_index})) continue;
+        const u128 c = u128(ceilDiv(r.certificate.size(), 64)) * w_cert;
+        if (cost + c > budget && items > 0) continue;  // a cheaper one may still fit
         RingBatch trial = v.batch;
         trial.reveals.push_back(r);
         if (encode(trial).size() > limit) continue;  // a smaller one may still fit
+        revealed.insert({r.commit_height, r.commit_index});
         v.batch.reveals.push_back(r);
+        cost += c;
+        single = ++items == 1 && cost > budget;
     }
     std::vector<Hash256> used;
     std::set<Hash256> excluded;  // works no longer valid (for example after a vote on parameter 65)
-    bool full = false;
-    for (const auto& [number, ring] : registry_.rings()) {
+    bool full = single;
+    // B3.8: the size of the batch is tracked as it grows; it is encoded in full only near the limit.
+    std::size_t estimate = encode(v.batch).size();
+    std::vector<std::pair<std::uint64_t, const RingEntry*>> order;  // from ring (h mod n) round
+    for (const auto& [number, ring] : registry_.rings()) order.emplace_back(number, &ring);
+    if (!order.empty()) std::rotate(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(h % order.size()), order.end());
+    for (const auto& [number, ring_ptr] : order) {
+        const RingEntry& ring = *ring_ptr;
         if (full) break;
         if (ring.paused) continue;
         RingBlock block;
@@ -212,20 +286,40 @@ std::optional<Engine::RingBatchValue> Engine::buildRingBatch() const {
                 excluded.insert(best->hash);
                 continue;
             }
-            RingBatch trial = v.batch;
-            RingBlock with = block;
-            with.groups.push_back(g);
-            trial.blocks.push_back(with);
-            if (encode(trial).size() > limit) {
-                full = true;
-                break;
+            // B3.8: as many of the group's segments as the cost budget and the size limit allow.
+            const bool new_work = std::find(used.begin(), used.end(), best->hash) == used.end();
+            std::size_t take = 0;
+            u128 added = new_work ? w_sig : 0;
+            std::size_t bytes = 0;
+            for (; take < g.segments.size(); ++take) {
+                const u128 c = segmentCost(g.segments[take]);
+                const bool alone = items == 0 && take == 0;  // the batch's only item may exceed the budget
+                if (cost + added + c > budget && !alone) break;
+                added += c;
+                bytes += encode(g.segments[take]).size();  // an upper bound of what it adds to the batch
+                if (alone && cost + added > budget) { ++take; single = true; break; }
             }
+            if (take == 0) { full = true; break; }
+            g.segments.resize(take);
+            const std::size_t overhead = 64 + g.miner.size() + 32 * 4;  // group and block headers, varints
+            if (estimate + bytes + overhead > limit) {  // near the limit: the exact size
+                RingBatch trial = v.batch;
+                RingBlock with = block;
+                with.groups.push_back(g);
+                trial.blocks.push_back(with);
+                if (encode(trial).size() > limit) { full = true; break; }
+            }
+            estimate += bytes + overhead;
+            cost += added;
+            items += take;
             block.groups.push_back(std::move(g));
-            if (std::find(used.begin(), used.end(), best->hash) == used.end()) used.push_back(best->hash);
-            pos = nextChainPrime(lasts.back());
+            if (new_work) used.push_back(best->hash);
+            pos = nextChainPrime(lasts[take - 1]);
+            if (single || take < best->starts.size() - best_j) { full = true; break; }  // stopped inside the work
         }
         if (!block.groups.empty()) v.batch.blocks.push_back(std::move(block));
     }
+    std::sort(v.batch.blocks.begin(), v.batch.blocks.end(), [](const RingBlock& a, const RingBlock& b) { return a.ring < b.ring; });
     if (v.batch.blocks.empty() && v.batch.reveals.empty()) return std::nullopt;
     for (const auto& hash : used)
         for (const auto& p : pending_works_)
@@ -303,6 +397,11 @@ bool Engine::applyRingBatch(const RingBatch& batch, bool append, std::string& er
     if (ringsPausedAt(h)) { error = "all rings are paused"; return false; }
     if (batch.blocks.empty() && batch.reveals.empty()) { error = "empty ring batch"; return false; }
     if (encode(batch).size() > parameterAt(Param::RingBatchBytes, h)) { error = "ring batch exceeds the size limit"; return false; }
+    // B3.8 (parameter 67): the cost budget, unless the batch is a single item.
+    if (const RingBatchCostOf c = ringBatchCost(batch, h); c.items > 1 && c.cost > parameterAt(Param::RingBatchCost, h)) {
+        error = "ring batch exceeds the cost budget (parameter 67)";
+        return false;
+    }
     const SegmentLimits limits = segmentLimitsAt(h);
     const std::uint64_t per_signature = static_cast<std::uint64_t>(parameterAt(Param::SegmentsPerSignature, h));
     struct Planned {

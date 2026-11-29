@@ -151,6 +151,16 @@ public:
         std::vector<RingWork> works;  // the signed messages its groups name (journal data, D15)
     };
     bool submitRingWork(const RingWork& work, std::string& error);
+    // B3.8 (parameters 67-71): the cost of a ring batch in units, counted from what it contains with
+    // the weights in force at its block h: per attached work (one signature check each), per row, per
+    // generator by the square of its larger coefficient's bytes, per reveal by its certificate's
+    // bytes. A batch over the budget is invalid unless it holds a single item (one reveal, or one
+    // segment), so every valid reveal and every segment can always be recorded.
+    struct RingBatchCostOf {
+        u128 cost{0};
+        std::uint64_t works{0}, rows{0}, generators{0}, generator_units{0}, reveals{0}, certificate_chunks{0}, items{0};
+    };
+    RingBatchCostOf ringBatchCost(const RingBatch& batch, std::uint64_t height) const;
     std::size_t pendingRingWorkCount() const { return pending_works_.size(); }
     std::uint64_t fullWorkChecks() const { return full_work_checks_; }  // B3.8: signature checks of works (statistics)
     static constexpr std::size_t kWorkCacheMax = 4096;                    // B3.8: works remembered as checked, at most

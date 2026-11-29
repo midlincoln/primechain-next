@@ -55,6 +55,11 @@ enum class Param : std::uint32_t {
     RingDeposit = 38,           // [27] deposit with each RING_COMMIT, in micro-units of any main-chain prime (0 allowed)
     GeneratorBytes = 39,        // [65] bytes per coefficient of a recorded generator, at most (B3.5; a policy tool)
     OpenRingsMax = 40,          // [66] open rings plus unsettled commits, at most (B3.8; a policy tool)
+    RingBatchCost = 41,         // [67] cost budget per ring batch, in units (about 1 us each here; a policy tool)
+    RingCostSignature = 42,     // [68] units per RING_WORK attached to a batch (its signature check)
+    RingCostRow = 43,           // [69] units per row recorded (checked, applied, written)
+    RingCostGenerator = 44,     // [70] units per generator per started 16,384 byte^2 of its larger coefficient
+    RingCostCertificate = 45,   // [71] units per started 64 bytes of a reveal's certificate
 };
 
 struct ParamSpec {

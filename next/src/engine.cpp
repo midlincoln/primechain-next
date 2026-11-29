@@ -626,10 +626,13 @@ std::optional<Block> Engine::closeBlock(const PrimeSubmission& prime, std::strin
         v.batch.previous_main = tip_;
         const std::size_t limit = static_cast<std::size_t>(parameter(Param::RingBatchBytes));
         std::string ignored;
+        const u128 budget = parameter(Param::RingBatchCost);  // B3.8: within the cost budget, or one reveal alone
         for (const auto& r : pending_ring_reveals_) {
             RingBatch trial = v.batch;
             trial.reveals.push_back(r);
-            if (matchReveal(r, height_ + 1, ignored) && encode(trial).size() <= limit) v.batch.reveals = std::move(trial.reveals);
+            if (matchReveal(r, height_ + 1, ignored) && encode(trial).size() <= limit &&
+                (trial.reveals.size() == 1 || ringBatchCost(trial, height_ + 1).cost <= budget))
+                v.batch.reveals = std::move(trial.reveals);
         }
         if (!v.batch.reveals.empty() && !applyDecidedRingBatch(v, error)) return std::nullopt;
     }

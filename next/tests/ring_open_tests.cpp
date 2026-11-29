@@ -403,6 +403,8 @@ void ruleTests() {
     {
         Policy policy;
         policy.parameters[pid(Param::CertificateBytes)] = 1024;  // the lowest bound, to test the limit
+        // B3.8: the five reveals below (one of 2,000 bytes) in one batch need more than the default cost budget.
+        policy.parameters[pid(Param::RingBatchCost)] = 100000;
         World w(policy);
         Engine& e = w.e;
         const Amount dep = Amount::fromRaw(e.parameter(Param::RingDeposit));
