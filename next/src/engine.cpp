@@ -1143,6 +1143,8 @@ void Engine::swapHeavy(Heavy& h) {
     keys_.swap(h.keys);
     nonces_.swap(h.nonces);
     pending_works_.swap(h.pending_works);
+    std::swap(checked_works_, h.checked_works);  // kept by dry runs: it is not state
+    std::swap(full_work_checks_, h.full_work_checks);
 }
 
 // B3.8 (b3.7-measurements.md section 6, problem 1). The savepoint is a copy of the light members

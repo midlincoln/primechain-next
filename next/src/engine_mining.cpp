@@ -21,6 +21,11 @@
 //  - A work is checked in full when submitted and queued until each of its segments is recorded.
 //  - The proposer fills a batch ring by ring in number order and stops at the first group that
 //    would exceed the ring batch size limit (parameter 35).
+//  - B3.8: a work is checked in full (signature, segments) once per node. A positive result stays
+//    true while the limits it used are unchanged: rings are never removed and their identity never
+//    changes, keys are never unregistered, and a complete segment stays complete as the chain grows.
+//    So a work whose hash was checked under the same limits is taken from the cache (bounded,
+//    oldest dropped first; an entry is dropped once its work is recorded). Refusals are not cached.
 //
 // B3.6 (consensus; rings-design R1, R2, R5; ring-records section 3). Agreed: the batch is the third
 // kind of decision; it carries the RING_REVEALs; batches touching a paused ring are refused, and
@@ -75,8 +80,45 @@ bool Engine::checkSegments(const RingEntry& ring, const std::vector<Segment>& se
     return true;
 }
 
+Engine::WorkCheckLimits Engine::workCheckLimits(std::uint64_t h) const {
+    return {parameterAt(Param::SegmentPaidRows, h), parameterAt(Param::SegmentInertRows, h), parameterAt(Param::GeneratorBytes, h),
+            parameterAt(Param::SegmentsPerSignature, h), parameterAt(Param::MiningMessageBytes, h)};
+}
+
+void Engine::WorkCache::put(const Hash256& h, CheckedWork c) {
+    if (entries.count(h)) { entries[h] = std::move(c); return; }
+    if (entries.size() >= kMax && !order.empty()) {
+        entries.erase(order.front());
+        order.erase(order.begin());
+    }
+    entries.emplace(h, std::move(c));
+    order.push_back(h);
+}
+
+std::size_t Engine::checkedWorks() const { return checked_works_.entries.size(); }
+
+void Engine::WorkCache::drop(const Hash256& h) {
+    if (!entries.erase(h)) return;
+    order.erase(std::find(order.begin(), order.end(), h));
+}
+
 bool Engine::checkRingWork(const RingWork& w, PendingWork& out, std::string& error) const {
     const std::uint64_t h = height_ + 1;
+    // B3.8: a work already checked in full under the same limits (problem 5 of B3.7).
+    const Hash256 hash = ringWorkHash(w);
+    const WorkCheckLimits limits = workCheckLimits(h);
+    if (const auto it = checked_works_.entries.find(hash);
+        work_cache_on_ && it != checked_works_.entries.end() && it->second.limits == limits) {
+        const RingEntry* ring = registry_.byId(w.ring_id);
+        if (ring && ring->number == it->second.ring && (!w.public_key.empty() || keys_.count(w.miner))) {
+            out.work = w;
+            out.hash = hash;
+            out.ring = it->second.ring;
+            out.starts = it->second.starts;
+            out.lasts = it->second.lasts;
+            return true;
+        }
+    }
     if (w.version != kVersion1) { error = "unsupported ring work version"; return false; }
     if (w.network_id != policy_.network_id) { error = "wrong network"; return false; }
     if (w.miner.empty()) { error = "missing miner"; return false; }
@@ -90,22 +132,26 @@ bool Engine::checkRingWork(const RingWork& w, PendingWork& out, std::string& err
     for (const auto& s : w.segments)
         if (s.version != kVersion1 || s.ring_id != w.ring_id) { error = "segment is for another ring"; return false; }
     if (w.segments.front().start != w.start) { error = "first segment does not begin at the work's start"; return false; }
+    ++full_work_checks_;
     if (!checkSigned(ringWorkSigningPayload(w), w.miner, w.public_key, w.signature, error)) return false;
     if (!checkSegments(*ring, w.segments, w.start, segmentLimitsAt(h), out.lasts, error)) return false;
     out.work = w;
-    out.hash = ringWorkHash(w);
+    out.hash = hash;
     out.ring = ring->number;
     out.starts.clear();
     for (const auto& s : w.segments) out.starts.push_back(s.start);
+    if (work_cache_on_) checked_works_.put(hash, {limits, out.ring, out.starts, out.lasts});
     return true;
 }
 
 bool Engine::submitRingWork(const RingWork& w, std::string& error) {
+    // B3.8: a duplicate is refused before any check (a re-gossiped work costs one hash).
+    const Hash256 hash = ringWorkHash(w);
+    for (const auto& q : pending_works_)
+        if (q.hash == hash) { error = "ring work already queued"; return false; }
     PendingWork p;
     if (!checkRingWork(w, p, error)) return false;
     if (p.lasts.back() <= registry_.ring(p.ring)->frontier) { error = "every segment is already recorded"; return false; }
-    for (const auto& q : pending_works_)
-        if (q.hash == p.hash) { error = "ring work already queued"; return false; }
     p.arrival = ++arrivals_works_;
     pending_works_.push_back(std::move(p));
     return true;
@@ -324,6 +370,12 @@ bool Engine::applyRingBatch(const RingBatch& batch, bool append, std::string& er
             for (auto& s : g.segments) { s.ring_id = {}; s.start = 0; }
     ring_batches_.push_back(std::move(kept));
     std::erase_if(pending_works_, [&](const PendingWork& w) { return w.lasts.back() <= registry_.ring(w.ring)->frontier; });
+    if (!ledger_.journalActive())  // B3.8: works recorded in full are not needed again (a dry run keeps them)
+        for (const auto& b : batch.blocks)
+            for (const auto& g : b.groups)
+                if (const auto it = checked_works_.entries.find(g.work_hash);
+                    it != checked_works_.entries.end() && it->second.lasts.back() <= registry_.ring(b.ring)->frontier)
+                    checked_works_.drop(g.work_hash);
     // D19 order: the batch is durable in the rings file before its rows reach the row index.
     if (append && store_ && !store_->rings().append(h, encode(batch), error))
         throw std::runtime_error("persistence failure: " + error);

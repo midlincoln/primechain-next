@@ -152,6 +152,9 @@ public:
     };
     bool submitRingWork(const RingWork& work, std::string& error);
     std::size_t pendingRingWorkCount() const { return pending_works_.size(); }
+    std::uint64_t fullWorkChecks() const { return full_work_checks_; }  // B3.8: signature checks of works (statistics)
+    static constexpr std::size_t kWorkCacheMax = 4096;                    // B3.8: works remembered as checked, at most
+    std::size_t checkedWorks() const;
     std::optional<RingBatchValue> buildRingBatch() const;                     // the proposer (reveals first)
     bool checkRingBatch(const RingBatchValue& value, std::string& error) const;  // every validator, on a copy
     // The decided batch: the works must match the groups (hash, miner, segments), then every ring
@@ -173,6 +176,7 @@ public:
     // undo logs and are rolled back, instead of on a copy of the whole engine (B3.7 problem 1). Tests
     // may switch back to the copy, to compare the two paths.
     void useCopyDryRunsForTesting(bool on) { copy_dry_runs_ = on; }
+    void useWorkCacheForTesting(bool on) { work_cache_on_ = on; }  // B3.8: off = every check in full
     Bytes stateEncoding() const { return encodeState(); }  // the snapshot encoding (tests compare it)
 
     // Rebuild from genesis and verify every block again; the result must match bit for bit.
@@ -234,6 +238,26 @@ private:
     bool checkSegments(const RingEntry& ring, const std::vector<Segment>& segments, const Integer& start,
                        const SegmentLimits& limits, std::vector<Integer>& lasts, std::string& error) const;
     bool checkRingWork(const RingWork& work, PendingWork& out, std::string& error) const;
+    // B3.8 (b3.7-measurements.md problem 5): a work is checked in full once. The hashes of works that
+    // passed are remembered with what the check found and the limits it used; a later check of the
+    // same signed work under the same limits takes the result from here (not state, never encoded).
+    struct WorkCheckLimits {
+        u128 paid{0}, inert{0}, generator{0}, per_signature{0}, message{0};
+        bool operator==(const WorkCheckLimits&) const = default;
+    };
+    struct CheckedWork {
+        WorkCheckLimits limits;
+        std::uint64_t ring{0};
+        std::vector<Integer> starts, lasts;
+    };
+    struct WorkCache {
+        static constexpr std::size_t kMax = kWorkCacheMax;  // entries; the oldest is dropped first
+        std::map<Hash256, CheckedWork> entries;
+        std::vector<Hash256> order;  // insertion order (a ring buffer would do; kMax is small)
+        void put(const Hash256& h, CheckedWork c);
+        void drop(const Hash256& h);
+    };
+    WorkCheckLimits workCheckLimits(std::uint64_t height) const;
     bool applyRingBatch(const RingBatch& batch, bool append, std::string& error);  // verified; replay too
     bool checkGovernanceForm(const GovernanceTx& tx, std::string& error) const;
     bool applyGovernance(const GovernanceTx& tx, std::string& error);
@@ -315,6 +339,8 @@ private:
     std::map<Address, std::uint64_t> nonces_;                 // sender -> last used nonce
     std::vector<KeyRecord> new_keys_;                         // registered since the last block
     std::vector<PendingWork> pending_works_;                  // B3.5: queued RING_WORK messages
+    mutable WorkCache checked_works_;                         // B3.8: works checked in full (not state)
+    mutable std::uint64_t full_work_checks_{0};
     std::uint64_t arrivals_works_{0};
     std::vector<RingBatch> ring_batches_;                     // applied (since the snapshot when opened)
     std::uint64_t last_ring_batch_{0};                        // open height of the last ring batch (state)
@@ -335,6 +361,8 @@ private:
         std::map<Address, Bytes> keys;
         std::map<Address, std::uint64_t> nonces;
         std::vector<PendingWork> pending_works;
+        WorkCache checked_works;
+        std::uint64_t full_work_checks{0};
     };
     void swapHeavy(Heavy& h);
     struct Undo {  // the engine's own heavy maps (the ledger and the registry keep their own journals)
@@ -346,6 +374,7 @@ private:
     };
     Undo undo_;
     bool copy_dry_runs_{false};
+    bool work_cache_on_{true};
 };
 
 }  // namespace primechain::next

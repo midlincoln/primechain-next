@@ -1525,7 +1525,10 @@ Bytes valueBytes(const Engine::RingBatchValue& v) {
 struct Twin {
     Engine a, b;
     std::size_t dry_runs{0}, refusals{0};
-    Twin(const Policy& p, const Genesis& g) : a(p, g), b(p, g) { b.useCopyDryRunsForTesting(true); }
+    Twin(const Policy& p, const Genesis& g) : a(p, g), b(p, g) {
+        b.useCopyDryRunsForTesting(true);  // b: the code before B3.8 (a copy per dry run, every work checked in full)
+        b.useWorkCacheForTesting(false);
+    }
     void same(const std::string& what) { require(fingerprint(a) == fingerprint(b), what + ": the two engines differ"); }
     // A ring batch value checked on both; `a` must be unchanged.
     bool check(const Engine::RingBatchValue& v, const std::string& what) {
@@ -1703,7 +1706,8 @@ void dryRunTests(const Vectors& vec) {
         }
     }
     require(ring_of.size() == 4, "four rings open");
-    std::uint64_t sequence = 0;
+    std::uint64_t sequence = 0, works_accepted = 0;
+    const std::uint64_t full_before = t.a.fullWorkChecks(), full_before_b = t.b.fullWorkChecks();
     const Miner* ring_miners[] = {&M1, &M2, &A};
     while (t.a.height() < 230) {
         const std::uint64_t h = t.a.height() + 1;
@@ -1735,7 +1739,13 @@ void dryRunTests(const Vectors& vec) {
                 if (rng() % 2) w.segments.back().rows.back() = w.segments.back().rows.back() == RowType::Inert ? RowType::Split : RowType::Inert;
                 else w.signature[7] ^= 1;
             }
-            t.submitBoth(w, [](Engine& x, const RingWork& m2, std::string& err) { return x.submitRingWork(m2, err); }, "work");
+            if (t.submitBoth(w, [](Engine& x, const RingWork& m2, std::string& err) { return x.submitRingWork(m2, err); }, "work")) {
+                ++works_accepted;
+                // B3.8 (problem 5): a duplicate is refused before any check.
+                const std::uint64_t full = t.a.fullWorkChecks();
+                require(!t.a.submitRingWork(w, error) && error.find("already queued") != std::string::npos && t.a.fullWorkChecks() == full,
+                        "a duplicate work is refused without a check");
+            }
         }
         // The proposer's batch (sometimes none), with corrupted variants checked first.
         if (rng() % 5 != 0) {
@@ -1743,7 +1753,11 @@ void dryRunTests(const Vectors& vec) {
             require(va.has_value() == vb.has_value() && (!va || valueBytes(*va) == valueBytes(*vb)), "both build the same batch");
             if (va) {
                 const Engine::RingBatchValue& v = *va;
+                const std::uint64_t full = t.a.fullWorkChecks();
                 require(t.check(v, "the built batch"), "the built batch is valid");
+                // B3.8 (problem 5): the works were checked at submission; until the limits change (block 183)
+                // neither the dry run nor the apply checks them again.
+                if (h < 183) require(t.a.fullWorkChecks() == full, "the dry run takes the works from the cache");
                 std::vector<Engine::RingBatchValue> bad_values;
                 if (!v.works.empty()) {
                     auto x = v;
@@ -1785,7 +1799,9 @@ void dryRunTests(const Vectors& vec) {
                 bad_values.push_back(x);
                 for (std::size_t i = 0; i < bad_values.size(); ++i) t.check(bad_values[i], "variant " + std::to_string(i));
                 std::string ea, eb;
+                const std::uint64_t full_bad = t.a.fullWorkChecks();
                 require(t.a.applyDecidedRingBatch(v, ea) && t.b.applyDecidedRingBatch(v, eb), "the batch applies: " + ea + eb);
+                if (h < 183) require(t.a.fullWorkChecks() == full_bad, "the apply takes the works from the cache");
                 t.same("ring batch at " + std::to_string(h));
             }
         }
@@ -1796,6 +1812,11 @@ void dryRunTests(const Vectors& vec) {
     require(t.a.rings().ring(ring_of[5])->paused == false && t.a.parameter(Param::GeneratorBytes) == 4000,
             "the votes took effect (pause, unpause, parameter 65)");
     require(t.a.assets().rowCount() > 300 && t.refusals > 100, "rows recorded and refusals exercised");
+    // `a` checks each work in full once (at submission; after the vote on parameter 65 queued works are
+    // checked once more); `b` (no cache) again when it applies a batch (its dry-run copies are not counted).
+    const std::uint64_t full_a = t.a.fullWorkChecks() - full_before, full_b = t.b.fullWorkChecks() - full_before_b;
+    require(t.a.checkedWorks() <= Engine::kWorkCacheMax, "bounded cache");
+    std::cout << "  works accepted " << works_accepted << ", full checks: " << full_a << " with the cache, " << full_b << " without\n";
     std::string replay_error;
     const auto replayed = Engine::replay(policy, genesis, t.a.blocks(), t.a.ringBatches(), replay_error);
     require(replayed && replayed->stateEncoding() == t.a.stateEncoding(), "the chain replays to the same state: " + replay_error);
