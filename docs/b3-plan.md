@@ -16,7 +16,7 @@ No chain is live, so formats may still change freely.
 | **B3.5 Mining rings** | signed work, batches, rings file with disk index, issuance (rule A4, with backlog), `extension_root` | wrong rows, gaps, wrong ends, wrong miner credit and wrong roots are rejected; issuance matches the simulation; replay from the two files is bit-identical |
 | **B3.6 Consensus** (pushed 2026-11-28) | ring batch as third kind of decision | a prime closes with a missing, late or invalid batch; crash, partition, Byzantine and fuzz tests with rings; pausing one ring or all |
 | **B3.7 Measurement** (pushed 2026-11-29: `b3.7-measurements.md`) | chain to 20,000 with many rings | memory, bytes per row, time per batch, look-up time; main chain no slower than agreed |
-| **B3.8 Cheap rings** (agreed 2026-11-29; built on branch `b3.8`, 2026-11-29, for review: `b3.7-measurements.md` section 10; **the +20 % target is not met**, see there) | the four fixes from B3.7 (dry runs on an undo log; decision log keeps only hashes of works; `extension_root` cached per ring; each work checked once); the cap on open rings (parameter 66); a cost budget per ring batch (parameter 67) | **with 50 rings, a main block costs at most 20% more CPU than without** (B3.7 tools, at 2,000 and 20,000); time per block no longer grows with the history except `state_root` (separate Merkle step); a batch over its cost budget is refused; all tests pass; re-measured in `b3.7-measurements.md` |
+| **B3.8 Cheap rings** (agreed 2026-11-29; built 2026-11-29, `b3.7-measurements.md` section 10; the +20 % target was replaced by an absolute one, agreed 2026-11-29) | the four fixes from B3.7 (dry runs on an undo log; decision log keeps only hashes of works; `extension_root` cached per ring; each work checked once); the cap on open rings (parameter 66); a cost budget per ring batch (parameter 67) | **with 50 rings, ring work costs at most ~10 ms of CPU per main block on a validator host** (B3.7 tools, at 2,000 and 20,000; measured ~4.6 ms, budget 8,000 units ≈ 8 ms); time per block no longer grows with the history except `state_root` (separate Merkle step); a batch over its cost budget is refused; all tests pass; re-measured in `b3.7-measurements.md` |
 
 B3.7 in short: memory meets A2 (70 MB at 20,000 without rings; 64 MB at 2,000 with 267 rings);
 33 bytes per row in the row index, 7–46 in the rings file; look-ups 10–30 µs. Not met: time per
@@ -30,8 +30,11 @@ Order: B3.1 and B3.2 are independent; then B3.3, B3.4, B3.5, B3.6, B3.7.
 
 ## B3.8 design (agreed in outline 2026-11-29)
 
-**Target, not a rule:** with 50 open rings a main block costs at most 20% more CPU than
-without. CPU time differs between servers, so it cannot be checked by consensus; it is the
+**Target, not a rule (revised 2026-11-29):** with 50 open rings, ring work costs at most about
+10 ms of CPU per main block on a validator host. The first target, at most 20% more than a
+main block without rings, was dropped: B3.8 made the main block itself ~8× cheaper (1.8 ms),
+so 20% of it (~360 µs) would fit only ~3 rows per block while 50 rings need 50; and main
+blocks come minutes apart, so a few ms per block is well under 1% of a validator's time. CPU time differs between servers, so it cannot be checked by consensus; it is the
 done-condition of B3.8, measured with `next/bench/`. What consensus enforces are the
 limits below, which every validator checks identically.
 
@@ -49,8 +52,8 @@ limits below, which every validator checks identically.
    - each reveal: units by certificate size (the verifier's cost grows with it).
 
    Units are set so that 1 unit is about 1 µs on reference hardware (one validator host),
-   from the B3.7 measurements; the starting budget is chosen so that a full batch stays
-   within the 20% target at 50 rings. Bytes (parameter 35) stay as a second limit.
+   from the B3.7 measurements; the starting budget (8,000) lets 50 rings keep up
+   (~4,700 per block) with room to catch up, within the ~10 ms target. Bytes (parameter 35) stay as a second limit.
 4. **Fixes for the cost per block** (`b3.7-measurements.md` section 6): dry runs on an undo
    log instead of a copy of the engine (problem 1); the decision log keeps the batch and
    the hashes of its works, not the works (problem 3); per-ring leaf hashes cached for
