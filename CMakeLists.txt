@@ -446,6 +446,10 @@ if(PRIMECHAIN_BUILD_NEXT)
     set_target_properties(primechain-next-consensus-bench PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(primechain-next-consensus-bench PRIVATE primechain_next)
     target_compile_options(primechain-next-consensus-bench PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-function)
+    add_executable(primechain-next-cost-bench EXCLUDE_FROM_ALL next/bench/cost_bench.cpp)  # B3.8 calibration
+    set_target_properties(primechain-next-cost-bench PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(primechain-next-cost-bench PRIVATE primechain_next)
+    target_compile_options(primechain-next-cost-bench PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 option(PRIMECHAIN_BUILD_EXPERIMENTS "Build offline PrimeChain Next experiments" OFF)

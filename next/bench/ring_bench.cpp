@@ -5,7 +5,9 @@
 //
 // Usage: primechain-next-ring-bench --vectors quadratic_vectors_v2.txt --dir DIR --height H --rings N
 //          [--report K] [--hooks] [--miners M] [--lookups L] [--max-unit-digits U] [--open-from B]
-//          [--csv FILE] [--no-restart] [--no-replay] [--memory] [--min-segments S]
+//          [--csv FILE] [--no-restart] [--no-replay] [--memory] [--min-segments S] [--param ID=VALUE]...
+// --param ID=VALUE: a genesis parameter (by engine id, parameters.hpp), e.g. 41=100000000 for a cost
+// budget that never binds (B3.8 calibration).
 // --min-segments S: a miner submits a ring's work only once S complete segments are available
 // (one signature for S segments); default 1, a work as soon as one segment is complete.
 // --reopen: open an existing chain in DIR (for example a run stopped early) and measure restart,
@@ -110,6 +112,7 @@ struct Options {
     std::size_t max_unit_digits{12};
     std::uint64_t min_segments{1};
     bool hooks{false}, restart{true}, replay{true}, memory{false}, reopen{false};
+    ParameterValues params;
 };
 
 struct BlockTimes {
@@ -121,6 +124,8 @@ struct BlockTimes {
     // compared without it: closeBlock computes it once, the consensus path (--hooks) three times.
     double state_root_cpu{0};
     std::uint64_t rows{0}, batch_bytes{0}, works_bytes{0}, works{0};
+    // B3.8: what the batch holds, as the cost budget counts it (parameters 67-71).
+    std::uint64_t batch_cost{0}, batch_works{0}, batch_generators{0}, batch_generator_units{0}, batch_reveals{0}, batch_cert_kb{0};
 };
 
 struct Stat { double median{0}, p90{0}, p99{0}, max{0}, mean{0}; };
@@ -143,7 +148,7 @@ std::string fmt(double x, int prec = 2) {
 
 class Bench {
 public:
-    explicit Bench(Options o) : opt_(std::move(o)) {}
+    explicit Bench(Options o) : opt_(std::move(o)) { policy_.parameters = opt_.params; }
 
     void run() {
         const auto t_total = Clock::now();
@@ -189,7 +194,7 @@ public:
             csv_.open(opt_.csv);
             csv_ << "height,rings_open,rows,works,works_bytes,batch_bytes,works_ms,build_ms,check_ms,apply_ms,range_ms,main_ms,"
                     "prime_build_ms,prime_check_ms,prime_apply_ms,works_cpu,build_cpu,check_cpu,apply_cpu,main_cpu,state_root_cpu,"
-                    "state_root_calls\n";
+                    "state_root_calls,batch_cost,batch_works,batch_generators,batch_generator_units,batch_reveals,batch_cert_chunks\n";
         }
         std::cout << "# height " << opt_.height << ", rings " << opt_.rings << ", miners " << opt_.miners << ", segments per work >= " << opt_.min_segments
                   << (opt_.hooks ? ", consensus hooks" : ", closeBlock") << ", dir " << opt_.dir << "\n";
@@ -421,6 +426,13 @@ private:
                 bt.apply_cpu = cpuMsSince(t);
                 bt.rows = e().assets().rowCount() - rows_before;
                 bt.batch_bytes = encode(v->batch).size();
+                const auto c = e().ringBatchCost(v->batch, bt.height);
+                bt.batch_cost = static_cast<std::uint64_t>(c.cost);
+                bt.batch_works = c.works;
+                bt.batch_generators = c.generators;
+                bt.batch_generator_units = c.generator_units;
+                bt.batch_reveals = c.reveals;
+                bt.batch_cert_kb = c.certificate_chunks;
             }
         }
         // The main block: one range over the gap, then the prime.
@@ -481,7 +493,9 @@ private:
                  << bt.batch_bytes << ',' << bt.works_ms << ',' << bt.build_ms << ',' << bt.check_ms << ',' << bt.apply_ms << ','
                  << bt.range_ms << ',' << bt.main_ms << ',' << bt.prime_build_ms << ',' << bt.prime_check_ms << ','
                  << bt.prime_apply_ms << ',' << bt.works_cpu << ',' << bt.build_cpu << ',' << bt.check_cpu << ','
-                 << bt.apply_cpu << ',' << bt.main_cpu << ',' << bt.state_root_cpu << ',' << (opt_.hooks ? 3 : 1) << '\n';
+                 << bt.apply_cpu << ',' << bt.main_cpu << ',' << bt.state_root_cpu << ',' << (opt_.hooks ? 3 : 1) << ','
+                 << bt.batch_cost << ',' << bt.batch_works << ',' << bt.batch_generators << ',' << bt.batch_generator_units << ','
+                 << bt.batch_reveals << ',' << bt.batch_cert_kb << '\n';
         }
         if (e().height() % opt_.report == 0) checkpoint();
     }
@@ -521,6 +535,14 @@ private:
         const auto bytes = en.storeBytes();
         std::uint64_t open = 0;
         for (auto s : stage_) open += s == 3;
+        // B3.8: rows not yet recorded, summed over the open rings (each ring has one row per chain prime).
+        std::uint64_t behind = 0;
+        const std::uint64_t chain_rows = frontierIndex() + 1;
+        for (const auto& [number, ring] : en.rings().rings()) {
+            const std::uint64_t done = ring.frontier == 0 ? 0
+                : static_cast<std::uint64_t>(std::upper_bound(primes_.begin(), primes_.end(), ring.frontier.get_ui()) - primes_.begin());
+            behind += chain_rows - done;
+        }
         const std::uint64_t rows = en.assets().rowCount();
         std::vector<double> batch, main;
         std::uint64_t window_rows = 0, window_bytes = 0, window_batches = 0;
@@ -545,7 +567,8 @@ private:
                   << (rows ? fmt(static_cast<double>(bytes.rows) / rows, 1) : "-") << '\t' << fmt(ext_us, 0) << '\t' << fmt(state_us, 0) << '\t' << fmt(copy_us, 0) << '/' << fmt(ledger_copy_us, 0)
                   << '\t' << fmt(bs.median) << '\t' << fmt(bs.p90) << '\t' << fmt(ms.median) << '\t' << fmt(ms.p90) << '\t'
                   << (window_batches ? fmt(static_cast<double>(window_rows) / window_batches, 0) : "-") << '\t'
-                  << (window_batches ? fmt(window_bytes / 1024.0 / window_batches, 1) : "-") << std::endl;
+                  << (window_batches ? fmt(window_bytes / 1024.0 / window_batches, 1) : "-") << "\trows_behind=" << behind
+                  << "\tworks_checked_in_full=" << en.fullWorkChecks() << std::endl;
     }
 
     void lookups() {
@@ -745,6 +768,12 @@ int main(int argc, char** argv) {
         else if (a == "--hooks") o.hooks = true;
         else if (a == "--reopen") o.reopen = true;
         else if (a == "--min-segments") o.min_segments = std::stoull(next());
+        else if (a == "--param") {
+            const std::string kv = next();
+            const auto eq = kv.find('=');
+            require(eq != std::string::npos, "--param ID=VALUE");
+            o.params[static_cast<std::uint32_t>(std::stoul(kv.substr(0, eq)))] = std::stoull(kv.substr(eq + 1));
+        }
         else if (a == "--memory") { o.memory = true; o.restart = false; o.replay = false; }
         else if (a == "--no-restart") o.restart = false;
         else if (a == "--no-replay") o.replay = false;
