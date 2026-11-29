@@ -68,8 +68,12 @@ so far. The rest is designed or planned.
 | | **Opening rings** | | |
 | 24 | gate 1 (new rings) | open | R2 |
 | 25 | new rings per epoch, at most (kappa) | to be set | R2 |
-| 66 | **open rings, at most (in total), a policy tool** | 50 (proposed, from B3.7; to raise once each ring is cheap, B3.8) | R2, `b3.7-measurements.md` |
-| 67 | **cost budget per ring batch (units, about 1 µs each on reference hardware), a policy tool;** with weights per signature, row, generator byte² and certificate byte | to be set from B3.7 measurements (B3.8), so a full batch keeps a main block within +20% at 50 rings | B3.8, `b3-plan.md` |
+| 66 | **open rings, at most (in total), a policy tool:** open rings (paused ones included) plus commits not yet settled; a `RING_COMMIT` past it is refused on arrival (no fee) and not included | 50 (proposed, from B3.7); bounds 0 – 10⁶ | R2, engine (B3.8) |
+| 67 | **cost budget per ring batch (units, about 1 µs each on the reference host), a policy tool;** a batch over it is invalid unless it holds a single item (one reveal or one segment) | 8,000 (proposed: 50 rings need ~4,700 per block to keep up, the rest is room to catch up; the +20% target would need ~360, `b3.7-measurements.md` section 10); bounds 100 – 10⁹ | B3.8, engine |
+| 68 | cost per `RING_WORK` attached to a ring batch (its ML-DSA check and hash) | 250 units (measured 210–510 µs per check); bounds 1 – 10⁶ | B3.8, engine |
+| 69 | cost per row of a ring batch (checked on arrival, in the dry run, applied, written) | 85 units (measured ~85 µs per row all in: its share of the work's check, dry run, apply, row index and rings file with syncs, and what the batch adds to the main block); bounds 1 – 10⁶ | B3.8, engine |
+| 70 | cost per generator, per started 16,384 byte² of its larger coefficient (b², the norm and unit products) | 10 units (measured 5 µs small, 1.4–2.3 ms at 4,096 bytes); bounds 1 – 10⁶ | B3.8, engine |
+| 71 | cost per reveal, per started 64 bytes of its certificate (linear: one generator check per prime below the Minkowski bound, each bounded by parameter 30) | 128 units (measured 0.4–1.0 µs per byte, checked twice); bounds 1 – 10⁶ | B3.8, engine |
 | 26 | reveal window | 10 blocks | R5 |
 | 27 | **ring deposit (refundable, with each commit), a policy tool** | 100,000 micro-units (proposed); 0 allowed | R5 |
 | 28 | eligibility: abs(D) <= F^t | t = 2 | R3 |

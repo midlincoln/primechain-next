@@ -485,13 +485,56 @@ generators), and n = 3 on the consensus tests' simulated network. Results, comma
   in memory (they were kept for the life of the process); the divisor map is shared with dry-run
   copies (copied on write).
 
+## B3.8: cheap rings
+
+Branch `b3.8` (from `main` at dd9de90), for review. Spec: `docs/b3-plan.md` ("B3.8 design");
+results: `docs/b3.7-measurements.md` section 10.
+
+- **Open rings at most (parameter 66, 50):** `submitRingCommit` refuses a commit (no fee, not
+  queued) and `applyRingCommit` does not include it while open rings plus unsettled commits reach
+  the limit at the next block (`engine_rings.cpp`, `ringPlaces`). Paused rings count; a commit past
+  its reveal window, a forfeited one and a loser free their place. Test `next_ring_open_cap`.
+- **Cost budget per ring batch (parameters 67-71):** `Engine::ringBatchCost` counts works attached,
+  rows, generators by ceil(b² / 16,384) and reveals by ceil(certificate bytes / 64), with the
+  weights in force at the batch's block; `applyRingBatch` refuses a batch over the budget unless it
+  holds a single item (one reveal or one segment, so nothing valid is ever unrecordable).
+  `buildRingBatch` stops before the budget (a group may take only the first segments of a work),
+  starts at ring (h mod rings), and tracks the batch size instead of encoding the batch for each
+  candidate. Weights calibrated with `next/bench/cost_bench.cpp` and the ring bench. Test
+  `next_ring_mine_budget`. Proposed here: the single-item exception, the rotation, the shapes
+  (b² per generator, linear per certificate byte).
+- **Dry runs on undo logs:** `checkRingBatch`, `buildPrimeContents`, `checkPrimeValue` run on the
+  engine itself (`Engine::dryRun`): the asset ledger and the ring registry journal every key they
+  change (`journal.hpp`, `AssetLedger::beginJournal`, `RingRegistry::beginJournal`), the engine its
+  primes, asset hashes, keys and nonces; blocks and batches are truncated, queued works set aside,
+  the store detached; the light rest is copied as a savepoint. The copy remains as a test switch;
+  `next_ring_mine_dryrun` drives an undo-log engine and a copying one with the same random messages
+  for 230 blocks and requires identical results, errors and state encodings, and an unchanged
+  engine after every dry run.
+- **Works checked once:** a positive full check (signature, segments) is remembered by work hash
+  with the limits it used (bounded, 4,096, oldest dropped first; dropped once the work is recorded;
+  not state); duplicates are refused before any check; a decided batch with works does not check
+  their segments again. Certified batches and replays still check every segment.
+- **`extension_root` cached per ring:** leaf hashes of ring records and open commits, dropped when
+  the record may change; the root is built from them (`merkleRootOfLeafHashes`).
+- **Decision log keeps work hashes:** the value hash of a ring batch covers the batch and the hashes
+  of its attached works, not the works; the log keeps applied ring batches without their works
+  (`consensus::withoutWorks`), so a logged value still hashes to its certificate. A node catching up
+  or restoring applies such a value as a certified batch (`Engine::applyCertifiedRingBatch`: the
+  hashes must be exactly the works the groups name; rows checked as from the rings file; the
+  signatures were checked by the quorum that certified it, D15). It is never a valid proposal.
+- Also: a reveal passes only the chain primes up to the Minkowski bound (B3.7 problem 9).
+
+Not done here: the incremental `state_root` (problem 2, separate step), a one-pass restart
+(problem 6), dropping the divisor map (problem 10). `next_consensus_chain` and
+`next_consensus_fuzz` were not run (they need a validator pause).
+
 ## Deferred
 
 - **Monetary layer:** reserves, loans, banks.
 - **A3.2–A3.3:** networking, catch-up from the block file, a validator daemon.
-- **B3.7 proposals** (`docs/b3.7-measurements.md`, section 6): dry runs without copying the engine,
-  an incremental `extension_root`, works checked once, a one-pass restart, a smaller decision log for
-  ring batches.
+- **B3.7 proposals still open** (`docs/b3.7-measurements.md`, section 6): a one-pass restart (6),
+  dropping the divisor map (10). Items 1, 3, 4, 5, 7, 9 and 13 are done in B3.8.
 - An incremental state Merkle tree. `state_root` currently hashes one cached
   digest per asset.
 
