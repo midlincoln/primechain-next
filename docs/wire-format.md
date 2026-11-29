@@ -44,6 +44,8 @@ files (9341). A type not marked for a side is refused there from its header.
 | 2 | VOTE | V | h, k, round, phase, value hash or nil, signer, signature | fixed: 8,276 bytes (signature at most 8,192) |
 | 3 | DECISION | V | h, k, value, works, certificate (canonical `encode(Certificate)`); h, k must be the certificate's | [72] |
 | 4 | SYNC_REQUEST | V | h, k: decisions from that instance on (recent window, as in A3.1) | fixed: 20 |
+| 5 | HELLO | V | protocol version, network ID (in full, ≤ 256 bytes), genesis hash, build commit (≤ 64 bytes), consensus public key (≤ 4,096 bytes), challenge (32 bytes); the first frame on a validator link (N2, `validator-program.md`) | fixed: 4,495 |
+| 6 | AUTH | V | the sender's consensus-key signature over `linkAuthPayload` (≤ 8,192 bytes); the second frame | fixed: 8,194 |
 | 16 | BLOCKS_REQUEST | V, B | from height, at most this many | fixed: 20 |
 | 17 | BLOCKS_CHUNK | V, B | from height, then per height: block (canonical), its ring batch if any (canonical), its certificates (canonical); heights consecutive | [72] |
 | 32 | RANGE | V, P | canonical range submission | [15] |
@@ -95,6 +97,27 @@ on validator links and the block-file port.
 A sender refuses to frame a message its receiver would refuse for size or side
 (`encodeFrame`), so an honest node never sends one.
 
+## Items per block and sendable values (A3.2 N2)
+
+From the N1 review, carried into N2:
+
+- **Items per block.** Parameter 8 (transfers per block, 10,000) and the new parameter 73 (ranges per
+  block, 1,000) bound a block's lists; [8] also bounds each of its governance, ring-commit and
+  ring-payee lists. The decoders of a block and of a prime value refuse a longer list from its count,
+  before decoding any element (`Limits::max_block_items`, `max_block_ranges`, set by `makeContext`
+  from the parameters; the Store's own decoding keeps the hard bounds). The engine enforces the same
+  bounds: the proposer stops at them, a value or replayed block over them is refused, and a range
+  past [73] is refused (only a prime can close that block).
+- **Values fit a validator message.** A prime value's contents and a ring batch with its attached
+  works must fit [72] minus 64 KB (`kValueMessageOverhead`, the room for the proposal's or decision's
+  own fields and certificates). The builders (`buildPrimeContents`, `buildRingBatch`) stop there, and
+  validity refuses a value over it, so every valid value can be sent. A single-item ring batch always
+  fits ([72] ≥ [35] + [34] + 64 KB).
+- **Limits around a vote.** A node's context uses, for each parameter, the larger of the value in
+  force for its next block and for the block before (`transitionValues`): for one block after a vote
+  changes a limit, frames sized by either value are accepted, so a peer a block ahead or behind is
+  not refused. A decrease therefore takes effect on the wire one block after it does in the table.
+
 ## Memory
 
 - The length is checked before anything is allocated for the body; the body buffer is at most
@@ -115,18 +138,21 @@ A sender refuses to frame a message its receiver would refuse for size or side
 
 ## Open questions (for review)
 
-- **Validator frames and memory.** Proposals, decisions and chunks come only from validators and
+- **Validator frames and memory** (N2: parameters 8 and 73 bound the lists; see above, and the
+  measured worst case in `next/README.md`). Proposals, decisions and chunks come only from validators and
   chosen chain peers, but a faulty one could send 16 MB of degenerate content that decodes to
   ~750 MB. Options: per-block bounds as parameters (transfers per block, [8], and a range count)
   so decoders can refuse long lists from the header of a block; a smaller [72] once B3.8's
   cost budget is the binding limit; or a decoder memory budget per frame.
-- **Ring batches larger than [72].** With a large cost budget ([67]) a proposer could build a
+- **Ring batches larger than [72]** (done in N2). With a large cost budget ([67]) a proposer could build a
   ring batch whose works exceed [72]; `buildRingBatch` should also stop at [72] (a small engine
   change, not made in N1).
-- **Blocks larger than [72].** The engine does not yet bound a closing prime's contents by size,
+- **Blocks larger than [72]** (N2: the prime value's contents stop at [72] − 64 KB; a sealed block
+  also holds its ranges, up to [73] of them, so a block in a BLOCKS_CHUNK can still exceed [72] in the
+  worst case; for N4). The engine does not yet bound a closing prime's contents by size,
   so a valid block (or proposal) could exceed [72] and could then not be sent. N3 (mempool,
   [7], [8]) or a size rule in `buildPrimeContents` should keep every valid value under [72].
-- **Limits at a vote.** Each node uses the limits in force at its own tip; around a change
+- **Limits at a vote** (N2: the larger of old and new for one block, above). Each node uses the limits in force at its own tip; around a change
   nodes a block apart may disagree on one frame. A decrease could take effect one notice later
   on the wire than in the table.
 - **BLOCKS_CHUNK contents** (block, ring batch, certificates of the height) are a proposal for
@@ -140,3 +166,7 @@ A sender refuses to frame a message its receiver would refuse for size or side
 | `next_wire_refusals` | for every sample: every truncation, every body prefix with a consistent length, trailing bytes, versions 0/2/255, a wrong network tag, another network, every wrong side, an oversized length (from the 14 header bytes alone), and every byte corrupted; all 239 unknown types on every side; a network ID inside a body that is not ours; attached works that do not match their hashes. Every refusal happens with zero signature checks; a corrupted frame that still decodes is exactly the canonical encoding of what it decodes to, and fails its signature if it has one |
 | `next_wire_alloc` | count bombs allocate no more than the bytes received; decode peaks of the samples and of dense frames |
 | `next_wire_fuzz` | 240 s of random frames (some behind a valid header) and mutated valid frames (byte changes, bit flips, inserts, deletes, cuts, splices, with and without a consistent length), on all three sides: no crash, no signature check during decoding, every accepted frame is canonical, no mutated signed message verifies, decode memory at most 128 times the frame (30 times seen) |
+
+A3.2 N2 adds HELLO and AUTH (19 types, 29 samples in `next_wire`), the parameter-8 check of a prime
+value's lists, and in `next_wire_alloc` the block caps: 87,381 minimal transfers refused from the count;
+10,000 decode to 6.1 MB (51x); 1,000 ranges x 1,024 minimal divisors to 45 MB (21x).

@@ -47,7 +47,7 @@ so far. The rest is designed or planned.
 | 5 | minimum fee (micro-units), paid by transfers and ring commits | 1 | D16, engine, votable |
 | 6 | outputs per transfer, at most | 1,000 | D16, engine |
 | 7 | inputs per transfer, at most | to be set | A3.2 |
-| 8 | transfers per block and waiting, at most | to be set | A3.2 |
+| 8 | transfers per block and waiting, at most; the same bound applies to each of a block's governance, ring-commit and ring-payee lists (proposed, A3.2 N2) | 10,000 (rule 6, agreed 2026-11-29); bounds 1 – 10⁶. Per block from A3.2 N2: the proposer stops at it, a block over it is refused, and decoders refuse a longer list from its count; the waiting part (mempool) comes with N3 | A3.2 N2, engine table |
 | 9 | fee by size | to be set | A3.2 |
 | | **Validators and consensus** | | |
 | 10 | epoch length (fee pool payout) | 100 blocks | D17, engine |
@@ -58,6 +58,7 @@ so far. The rest is designed or planned.
 | 15 | message size (a public message: range, prime, transfer, governance transaction, ring commit or payee) and pending submissions per miner or wallet | 256 KB and 64 (rule 6, agreed 2026-11-29); bounds 1 KB – 64 MB and 1 – 10⁶ | A3.2, engine table (N1: the wire format; pending enforced from N3) |
 | 16 | validator minimum reserve | to be set | A3-2 |
 | 72 | **validator message size, at most** (proposal, decision, catch-up chunk); must hold a single-item ring-batch proposal, [35] + [34] + 64 KB (checked at every vote), and not be below 15 | 16 MB (proposed, A3.2 N1; a full ring batch with its ~32 works needs ~8.6 MB at the starting values); bounds 1 MB – 256 MB | A3.2 N1, engine table, `wire-format.md` |
+| 73 | **ranges per block, at most** (range decisions in one block); together with [3] it must cover 131,072 composites, [73] × [3] ≥ 2^17 (about (ln 2^512)², the largest prime gap expected below the 64-byte integer bound, checked at every vote), so the cap can never make a gap impossible to close | 1,000 (proposed, A3.2 N2; 1,000 × 1,024 composites); bounds 16 – 10⁶. A range past it is refused (only a prime can close the block), a block holding more is refused, and decoders refuse a longer list from its count | A3.2 N2, engine table |
 | | **Ring rewards** | | |
 | 17 | **value of a new ring prime (micro-units)** | 100,000 | R6, rule A4 |
 | 18 | exponent x of the weight 1/j^x of ring j (rule A3 only, unused under A4) | 1/2 | R6 |
