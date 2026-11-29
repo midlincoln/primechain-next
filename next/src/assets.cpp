@@ -135,6 +135,7 @@ void AssetLedger::touch(std::uint64_t height) {
 
 bool AssetLedger::addMainPrime(const Integer& p, std::uint64_t height, const Amount& issued, std::string& error) {
     if (height < height_) { error = "main prime: block below the last one applied"; return false; }
+    if (journal_) journal_->main.note(main_, p);
     if (!main_.emplace(p, MainPrime{height, issued}).second) { error = "main prime recorded twice"; return false; }
     touch(height);
     return true;
@@ -148,6 +149,7 @@ bool AssetLedger::openRing(std::uint64_t number, const RingTerms& terms, std::ui
     if (terms.upstream_bp + terms.founder_bp > kBp || terms.kept_bp > kBp) { error = "ring shares exceed 100%"; return false; }
     if (founder.empty()) { error = "ring founder missing"; return false; }
     if (height < height_) { error = "ring: block below the last one applied"; return false; }
+    if (journal_) journal_->rings.note(rings_, number);
     rings_.emplace(number, RingRecord{number, terms, height, {{height, founder}}});
     touch(height);
     return true;
@@ -159,6 +161,7 @@ bool AssetLedger::setPayee(std::uint64_t ring, std::uint64_t height, const Addre
     if (payee.empty()) { error = "payee missing"; return false; }
     auto& payees = it->second.payees;
     if (height < height_ || height < payees.back().first) { error = "payee: block below the last one applied"; return false; }
+    if (journal_) journal_->rings.note(rings_, ring);
     if (payees.back().first == height) payees.back().second = payee;  // last change in a block counts
     else payees.emplace_back(height, payee);
     touch(height);
@@ -254,6 +257,7 @@ bool AssetLedger::recordRow(const Row& r, std::string& error) {
             if (!l.isMain() && row(l.ring, l.q)->height >= r.height) { error = "row: prime below is not older than h"; return false; }
         }
     }
+    if (journal_) journal_->rows.note(rows_, {r.ring, r.q});
     rows_.emplace(std::make_pair(r.ring, r.q), r);
     ++row_count_;
     add256(rows_sum_, rowHash(r));
@@ -261,7 +265,10 @@ bool AssetLedger::recordRow(const Row& r, std::string& error) {
     touch(r.height);
     for (std::uint32_t i = 0; i < r.primes.size(); ++i) {  // the history of every prime below is kept at h - 1
         const auto s = split(AssetId{r.ring, r.q, i});
-        for (const auto& [l, amount] : s->below) last_paid_[l] = r.height;
+        for (const auto& [l, amount] : s->below) {
+            if (journal_) journal_->last_paid.note(last_paid_, l);
+            last_paid_[l] = r.height;
+        }
     }
     return true;
 }
@@ -410,6 +417,7 @@ std::vector<AssetId> AssetLedger::movedAssets() const {
 void AssetLedger::attachRowIndex(std::shared_ptr<RowIndex> index) { index_ = std::move(index); }
 
 bool AssetLedger::flushRows(std::string& error) {
+    if (journal_) throw std::logic_error("ledger: rows flushed during a dry run");
     if (!index_) { error = "no row index attached"; return false; }
     for (const auto& [key, r] : rows_) {
         const std::uint8_t shape = shapeOf(r);
@@ -465,6 +473,7 @@ void AssetLedger::move(const AssetId& x, const Address& a, i128 delta, std::uint
     if (delta == 0) return;
     touch(height);
     moved_in_ = height;
+    noteHistory(x, a);
     auto& holders = history_[x];
     auto& h = holders[a];
     const i128 cur = h.empty() ? 0 : h.back().net;
@@ -527,6 +536,7 @@ SpendRefusal AssetLedger::debit(const AssetId& x, const Address& a, const Amount
 
 void AssetLedger::creditPool(const AssetId& x, const Amount& amount) {
     if (amount == Amount{}) return;
+    if (journal_) journal_->pool.note(pool_, x);
     Amount& slot = pool_[x];
     slot = checkedAdd(slot, amount);
 }
@@ -534,6 +544,8 @@ void AssetLedger::creditPool(const AssetId& x, const Amount& amount) {
 std::vector<AssetId> AssetLedger::distributePool(const std::vector<Address>& payouts, std::uint64_t height) {
     std::vector<AssetId> touched;
     if (payouts.empty()) return touched;
+    if (journal_)
+        for (const auto& [x, amount] : pool_) journal_->pool.note(pool_, x);
     for (auto& [x, amount] : pool_) {
         if (amount == Amount{}) continue;
         for (std::size_t j = 0; j < payouts.size(); ++j)
@@ -543,6 +555,65 @@ std::vector<AssetId> AssetLedger::distributePool(const std::vector<Address>& pay
     }
     std::erase_if(pool_, [](const auto& e) { return e.second == Amount{}; });
     return touched;
+}
+
+// ---------------------------------------------------------------- dry runs (B3.8)
+
+void AssetLedger::beginJournal() {
+    if (journal_) throw std::logic_error("ledger: journal already active");
+    Journal& j = journal_.emplace();
+    j.height = height_;
+    j.moved_in = moved_in_;
+    j.row_count = row_count_;
+    j.rows_height = rows_height_;
+    j.index_height = index_height_;
+    j.rows_sum = rows_sum_;
+    j.rows_external = rows_external_;
+    j.validators = validators_;
+    j.main.begin();
+    j.rings.begin();
+    j.rows.begin();
+    j.last_paid.begin();
+    j.pool.begin();
+}
+
+void AssetLedger::noteHistory(const AssetId& x, const Address& a) {
+    if (!journal_) return;
+    const auto key = std::make_pair(x, a);
+    if (journal_->history.count(key)) return;
+    std::optional<History> old;
+    if (const auto it = history_.find(x); it != history_.end())
+        if (const auto h = it->second.find(a); h != it->second.end()) old = h->second;
+    journal_->history.emplace(key, std::move(old));
+}
+
+void AssetLedger::rollbackJournal() {
+    if (!journal_) throw std::logic_error("ledger: no journal to roll back");
+    Journal& j = *journal_;
+    height_ = j.height;
+    moved_in_ = j.moved_in;
+    row_count_ = j.row_count;
+    rows_height_ = j.rows_height;
+    index_height_ = j.index_height;
+    rows_sum_ = j.rows_sum;
+    rows_external_ = j.rows_external;
+    validators_ = std::move(j.validators);
+    j.main.rollback(main_);
+    j.rings.rollback(rings_);
+    j.rows.rollback(rows_);
+    j.last_paid.rollback(last_paid_);
+    j.pool.rollback(pool_);
+    // An asset is in history_ exactly while some holder has entries (move() erases empty ones).
+    for (auto& [key, old] : j.history) {
+        const auto& [x, a] = key;
+        if (old) {
+            history_[x][a] = std::move(*old);
+        } else if (const auto it = history_.find(x); it != history_.end()) {
+            it->second.erase(a);
+            if (it->second.empty()) history_.erase(it);
+        }
+    }
+    journal_.reset();
 }
 
 // ---------------------------------------------------------------- state

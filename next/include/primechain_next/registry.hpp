@@ -3,6 +3,7 @@
 // docs/rings-design.md R2, R3, R5, R6. Pure state: the Engine checks signatures, deposits and
 // certificates and drives it (engine_rings.cpp).
 #include "primechain_next/assets.hpp"
+#include "primechain_next/journal.hpp"
 #include "primechain_next/rings.hpp"
 
 #include <map>
@@ -102,10 +103,23 @@ public:
     bool decode(Reader& r, std::size_t max_text, std::string& error);
     bool operator==(const RingRegistry& o) const { return commits_ == o.commits_ && rings_ == o.rings_; }
 
+    // B3.8 dry runs: while the journal is active every change is logged; rollbackJournal() restores
+    // the registry exactly as it was at beginJournal().
+    void beginJournal();
+    void rollbackJournal();
+    bool journalActive() const { return journal_.active(); }
+
 private:
     std::map<Key, OpenCommit> commits_;
     std::map<std::uint64_t, RingEntry> rings_;
     std::map<Hash256, std::uint64_t> by_id_;
+    struct Journal {
+        bool active() const { return commits.active(); }
+        MapUndo<std::map<Key, OpenCommit>> commits;
+        MapUndo<std::map<std::uint64_t, RingEntry>> rings;
+        MapUndo<std::map<Hash256, std::uint64_t>> by_id;
+    };
+    Journal journal_;
 };
 
 // B3.6: the leaves of a main header's extension_root: the ring records by number, the open

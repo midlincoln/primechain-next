@@ -188,8 +188,7 @@ std::optional<Engine::RingBatchValue> Engine::buildRingBatch() const {
 }
 
 bool Engine::checkRingBatch(const RingBatchValue& value, std::string& error) const {
-    Engine copy = scratch();
-    return copy.applyDecidedRingBatch(value, error);
+    return dryRun([&](Engine& sim) { return sim.applyDecidedRingBatch(value, error); });  // B3.8: undo log
 }
 
 bool Engine::applyDecidedRingBatch(const RingBatchValue& value, std::string& error) {

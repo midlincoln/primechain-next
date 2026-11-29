@@ -3,11 +3,13 @@
 // nothing is reloaded per request (see docs/v1-baseline-measurements.md). Optional persistence
 // (D19) appends every sealed block to a Store and snapshots the state every K blocks.
 #include "primechain_next/assets.hpp"
+#include "primechain_next/journal.hpp"
 #include "primechain_next/model.hpp"
 #include "primechain_next/parameters.hpp"
 #include "primechain_next/registry.hpp"
 #include "primechain_next/store.hpp"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -167,6 +169,12 @@ public:
     // Key registry: each key is stored once (in the block where it is first accepted).
     bool hasKey(const Address& address) const { return keys_.count(address) != 0; }
 
+    // B3.8: dry runs (checkRingBatch, buildPrimeContents, checkPrimeValue) run on this engine with
+    // undo logs and are rolled back, instead of on a copy of the whole engine (B3.7 problem 1). Tests
+    // may switch back to the copy, to compare the two paths.
+    void useCopyDryRunsForTesting(bool on) { copy_dry_runs_ = on; }
+    Bytes stateEncoding() const { return encodeState(); }  // the snapshot encoding (tests compare it)
+
     // Rebuild from genesis and verify every block again; the result must match bit for bit.
     static std::optional<Engine> replay(const Policy& policy, const Genesis& genesis,
                                         const std::vector<Block>& blocks, std::string& error);
@@ -233,7 +241,12 @@ private:
     bool checkPauseProposal(const GovernanceProposal& p, std::string& error) const;  // B3.6
     void activateScheduled(std::uint64_t height);  // changes effective at `height` take effect now
     Hash256 governanceDigest() const;
-    Engine scratch() const;                          // detached copy for dry runs (no store)
+    Engine scratch() const;                          // detached copy for dry runs (no store): the old path
+    // B3.8: runs f on this engine with the journals active, then restores the engine exactly (also
+    // when f throws); with useCopyDryRunsForTesting, on scratch() instead.
+    bool dryRun(const std::function<bool(Engine&)>& f) const;
+    void addChainPrime(const Integer& p);
+    void setNonce(const Address& address, std::uint64_t n);
     static AcceptedPrime acceptedFrom(const PrimeSubmission& prime);
     bool applyBlock(const Block& block, std::string& error);  // one verified replay step
     bool checkDivisors(const Integer& start, const Integer& end, const std::vector<Integer>& divisors,
@@ -307,6 +320,32 @@ private:
     std::uint64_t last_ring_batch_{0};                        // open height of the last ring batch (state)
     bool persist_rows_{false};                                // write rows to the store's row index
     std::shared_ptr<Store> store_;                            // set by open(); copies share it
+
+    // B3.8 dry runs. The members that grow with the history (or the mempool of works) are "heavy":
+    // they are moved aside while the rest of the engine is copied as a savepoint, and are journaled
+    // (or only appended to, or left alone) during the dry run.
+    struct Heavy {
+        std::vector<Block> blocks;
+        std::vector<RingBatch> ring_batches;
+        std::set<Integer> primes;
+        AssetLedger ledger;
+        RingRegistry registry;
+        std::map<Integer, Hash256> asset_hashes;
+        std::map<AssetId, Hash256> ring_asset_hashes;
+        std::map<Address, Bytes> keys;
+        std::map<Address, std::uint64_t> nonces;
+        std::vector<PendingWork> pending_works;
+    };
+    void swapHeavy(Heavy& h);
+    struct Undo {  // the engine's own heavy maps (the ledger and the registry keep their own journals)
+        SetUndo<std::set<Integer>> primes;
+        MapUndo<std::map<Integer, Hash256>> asset_hashes;
+        MapUndo<std::map<AssetId, Hash256>> ring_asset_hashes;
+        MapUndo<std::map<Address, Bytes>> keys;
+        MapUndo<std::map<Address, std::uint64_t>> nonces;
+    };
+    Undo undo_;
+    bool copy_dry_runs_{false};
 };
 
 }  // namespace primechain::next

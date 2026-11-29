@@ -109,7 +109,7 @@ bool Engine::applyRingCommit(const RingCommit& c, std::uint64_t index, std::stri
     if (const SpendRefusal refused = ledger_.debit(asset, c.discoverer, *cost, h); refused != SpendRefusal::None)
         throw std::logic_error(std::string("ledger refused a checked deposit: ") + refusalText(refused));
     if (fee != Amount{}) ledger_.creditPool(asset, fee);
-    nonces_[c.discoverer] = c.nonce;
+    setNonce(c.discoverer, c.nonce);
     OpenCommit open;
     open.height = h;
     open.index = index;
@@ -150,7 +150,7 @@ bool Engine::applyRingPayee(const RingPayee& p, std::string& error) {
     if (!p.public_key.empty() && !registerKey(signer, p.public_key, error)) return false;
     if (!registry_.setPayee(p.ring, h, p.payee, error)) return false;
     if (!ledger_.setPayee(p.ring, h, p.payee, error)) throw std::logic_error("ledger refused a checked payee: " + error);
-    nonces_[signer] = p.nonce;
+    setNonce(signer, p.nonce);
     return true;
 }
 

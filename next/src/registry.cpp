@@ -65,6 +65,7 @@ Hash256 ringGenesisHash(std::uint64_t number, const Hash256& ring_id, const Hash
 }
 
 OpenCommit* RingRegistry::commit(std::uint64_t height, std::uint64_t index) {
+    journal_.commits.note(commits_, {height, index});  // the caller may change it
     const auto it = commits_.find({height, index});
     return it == commits_.end() ? nullptr : &it->second;
 }
@@ -76,10 +77,14 @@ const OpenCommit* RingRegistry::commit(std::uint64_t height, std::uint64_t index
 
 void RingRegistry::addCommit(OpenCommit c) {
     const Key key{c.height, c.index};
+    journal_.commits.note(commits_, key);
     if (!commits_.emplace(key, std::move(c)).second) throw std::logic_error("registry: commit recorded twice");
 }
 
-void RingRegistry::eraseCommit(std::uint64_t height, std::uint64_t index) { commits_.erase({height, index}); }
+void RingRegistry::eraseCommit(std::uint64_t height, std::uint64_t index) {
+    journal_.commits.note(commits_, {height, index});
+    commits_.erase({height, index});
+}
 
 const RingEntry* RingRegistry::ring(std::uint64_t number) const {
     const auto it = rings_.find(number);
@@ -99,6 +104,8 @@ std::size_t RingRegistry::openedSince(std::uint64_t height) const {
 
 const RingEntry& RingRegistry::open(RingEntry entry) {
     if (entry.number != nextNumber() || by_id_.count(entry.ring_id)) throw std::logic_error("registry: bad ring opening");
+    journal_.by_id.note(by_id_, entry.ring_id);
+    journal_.rings.note(rings_, entry.number);
     by_id_.emplace(entry.ring_id, entry.number);
     return rings_.emplace(entry.number, std::move(entry)).first->second;
 }
@@ -106,6 +113,7 @@ const RingEntry& RingRegistry::open(RingEntry entry) {
 void RingRegistry::advance(std::uint64_t number, const Integer& frontier, const Hash256& tip) {
     const auto it = rings_.find(number);
     if (it == rings_.end() || frontier <= it->second.frontier) throw std::logic_error("registry: bad ring advance");
+    journal_.rings.note(rings_, number);
     it->second.frontier = frontier;
     it->second.tip = tip;
 }
@@ -113,6 +121,7 @@ void RingRegistry::advance(std::uint64_t number, const Integer& frontier, const 
 bool RingRegistry::setPaused(std::uint64_t number, bool paused) {
     const auto it = rings_.find(number);
     if (it == rings_.end()) return false;
+    journal_.rings.note(rings_, number);
     it->second.paused = paused;
     return true;
 }
@@ -123,6 +132,7 @@ bool RingRegistry::setPayee(std::uint64_t number, std::uint64_t height, const Ad
     if (it == rings_.end()) { error = "unknown ring"; return false; }
     auto& payees = it->second.payees;
     if (payee.empty() || height < payees.back().first) { error = "invalid payee change"; return false; }
+    journal_.rings.note(rings_, number);
     if (payees.back().first == height) payees.back().second = payee;
     else payees.emplace_back(height, payee);
     return true;
@@ -212,7 +222,21 @@ void RingRegistry::encode(Writer& w) const {
     for (const auto& [k, c] : commits_) w.bytes(encodeCommit(c));
 }
 
+void RingRegistry::beginJournal() {
+    journal_.commits.begin();
+    journal_.rings.begin();
+    journal_.by_id.begin();
+}
+
+void RingRegistry::rollbackJournal() {
+    if (!journal_.active()) throw std::logic_error("registry: no journal to roll back");
+    journal_.commits.rollback(commits_);
+    journal_.rings.rollback(rings_);
+    journal_.by_id.rollback(by_id_);
+}
+
 bool RingRegistry::decode(Reader& r, std::size_t max_text, std::string& error) {
+    if (journal_.active()) throw std::logic_error("registry: decoded during a dry run");
     std::string tag;
     std::uint64_t version = 0, count = 0;
     commits_.clear();

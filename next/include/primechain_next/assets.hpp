@@ -17,6 +17,7 @@
 // drive it. Rows of an in-memory ledger live in memory; a ledger with a RowIndex attached (a
 // persistent engine, B3.5) keeps them on disk, with only the rows of the batch being applied in
 // memory until flushRows().
+#include "primechain_next/journal.hpp"
 #include "primechain_next/model.hpp"
 #include "primechain_next/store.hpp"
 
@@ -161,6 +162,12 @@ public:
     std::size_t rowsInMemory() const { return rows_.size(); }
     Hash256 rowsDigest() const;                                  // order-independent, over every row
 
+    // --- dry runs (B3.8): while the journal is active every change is logged, and rollbackJournal()
+    // restores the ledger exactly as it was at beginJournal(). Rows are never flushed meanwhile.
+    void beginJournal();
+    void rollbackJournal();
+    bool journalActive() const { return journal_.has_value(); }
+
     // --- state
     std::uint64_t height() const { return height_; }
     std::size_t historyEntries() const;
@@ -197,6 +204,21 @@ private:
     std::map<AssetId, std::uint64_t> last_paid_;      // latest row block that paid holders of the asset
     std::map<AssetId, Amount> pool_;
     std::vector<std::pair<std::uint64_t, std::vector<Address>>> validators_;
+
+    struct Journal {  // B3.8: what a dry run changed, to undo it
+        std::uint64_t height{0}, moved_in{0}, row_count{0}, rows_height{0}, index_height{0};
+        Hash256 rows_sum{};
+        bool rows_external{false};
+        std::vector<std::pair<std::uint64_t, std::vector<Address>>> validators;  // small: copied
+        MapUndo<std::map<Integer, MainPrime>> main;
+        MapUndo<std::map<std::uint64_t, RingRecord>> rings;
+        MapUndo<std::map<std::pair<std::uint64_t, Integer>, Row>> rows;
+        std::map<std::pair<AssetId, Address>, std::optional<History>> history;  // per asset and holder
+        MapUndo<std::map<AssetId, std::uint64_t>> last_paid;
+        MapUndo<std::map<AssetId, Amount>> pool;
+    };
+    std::optional<Journal> journal_;
+    void noteHistory(const AssetId& x, const Address& a);
 };
 
 }  // namespace primechain::next

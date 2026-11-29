@@ -182,11 +182,25 @@ std::size_t Engine::votesFor(const Hash256& id) const {
     return it == tallies_.end() ? 0 : it->second.voters.size();
 }
 
-void Engine::refreshAssetHash(const Integer& asset) { asset_hashes_[asset] = ledger_.assetDigest(AssetId::main(asset)); }
+void Engine::refreshAssetHash(const Integer& asset) {
+    undo_.asset_hashes.note(asset_hashes_, asset);
+    asset_hashes_[asset] = ledger_.assetDigest(AssetId::main(asset));
+}
 
 void Engine::refreshAsset(const AssetId& x) {
-    if (x.isMain()) refreshAssetHash(x.q);
-    else ring_asset_hashes_[x] = ledger_.assetDigest(x);  // B3.5: ring primes moved by transfers
+    if (x.isMain()) return refreshAssetHash(x.q);
+    undo_.ring_asset_hashes.note(ring_asset_hashes_, x);
+    ring_asset_hashes_[x] = ledger_.assetDigest(x);  // B3.5: ring primes moved by transfers
+}
+
+void Engine::addChainPrime(const Integer& p) {
+    undo_.primes.note(primes_, p);
+    primes_.insert(p);
+}
+
+void Engine::setNonce(const Address& address, std::uint64_t n) {
+    undo_.nonces.note(nonces_, address);
+    nonces_[address] = n;
 }
 
 bool Engine::checkSigned(const Bytes& payload, const Address& provider, const Bytes& key, const Bytes& signature,
@@ -383,7 +397,7 @@ bool Engine::applyTransfer(const Transfer& t, std::string& error) {
         ledger_.spend(t.sender, debits, credits, AssetId{t.fee_ring, t.fee_asset, t.fee_index}, t.fee, height_ + 1);
     if (refused != SpendRefusal::None)
         throw std::logic_error(std::string("ledger refused a checked transfer: ") + refusalText(refused));
-    nonces_[t.sender] = t.nonce;
+    setNonce(t.sender, t.nonce);
     for (const auto& [x, amount] : debits) refreshAsset(x);
     return true;
 }
@@ -587,6 +601,7 @@ bool Engine::registerKey(const Address& address, const Bytes& key, std::string& 
         return false;
     }
     if (keys_.count(address)) return true;  // already registered; nothing to add
+    undo_.keys.note(keys_, address);
     keys_.emplace(address, key);
     new_keys_.push_back({address, key});
     return true;
@@ -715,7 +730,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     refreshAssetHash(p);
 
     chain_frontier_ = p;
-    primes_.insert(p);
+    addChainPrime(p);
     pending_.clear();  // every queued batch was anchored to the previous tip
     pending_primes_.clear();
     // 3. D17: epoch distribution when the block being sealed ends an epoch.
@@ -1117,6 +1132,81 @@ Engine Engine::scratch() const {
     return copy;
 }
 
+void Engine::swapHeavy(Heavy& h) {
+    blocks_.swap(h.blocks);
+    ring_batches_.swap(h.ring_batches);
+    primes_.swap(h.primes);
+    std::swap(ledger_, h.ledger);
+    std::swap(registry_, h.registry);
+    asset_hashes_.swap(h.asset_hashes);
+    ring_asset_hashes_.swap(h.ring_asset_hashes);
+    keys_.swap(h.keys);
+    nonces_.swap(h.nonces);
+    pending_works_.swap(h.pending_works);
+}
+
+// B3.8 (b3.7-measurements.md section 6, problem 1). The savepoint is a copy of the light members
+// only (mempools, governance tallies, the parameter table, frontiers, ...); the heavy ones are
+// journaled while f runs: the asset ledger and the ring registry log every key they change, the
+// engine logs its own maps and sets, blocks and ring batches are only appended to (truncated
+// afterwards), and the queued works are set aside (a batch only removes recorded ones). The store
+// and the row index are detached, so nothing reaches disk. Then everything is put back, also if f
+// throws. The result is exactly that of running f on scratch(): see the "dryrun" test.
+bool Engine::dryRun(const std::function<bool(Engine&)>& f) const {
+    if (copy_dry_runs_) {
+        Engine copy = scratch();
+        return f(copy);
+    }
+    auto& self = const_cast<Engine&>(*this);  // restored before returning; Engine is single-threaded
+    Heavy heavy;
+    self.swapHeavy(heavy);
+    std::optional<Engine> saved;
+    try {
+        saved.emplace(self);
+    } catch (...) {
+        self.swapHeavy(heavy);
+        throw;
+    }
+    self.swapHeavy(heavy);
+    const std::size_t blocks = blocks_.size(), batches = ring_batches_.size();
+    std::vector<PendingWork> works;
+    works.swap(self.pending_works_);
+    self.store_.reset();
+    self.persist_rows_ = false;
+    self.ledger_.beginJournal();
+    self.registry_.beginJournal();
+    self.undo_.primes.begin();
+    self.undo_.asset_hashes.begin();
+    self.undo_.ring_asset_hashes.begin();
+    self.undo_.keys.begin();
+    self.undo_.nonces.begin();
+    auto restore = [&] {
+        self.ledger_.rollbackJournal();
+        self.registry_.rollbackJournal();
+        self.undo_.primes.rollback(self.primes_);
+        self.undo_.asset_hashes.rollback(self.asset_hashes_);
+        self.undo_.ring_asset_hashes.rollback(self.ring_asset_hashes_);
+        self.undo_.keys.rollback(self.keys_);
+        self.undo_.nonces.rollback(self.nonces_);
+        self.blocks_.erase(self.blocks_.begin() + static_cast<std::ptrdiff_t>(blocks), self.blocks_.end());
+        self.ring_batches_.erase(self.ring_batches_.begin() + static_cast<std::ptrdiff_t>(batches), self.ring_batches_.end());
+        self.pending_works_.swap(works);
+        Heavy kept;
+        self.swapHeavy(kept);
+        self = std::move(*saved);  // the light members as they were (its heavy ones are empty)
+        self.swapHeavy(kept);
+    };
+    bool ok = false;
+    try {
+        ok = f(self);
+    } catch (...) {
+        restore();
+        throw;
+    }
+    restore();
+    return ok;
+}
+
 AcceptedPrime Engine::acceptedFrom(const PrimeSubmission& prime) {
     AcceptedPrime accepted;
     accepted.prime = prime.prime;
@@ -1173,33 +1263,37 @@ std::optional<PrimeSubmission> Engine::bestPendingPrime() const {
 }
 
 std::optional<Engine::PrimeContents> Engine::buildPrimeContents(const PrimeSubmission& prime, std::string& error) const {
-    Engine sim = scratch();
-    if (!sim.validatePrime(prime, error)) return std::nullopt;
-    if (!prime.public_key.empty() && !sim.registerKey(prime.provider, prime.public_key, error)) return std::nullopt;
     PrimeContents candidates;
     candidates.transfers = pending_transfers_;
     candidates.governance = pending_governance_;
     candidates.ring_commits = pending_ring_commits_;
     candidates.ring_payees = pending_ring_payees_;
-    const auto block = sim.closeAccepted(acceptedFrom(prime), candidates, /*strict=*/false, error);
-    if (!block) return std::nullopt;
     PrimeContents out;
-    out.transfers = block->transfers;
-    out.governance = block->governance;
-    out.ring_commits = block->ring_commits;
-    out.ring_payees = block->ring_payees;
-    out.header_hash = blockHash(block->header);
+    const bool ok = dryRun([&](Engine& sim) {
+        if (!sim.validatePrime(prime, error)) return false;
+        if (!prime.public_key.empty() && !sim.registerKey(prime.provider, prime.public_key, error)) return false;
+        const auto block = sim.closeAccepted(acceptedFrom(prime), candidates, /*strict=*/false, error);
+        if (!block) return false;
+        out.transfers = block->transfers;
+        out.governance = block->governance;
+        out.ring_commits = block->ring_commits;
+        out.ring_payees = block->ring_payees;
+        out.header_hash = blockHash(block->header);
+        return true;
+    });
+    if (!ok) return std::nullopt;
     return out;
 }
 
 bool Engine::checkPrimeValue(const PrimeSubmission& prime, const PrimeContents& contents, std::string& error) const {
-    Engine sim = scratch();
-    if (!sim.validatePrime(prime, error)) return false;
-    if (!prime.public_key.empty() && !sim.registerKey(prime.provider, prime.public_key, error)) return false;
-    const auto block = sim.closeAccepted(acceptedFrom(prime), contents, /*strict=*/true, error);
-    if (!block) return false;
-    if (blockHash(block->header) != contents.header_hash) { error = "prime value: header hash does not match"; return false; }
-    return true;
+    return dryRun([&](Engine& sim) {
+        if (!sim.validatePrime(prime, error)) return false;
+        if (!prime.public_key.empty() && !sim.registerKey(prime.provider, prime.public_key, error)) return false;
+        const auto block = sim.closeAccepted(acceptedFrom(prime), contents, /*strict=*/true, error);
+        if (!block) return false;
+        if (blockHash(block->header) != contents.header_hash) { error = "prime value: header hash does not match"; return false; }
+        return true;
+    });
 }
 
 std::optional<Block> Engine::applyDecidedPrime(const PrimeSubmission& prime, const PrimeContents& contents,

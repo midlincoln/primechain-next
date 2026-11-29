@@ -3,7 +3,7 @@
 // Specification: docs/ring-records.md sections 3-5, docs/rings-design.md R7-R13,
 // docs/protocol-parameters.md (rule A4, parameter 65). Reference model and vectors:
 // experiments/ring_issuance/a4_rows.py -> a4_vectors.txt.
-// Usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause <a4_vectors.txt>
+// Usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun <a4_vectors.txt>
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
@@ -16,6 +16,7 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1476,11 +1477,337 @@ void pauseTests(const Vectors& vec) {
     std::cout << "ring pausing: " << checks << " checks passed\n";
 }
 
+// ---------------------------------------------------------------- B3.8: dry runs on an undo log
+// Two engines driven with the same messages: `a` runs its dry runs (checkRingBatch,
+// buildPrimeContents, checkPrimeValue) on its undo logs, `b` on a copy of itself (the old path).
+// Every result and error must agree, every dry run must leave `a` exactly as it was, and after each
+// step both engines must have the same state encoding.
+std::string fingerprint(const Engine& e) {
+    Writer w;
+    w.bytes(e.stateEncoding());
+    w.hash(e.stateRoot());
+    w.hash(e.tip());
+    w.hash(e.rings().digest());
+    w.hash(e.assets().digest());
+    w.hash(merkleRoot(extensionLeaves(e.rings(), Hash256{})));
+    w.hash(e.parameters().historyDigest());
+    for (const std::size_t n : {e.pendingCount(), e.pendingTransferCount(), e.pendingRingCount(), e.pendingRingWorkCount(),
+                                e.pendingGovernanceCount(), e.scheduledChanges(), e.readyCount(), e.blocks().size(),
+                                e.ringBatches().size(), e.lastRingOutcomes().size()})
+        w.varint(n);
+    w.varint(e.lastRingBatchHeight());
+    if (!e.blocks().empty()) w.bytes(encode(e.blocks().back()));
+    if (!e.ringBatches().empty()) w.bytes(encode(e.ringBatches().back()));
+    w.varint(e.assets().rowCount());
+    return std::string(w.data().begin(), w.data().end());
+}
+
+Bytes contentsBytes(const Engine::PrimeContents& c) {
+    Writer w;
+    for (const auto& t : c.transfers) w.bytes(encode(t));
+    w.u8(1);
+    for (const auto& g : c.governance) w.bytes(encode(g));
+    w.u8(2);
+    for (const auto& x : c.ring_commits) w.bytes(encode(x));
+    w.u8(3);
+    for (const auto& x : c.ring_payees) w.bytes(encode(x));
+    w.hash(c.header_hash);
+    return w.data();
+}
+
+Bytes valueBytes(const Engine::RingBatchValue& v) {
+    Writer w;
+    w.bytes(encode(v.batch));
+    for (const auto& x : v.works) w.bytes(encode(x));
+    return w.data();
+}
+
+struct Twin {
+    Engine a, b;
+    std::size_t dry_runs{0}, refusals{0};
+    Twin(const Policy& p, const Genesis& g) : a(p, g), b(p, g) { b.useCopyDryRunsForTesting(true); }
+    void same(const std::string& what) { require(fingerprint(a) == fingerprint(b), what + ": the two engines differ"); }
+    // A ring batch value checked on both; `a` must be unchanged.
+    bool check(const Engine::RingBatchValue& v, const std::string& what) {
+        const std::string before = fingerprint(a);
+        std::string ea, eb;
+        const bool oa = a.checkRingBatch(v, ea), ob = b.checkRingBatch(v, eb);
+        ++dry_runs;
+        refusals += !oa;
+        require(oa == ob && ea == eb, what + ": undo log and copy disagree ('" + ea + "' / '" + eb + "')");
+        require(fingerprint(a) == before, what + ": the dry run left the engine changed");
+        return oa;
+    }
+    bool checkPrime(const PrimeSubmission& s, const Engine::PrimeContents& c, const std::string& what) {
+        const std::string before = fingerprint(a);
+        std::string ea, eb;
+        const bool oa = a.checkPrimeValue(s, c, ea), ob = b.checkPrimeValue(s, c, eb);
+        ++dry_runs;
+        refusals += !oa;
+        require(oa == ob && ea == eb, what + ": undo log and copy disagree ('" + ea + "' / '" + eb + "')");
+        require(fingerprint(a) == before, what + ": the dry run left the engine changed");
+        return oa;
+    }
+    template <class M, class F>
+    bool submitBoth(const M& m, F&& f, const std::string& what) {
+        std::string ea, eb;
+        const bool oa = f(a, m, ea), ob = f(b, m, eb);
+        require(oa == ob && ea == eb, what + ": submission results differ");
+        return oa;
+    }
+};
+
+// The transfers for a block: some valid, some spending more than the sender holds (dropped by the
+// proposer; they make a prime value invalid when put in by hand).
+std::vector<Transfer> randomTransfers(const Engine& e, const std::vector<const Miner*>& who, std::mt19937_64& rng, Transfer& bad) {
+    std::vector<Transfer> out;
+    const auto assets = e.assets().movedAssets();
+    for (int k = 0; k < 2; ++k) {
+        const Miner& from = *who[rng() % who.size()];
+        const Miner& to = *who[rng() % who.size()];
+        for (std::size_t tries = 0; tries < 20; ++tries) {
+            const AssetId x = assets[rng() % assets.size()];
+            if (!x.isMain()) continue;
+            const Amount have = e.balance(from.address, x.q);
+            if (have < Amount(10)) continue;
+            Transfer t = makeTransfer(e, from, x, Amount::fromRaw(1 + rng() % (have.raw() / 2)), to.address);
+            t.nonce = e.nonce(from.address) + 1;
+            for (const auto& o : out) if (o.sender == t.sender) t.nonce = std::max(t.nonce, o.nonce + 1);
+            t.signature = sign(from, transferSigningPayload(t));
+            out.push_back(t);
+            bad = makeTransfer(e, from, x, *have.add(Amount(5)), to.address);  // more than `from` holds
+            break;
+        }
+    }
+    return out;
+}
+
+// One main block on both engines through the consensus hooks, with corrupted prime values on the way.
+Block closeTwin(Twin& t, const Miner& ranger, const Miner& finder, const std::vector<Transfer>& transfers, const Transfer& bad) {
+    std::string ea, eb;
+    Engine& e = t.a;
+    const std::uint64_t f = e.chainFrontier().get_ui(), p = nextPrime(f);
+    RangeSubmission r;
+    r.network_id = e.policy().network_id;
+    r.anchor = e.tip();
+    r.start = f + 1;
+    r.end = p - 1;
+    for (auto n = f + 1; n < p; ++n) r.divisors.emplace_back(smallestFactor(n));
+    r.provider = ranger.address;
+    if (!e.hasKey(ranger.address)) r.public_key = ranger.key.public_key;
+    r.signature = sign(ranger, rangeSigningPayload(r));
+    for (Engine* x : {&t.a, &t.b}) {
+        require(x->submitRange(r, ea), "range: " + ea);
+        while (x->decideNextRange()) {}
+    }
+    for (const auto& tr : transfers)
+        t.submitBoth(tr, [](Engine& x, const Transfer& m, std::string& err) { return x.submitTransfer(m, err); }, "transfer");
+    PrimeSubmission s;
+    s.network_id = e.policy().network_id;
+    s.anchor = e.tip();
+    s.prime = p;
+    s.witness = primitiveRoot(p);
+    s.provider = finder.address;
+    if (!e.hasKey(finder.address)) s.public_key = finder.key.public_key;
+    s.signature = sign(finder, primeSigningPayload(s));
+    const std::string before = fingerprint(t.a);
+    const auto ca = t.a.buildPrimeContents(s, ea);
+    const auto cb = t.b.buildPrimeContents(s, eb);
+    ++t.dry_runs;
+    require(fingerprint(t.a) == before, "buildPrimeContents left the engine changed");
+    require(ca && cb && contentsBytes(*ca) == contentsBytes(*cb), "both build the same prime value: " + ea + " / " + eb);
+    require(t.checkPrime(s, *ca, "the built prime value"), "the built prime value is valid");
+    Engine::PrimeContents v = *ca;
+    v.header_hash[0] ^= 1;
+    t.checkPrime(s, v, "wrong header hash");
+    v = *ca;
+    v.transfers.push_back(bad);
+    t.checkPrime(s, v, "an overspending transfer");
+    if (!ca->transfers.empty()) {
+        v = *ca;
+        v.transfers.erase(v.transfers.begin());
+        t.checkPrime(s, v, "a transfer left out");
+        v = *ca;
+        std::reverse(v.transfers.begin(), v.transfers.end());
+        t.checkPrime(s, v, "transfers reordered");
+    }
+    PrimeSubmission wrong = s;
+    wrong.witness = 1;
+    t.checkPrime(wrong, *ca, "a bad Pratt witness");
+    const auto ba = t.a.applyDecidedPrime(s, *ca, ea);
+    const auto bb = t.b.applyDecidedPrime(s, *ca, eb);
+    require(ba && bb && encode(*ba) == encode(*bb), "both seal the same block: " + ea + " / " + eb);
+    t.same("after block " + std::to_string(t.a.height()));
+    return *ba;
+}
+
+// Complete segments of ring d from `start` that fit below the chain frontier, at most n.
+std::vector<Segment> segmentsBelow(const Engine& e, const Vectors& vec, long d, std::uint64_t start, std::size_t n) {
+    std::vector<Segment> out;
+    const std::uint64_t f = e.chainFrontier().get_ui();
+    while (out.size() < n) {
+        const auto rows = segmentRows(d, start);
+        if (rows.back() > f) break;
+        out.push_back(makeSegment(vec, d, start));
+        start = nextPrime(rows.back());
+    }
+    return out;
+}
+
+void dryRunTests(const Vectors& vec) {
+    std::string error;
+    std::mt19937_64 rng(20261129);
+    const Miner A = newMiner(), B = newMiner(), C = newMiner(), M1 = newMiner(), M2 = newMiner();
+    const std::vector<const Miner*> who{&A, &B, &C};
+    Policy policy;
+    policy.governance_notice = 3;
+    policy.epoch_length = 10;  // fee pool payouts inside the dry runs too
+    const Val val = newVal(policy.network_id);
+    Genesis genesis;
+    genesis.validators.push_back(val.record);
+    Twin t(policy, genesis);
+    Transfer bad;
+    while (t.a.height() < 20) closeTwin(t, A, B, {}, bad);
+    // Rings opened through the twin path: commits in a main block, reveals in a ring batch (one
+    // certificate that fails, so a deposit is forfeited inside a dry run).
+    QuadCertificate no_pid;
+    no_pid.d = Integer(-15);
+    no_pid.factors = {{Integer(3), 1}, {Integer(5), 1}};
+    const std::vector<std::pair<long, Bytes>> certs{{-4, certificate(vec, -4)}, {-7, certificate(vec, -7)}, {5, certificate(vec, 5)},
+                                                    {17, certificate(vec, 17)}, {-15, encode(no_pid)}};
+    std::map<long, std::uint64_t> ring_of;
+    std::uint8_t tag = 1;
+    for (const auto& [d, cert] : certs) {
+        const Miner& founder = *who[tag % 2];  // A and B hold main primes
+        const Bytes s = salt(tag++);
+        const RingCommit c = makeCommit(t.a, founder, s, cert, fundedAsset(t.a, founder));
+        require(t.submitBoth(c, [](Engine& x, const RingCommit& m, std::string& err) { return x.submitRingCommit(m, err); }, "commit"),
+                "commit accepted");
+        const Block b = closeTwin(t, A, B, {}, bad);
+        require(b.ring_commits.size() == 1, "commit included");
+        const RingReveal v = makeReveal(b.header.height, 0, s, cert);
+        require(t.submitBoth(v, [](Engine& x, const RingReveal& m, std::string& err) { return x.submitRingReveal(m, err); }, "reveal"),
+                "reveal accepted");
+        const auto va = t.a.buildRingBatch(), vb = t.b.buildRingBatch();
+        require(va && vb && valueBytes(*va) == valueBytes(*vb), "both build the reveal batch");
+        require(t.check(*va, "reveal batch"), "the reveal batch is valid");
+        Engine::RingBatchValue twice = *va;
+        twice.batch.reveals.push_back(twice.batch.reveals.front());
+        t.check(twice, "a commit revealed twice");
+        require(t.a.applyDecidedRingBatch(*va, error) && t.b.applyDecidedRingBatch(*va, error), "reveal batch applies: " + error);
+        t.same("reveal batch");
+        closeTwin(t, A, B, {}, bad);
+        if (d != -15) {
+            require(t.a.rings().byId(quadraticRingId(Integer(d))) != nullptr, "ring opened");
+            ring_of[d] = t.a.rings().byId(quadraticRingId(Integer(d)))->number;
+        }
+    }
+    require(ring_of.size() == 4, "four rings open");
+    std::uint64_t sequence = 0;
+    const Miner* ring_miners[] = {&M1, &M2, &A};
+    while (t.a.height() < 230) {
+        const std::uint64_t h = t.a.height() + 1;
+        // Governance inside dry runs: a pause of one ring with notice, then a parameter change.
+        if (h == 120 || h == 150 || h == 180) {
+            GovernanceProposal p;
+            p.sequence = ++sequence;
+            if (h == 180) {
+                p.kind = GovernanceKind::ParamChange;
+                p.changes = {{pid(Param::GeneratorBytes), 4096, 4000}};
+            } else {
+                p.kind = GovernanceKind::RingPause;
+                p.ring = ring_of[5];
+                p.pause = h == 120;
+            }
+            const GovernanceTx g = voteOn(t.a, val, p);
+            require(t.submitBoth(g, [](Engine& x, const GovernanceTx& m, std::string& err) { return x.submitGovernance(m, err); }, "vote"),
+                    "vote accepted");
+        }
+        // Works: valid ones (1-3 segments, competing miners), and corrupted ones refused at submission.
+        for (const auto& [d, number] : ring_of) {
+            if (rng() % 10 < 3) continue;
+            const RingEntry& r = *t.a.rings().ring(number);
+            const auto segs = segmentsBelow(t.a, vec, d, nextPrime(r.frontier.get_ui()), 1 + rng() % 3);
+            if (segs.empty()) continue;
+            const Miner& m = *ring_miners[rng() % 3];
+            RingWork w = makeWork(t.a, m, d, segs, rng() % 2 == 0);
+            if (rng() % 8 == 0) {  // a wrong row type or a bad signature
+                if (rng() % 2) w.segments.back().rows.back() = w.segments.back().rows.back() == RowType::Inert ? RowType::Split : RowType::Inert;
+                else w.signature[7] ^= 1;
+            }
+            t.submitBoth(w, [](Engine& x, const RingWork& m2, std::string& err) { return x.submitRingWork(m2, err); }, "work");
+        }
+        // The proposer's batch (sometimes none), with corrupted variants checked first.
+        if (rng() % 5 != 0) {
+            const auto va = t.a.buildRingBatch(), vb = t.b.buildRingBatch();
+            require(va.has_value() == vb.has_value() && (!va || valueBytes(*va) == valueBytes(*vb)), "both build the same batch");
+            if (va) {
+                const Engine::RingBatchValue& v = *va;
+                require(t.check(v, "the built batch"), "the built batch is valid");
+                std::vector<Engine::RingBatchValue> bad_values;
+                if (!v.works.empty()) {
+                    auto x = v;
+                    x.works.pop_back();
+                    bad_values.push_back(x);
+                    x = v;
+                    x.works.push_back(x.works.front());
+                    bad_values.push_back(x);
+                    x = v;
+                    x.works.front().signature[3] ^= 1;
+                    bad_values.push_back(x);
+                }
+                if (!v.batch.blocks.empty()) {
+                    auto x = v;
+                    x.batch.blocks.back().groups.back().miner = C.address;
+                    bad_values.push_back(x);
+                    x = v;
+                    auto& rows = x.batch.blocks.front().groups.front().segments.front().rows;
+                    rows.front() = rows.front() == RowType::Inert ? RowType::Split : RowType::Inert;
+                    bad_values.push_back(x);
+                    x = v;
+                    x.batch.blocks.front().previous[0] ^= 1;
+                    bad_values.push_back(x);
+                    x = v;  // only a prefix of the last group: still valid (the rest stays queued)
+                    auto& g = x.batch.blocks.back().groups.back();
+                    if (g.segments.size() > 1) {
+                        g.segments.pop_back();
+                        bad_values.push_back(x);
+                    }
+                    x = v;  // drop the last ring block: valid as well
+                    x.batch.blocks.pop_back();
+                    bad_values.push_back(x);
+                }
+                auto x = v;
+                x.batch.open_height += 1;
+                bad_values.push_back(x);
+                x = v;
+                x.batch.previous_main[0] ^= 1;
+                bad_values.push_back(x);
+                for (std::size_t i = 0; i < bad_values.size(); ++i) t.check(bad_values[i], "variant " + std::to_string(i));
+                std::string ea, eb;
+                require(t.a.applyDecidedRingBatch(v, ea) && t.b.applyDecidedRingBatch(v, eb), "the batch applies: " + ea + eb);
+                t.same("ring batch at " + std::to_string(h));
+            }
+        }
+        Transfer overspend;
+        const auto transfers = randomTransfers(t.a, who, rng, overspend);
+        closeTwin(t, *who[h % 3], *who[(h + 1) % 3], transfers, overspend);
+    }
+    require(t.a.rings().ring(ring_of[5])->paused == false && t.a.parameter(Param::GeneratorBytes) == 4000,
+            "the votes took effect (pause, unpause, parameter 65)");
+    require(t.a.assets().rowCount() > 300 && t.refusals > 100, "rows recorded and refusals exercised");
+    std::string replay_error;
+    const auto replayed = Engine::replay(policy, genesis, t.a.blocks(), t.a.ringBatches(), replay_error);
+    require(replayed && replayed->stateEncoding() == t.a.stateEncoding(), "the chain replays to the same state: " + replay_error);
+    std::cout << "dry runs on the undo log equal to the copy: " << t.dry_runs << " dry runs (" << t.refusals << " refused), "
+              << t.a.assets().rowCount() << " rows, " << checks << " checks passed\n";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 3) throw std::runtime_error("usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause <a4_vectors.txt>");
+        if (argc < 3) throw std::runtime_error("usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun <a4_vectors.txt>");
         const std::string mode = argv[1];
         const Vectors vec = load(argv[2]);
         if (mode == "rows") rowTests(vec);
@@ -1488,6 +1815,7 @@ int main(int argc, char** argv) {
         else if (mode == "issuance") issuanceTests(vec);
         else if (mode == "persistence") persistenceTests(vec);
         else if (mode == "pause") pauseTests(vec);
+        else if (mode == "dryrun") dryRunTests(vec);
         else throw std::runtime_error("unknown mode " + mode);
         return 0;
     } catch (const std::exception& e) {
