@@ -279,6 +279,20 @@ bool Engine::applyDecidedRingBatch(const RingBatchValue& value, std::string& err
     return applyRingBatch(value.batch, /*append=*/true, error);
 }
 
+bool Engine::checkCertifiedRingBatch(const RingBatch& batch, const std::vector<Hash256>& work_hashes, std::string& error) const {
+    return dryRun([&](Engine& sim) { return sim.applyCertifiedRingBatch(batch, work_hashes, error); });
+}
+
+bool Engine::applyCertifiedRingBatch(const RingBatch& batch, const std::vector<Hash256>& work_hashes, std::string& error) {
+    std::set<Hash256> named, attached;
+    for (const auto& b : batch.blocks)
+        for (const auto& g : b.groups) named.insert(g.work_hash);
+    for (const auto& h : work_hashes)
+        if (!attached.insert(h).second) { error = "ring work attached twice"; return false; }
+    if (named != attached) { error = "the attached work hashes are not the works the groups name"; return false; }
+    return applyRingBatch(batch, /*append=*/true, error);
+}
+
 bool Engine::applyRingBatch(const RingBatch& batch, bool append, std::string& error) {
     const std::uint64_t h = height_ + 1;
     if (batch.version != kVersion1) { error = "unsupported ring batch version"; return false; }

@@ -77,10 +77,11 @@ Bytes encode(const Value& v) {
     w.u8(static_cast<std::uint8_t>(v.kind));
     if (v.kind == Value::Kind::Range) {
         w.bytes(primechain::next::encode(v.range));
-    } else if (v.kind == Value::Kind::RingBatch) {  // B3.6: the batch, then the signed works it names
+    } else if (v.kind == Value::Kind::RingBatch) {  // B3.6: the batch, then the works it names (B3.8: their hashes)
         w.bytes(primechain::next::encode(v.ring.batch));
-        w.varint(v.ring.works.size());
-        for (const auto& work : v.ring.works) w.bytes(primechain::next::encode(work));
+        const auto hashes = attachedWorkHashes(v);
+        w.varint(hashes.size());
+        for (const auto& h : hashes) w.hash(h);
     } else {
         w.bytes(primechain::next::encode(v.prime));
         w.varint(v.contents.transfers.size());
@@ -101,6 +102,24 @@ Bytes encode(const Value& v) {
 }
 
 Hash256 valueHash(const Value& value) { return sha3(encode(value)); }
+
+std::vector<Hash256> attachedWorkHashes(const Value& v) {
+    if (v.ring_works_dropped) return v.ring_work_hashes;
+    std::vector<Hash256> out;
+    out.reserve(v.ring.works.size());
+    for (const auto& work : v.ring.works) out.push_back(ringWorkHash(work));
+    return out;
+}
+
+Value withoutWorks(const Value& v) {
+    if (v.kind != Value::Kind::RingBatch || v.ring_works_dropped) return v;
+    Value out = v;
+    out.ring_work_hashes = attachedWorkHashes(v);
+    out.ring_works_dropped = true;
+    out.ring.works.clear();
+    out.ring.works.shrink_to_fit();
+    return out;
+}
 
 // D10 domain: tag, network, validator-set digest, (h, k, r), phase, value hash or nil.
 Bytes voteSigningPayload(const std::string& network_id, const Hash256& set_digest, const Vote& vote) {
@@ -434,6 +453,10 @@ void Node::castVote(Phase phase, const std::optional<Hash256>& value, std::vecto
 }
 
 bool Node::valid(const Value& value) {
+    // B3.8: a ring batch without its works is never a valid proposal (it is only how a decided batch is
+    // logged); it is accepted only with its certificate (validCertified). Not cached: the same hash
+    // belongs to the value with the works.
+    if (value.kind == Value::Kind::RingBatch && value.ring_works_dropped) return false;
     const Hash256 h = valueHash(value);
     if (const auto it = valid_cache_.find(h); it != valid_cache_.end()) return it->second;
     bool ok = false;
@@ -456,6 +479,17 @@ bool Node::valid(const Value& value) {
     }
     valid_cache_[h] = ok;
     return ok;
+}
+
+// B3.8: a decided value received with its certificate (catch-up). A ring batch whose works were
+// dropped is checked as a certified batch; everything else as a proposal.
+bool Node::validCertified(const Value& value) {
+    if (value.kind != Value::Kind::RingBatch || !value.ring_works_dropped) return valid(value);
+    bool ok = previous_id_ ? value.previous && value.previous->id == *previous_id_ && value.previous->value == previous_value_ &&
+                                 verifyCertificate(*value.previous, previous_keys_, previous_digest_)
+                           : !value.previous;
+    std::string error;
+    return ok && !previous_ring_batch_ && engine_.checkCertifiedRingBatch(value.ring.batch, value.ring_work_hashes, error);
 }
 
 void Node::evaluate(std::uint64_t now, std::vector<Outgoing>& out) {
@@ -680,7 +714,7 @@ void Node::receive(const Message& message, std::uint32_t from, std::uint64_t now
                 }
                 const Hash256 h = valueHash(m.value);
                 if (m.certificate.id != id_ || m.certificate.value != h ||
-                    !verifyCertificate(m.certificate, keys_, set_digest_) || !valid(m.value))
+                    !verifyCertificate(m.certificate, keys_, set_digest_) || !validCertified(m.value))
                     return;
                 values_.emplace(h, m.value);
                 decide(m.value, m.certificate, now, out);
@@ -743,7 +777,9 @@ bool verifyCertificate(const Certificate& c, const std::vector<Bytes>& keys, con
 
 bool Node::applyValue(const Value& value, std::string& error) {
     if (value.kind == Value::Kind::Range) return engine_.applyDecidedRange(value.range, error);
-    if (value.kind == Value::Kind::RingBatch) return engine_.applyDecidedRingBatch(value.ring, error);
+    if (value.kind == Value::Kind::RingBatch)
+        return value.ring_works_dropped ? engine_.applyCertifiedRingBatch(value.ring.batch, value.ring_work_hashes, error)
+                                        : engine_.applyDecidedRingBatch(value.ring, error);
     submitted_.clear();  // every queued submission was anchored to the previous tip
     return engine_.applyDecidedPrime(value.prime, value.contents, error).has_value();
 }
@@ -768,7 +804,7 @@ bool Node::decide(const Value& value, const Certificate& certificate, std::uint6
     if (!applyValue(value, error))  // the value was validated against this exact state: a bug if it fails
         throw std::logic_error("decided value does not apply at " + describe(id_, certificate.round) + ": " + error);
     if (value.previous) updateMissed(*value.previous);
-    decisions_[id_] = Decision{id_, value, certificate};
+    decisions_[id_] = Decision{id_, withoutWorks(value), certificate};  // B3.8: works dropped once applied
     certificates_[id_] = certificate;
     previous_id_ = id_;
     previous_value_ = certificate.value;

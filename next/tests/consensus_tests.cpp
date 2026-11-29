@@ -476,6 +476,12 @@ struct Harness {
                 const bool ring = d.value.kind == Value::Kind::RingBatch;
                 require(!(ring && last_ring), what + ": never two ring batches in a row");
                 last_ring = ring;
+                // B3.8: the log keeps a ring batch with the hashes of its works, not the works, and the kept
+                // value still hashes to what the certificate signed.
+                require(!ring || (d.value.ring.works.empty() && d.value.ring_works_dropped &&
+                                  d.value.ring_work_hashes.size() >= (d.value.ring.batch.blocks.empty() ? 0u : 1u)),
+                        what + ": a logged ring batch keeps only its work hashes");
+                require(valueHash(d.value) == d.certificate.value, what + ": a logged value hashes to its certificate");
             }
         }
     }

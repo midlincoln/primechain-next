@@ -46,8 +46,16 @@ struct Value {
     PrimeSubmission prime;            // Kind::Prime
     Engine::PrimeContents contents;   // Kind::Prime: transfers and governance, in order
     Engine::RingBatchValue ring;      // Kind::RingBatch: the batch and the signed works it names
+    // B3.8: the value hash covers a ring batch and the hashes of its attached works (in order), not
+    // the works themselves. Once a ring batch is applied, the decision log keeps it without its works
+    // (ring.works empty, their hashes here), so the logged value still hashes to what the certificate
+    // signed; a node that catches up or restarts applies it as a certified batch.
+    bool ring_works_dropped{false};
+    std::vector<Hash256> ring_work_hashes;  // only when ring_works_dropped
     std::optional<Certificate> previous;
 };
+std::vector<Hash256> attachedWorkHashes(const Value& value);  // B3.8: of ring.works, or the kept hashes
+Value withoutWorks(const Value& value);                       // B3.8: the form kept in the decision log
 
 struct Proposal {
     InstanceId id;
@@ -203,6 +211,7 @@ private:
     bool acceptVote(const Vote& vote, bool relay, std::vector<Outgoing>& out);
     bool acceptProposal(const Proposal& proposal);
     bool valid(const Value& value);
+    bool validCertified(const Value& value);  // B3.8: a decided value from catch-up
     bool verifyCertificate(const Certificate& c, const std::vector<Bytes>& keys, const Hash256& set_digest) const;
     bool decide(const Value& value, const Certificate& certificate, std::uint64_t now, std::vector<Outgoing>& out);
     bool applyValue(const Value& value, std::string& error);

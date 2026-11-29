@@ -161,6 +161,14 @@ public:
     // block is checked and applied; with persistence it is appended to the rings file and its rows
     // are written to the row index before returning.
     bool applyDecidedRingBatch(const RingBatchValue& value, std::string& error);
+    // B3.8 (b3.7-measurements.md item 13): a ring batch decided by a quorum, without its signed works
+    // (they are journal data once applied, D15; the consensus log keeps only the batch and the
+    // hashes of the attached works). `work_hashes` must be exactly the works the groups name, each
+    // once; the rows are checked against the rings as in a replay from the rings file. The signatures
+    // and the copy of each group from its signed work were checked by the validators that certified
+    // the batch (as for ranges in blocks, which keep the submission hash and not the signature).
+    bool checkCertifiedRingBatch(const RingBatch& batch, const std::vector<Hash256>& work_hashes, std::string& error) const;
+    bool applyCertifiedRingBatch(const RingBatch& batch, const std::vector<Hash256>& work_hashes, std::string& error);
     // Ring batches applied by this engine (for an opened one: since the latest snapshot, as blocks()).
     const std::vector<RingBatch>& ringBatches() const { return ring_batches_; }
     std::uint64_t lastRingBatchHeight() const { return last_ring_batch_; }
