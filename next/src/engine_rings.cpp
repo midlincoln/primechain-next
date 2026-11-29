@@ -215,7 +215,13 @@ bool Engine::applyRingReveal(const RingReveal& v, std::string& error) {
     } else if (!eligible(cert.d, chain_frontier_, limits.eligibility_exponent)) {
         why = "ring not eligible at this frontier";
     } else {
-        const std::vector<Integer> primes(primes_.begin(), primes_.end());
+        // B3.8 (B3.7 problem 9): the chain's primes up to the first one above the Minkowski bound,
+        // where the verifier stops, instead of a copy of every chain prime (exactly the same result).
+        std::vector<Integer> primes;
+        for (const auto& q : primes_) {
+            primes.push_back(q);
+            if (minkowskiBelow(cert.d, q)) break;
+        }
         const PrimeOracle oracle = [this](const Integer& n) { return chainPrime(n); };
         if (!verifyCertificate(cert, chain_frontier_, primes, oracle, limits, why)) {
             why = "certificate: " + why;
