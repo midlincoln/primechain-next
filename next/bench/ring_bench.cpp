@@ -117,6 +117,9 @@ struct BlockTimes {
     double works_ms{0}, build_ms{0}, check_ms{0}, apply_ms{0}, main_ms{0}, range_ms{0};
     double prime_build_ms{0}, prime_check_ms{0}, prime_apply_ms{0};
     double works_cpu{0}, build_cpu{0}, check_cpu{0}, apply_cpu{0}, main_cpu{0}, apply_sys{0};
+    // B3.8: one state_root computed after the block (outside the timed calls), so the main block can be
+    // compared without it: closeBlock computes it once, the consensus path (--hooks) three times.
+    double state_root_cpu{0};
     std::uint64_t rows{0}, batch_bytes{0}, works_bytes{0}, works{0};
 };
 
@@ -185,7 +188,8 @@ public:
         if (!opt_.csv.empty()) {
             csv_.open(opt_.csv);
             csv_ << "height,rings_open,rows,works,works_bytes,batch_bytes,works_ms,build_ms,check_ms,apply_ms,range_ms,main_ms,"
-                    "prime_build_ms,prime_check_ms,prime_apply_ms,works_cpu,build_cpu,check_cpu,apply_cpu,main_cpu\n";
+                    "prime_build_ms,prime_check_ms,prime_apply_ms,works_cpu,build_cpu,check_cpu,apply_cpu,main_cpu,state_root_cpu,"
+                    "state_root_calls\n";
         }
         std::cout << "# height " << opt_.height << ", rings " << opt_.rings << ", miners " << opt_.miners << ", segments per work >= " << opt_.min_segments
                   << (opt_.hooks ? ", consensus hooks" : ", closeBlock") << ", dir " << opt_.dir << "\n";
@@ -463,6 +467,11 @@ private:
         bt.main_ms = msSince(t);
         bt.main_cpu = cpuMsSince(t);
         require(block.has_value(), "block: " + error);
+        {
+            const auto ts = Clock::now();
+            (void)e().stateRoot();
+            bt.state_root_cpu = cpuMsSince(ts);
+        }
         if (!fields_.empty()) afterBlock(*block);
         times_.push_back(bt);
         if (csv_.is_open()) {
@@ -472,7 +481,7 @@ private:
                  << bt.batch_bytes << ',' << bt.works_ms << ',' << bt.build_ms << ',' << bt.check_ms << ',' << bt.apply_ms << ','
                  << bt.range_ms << ',' << bt.main_ms << ',' << bt.prime_build_ms << ',' << bt.prime_check_ms << ','
                  << bt.prime_apply_ms << ',' << bt.works_cpu << ',' << bt.build_cpu << ',' << bt.check_cpu << ','
-                 << bt.apply_cpu << ',' << bt.main_cpu << '\n';
+                 << bt.apply_cpu << ',' << bt.main_cpu << ',' << bt.state_root_cpu << ',' << (opt_.hooks ? 3 : 1) << '\n';
         }
         if (e().height() % opt_.report == 0) checkpoint();
     }
@@ -634,11 +643,20 @@ private:
                       << (batches ? fmt(static_cast<double>(rows) / batches, 0) : "-") << "\n";
         }
         std::cout << "U\tfrom\tto\tworks_cpu(med)\tbuild_cpu(med)\tcheck_cpu(med)\tcheck_cpu(p90)\tapply_cpu(med)\tapply_cpu(p90)\t"
-                     "batch_cpu(med)\tbatch_cpu(p90)\tmain_cpu(med)\tmain_cpu(p90)\tmain_cpu(mean)\tapply_sys(mean)\n";
+                     "batch_cpu(med)\tbatch_cpu(p90)\tmain_cpu(med)\tmain_cpu(p90)\tmain_cpu(mean)\tapply_sys(mean)\t"
+                     "state_root_cpu(med)\tmain_wo_sr(med)\tnode_total(med)\tnode_total_wo_sr(med)\tnode_total_wo_sr(mean)\n";
         for (std::size_t from = 0; from < times_.size(); from += band) {
-            std::vector<double> w, b, c, a, tot, m, sy;
+            std::vector<double> w, b, c, a, tot, m, sy, sr, mw, nt, ntw;
+            const double calls = opt_.hooks ? 3 : 1;
             for (std::size_t i = from; i < std::min(times_.size(), from + band); ++i) {
                 const auto& x = times_[i];
+                // Per block, everything this node spends: works received, the ring batch (build, check,
+                // apply) and the main block; and the same without the main block's state_root calls.
+                const double total = x.works_cpu + x.build_cpu + x.check_cpu + x.apply_cpu + x.main_cpu;
+                sr.push_back(x.state_root_cpu);
+                mw.push_back(x.main_cpu - calls * x.state_root_cpu);
+                nt.push_back(total);
+                ntw.push_back(total - calls * x.state_root_cpu);
                 if (x.works) w.push_back(x.works_cpu);
                 if (x.batch_bytes) {
                     b.push_back(x.build_cpu); c.push_back(x.check_cpu); a.push_back(x.apply_cpu);
@@ -650,7 +668,9 @@ private:
             std::cout << "U\t" << times_[from].height << '\t' << times_[std::min(times_.size(), from + band) - 1].height << '\t'
                       << fmt(stats(w).median) << '\t' << fmt(stats(b).median) << '\t' << fmt(stats(c).median) << '\t' << fmt(stats(c).p90)
                       << '\t' << fmt(stats(a).median) << '\t' << fmt(stats(a).p90) << '\t' << fmt(stats(tot).median) << '\t'
-                      << fmt(stats(tot).p90) << '\t' << fmt(stats(m).median) << '\t' << fmt(stats(m).p90) << '\t' << fmt(stats(m).mean) << '\t' << fmt(stats(sy).mean) << "\n";
+                      << fmt(stats(tot).p90) << '\t' << fmt(stats(m).median) << '\t' << fmt(stats(m).p90) << '\t' << fmt(stats(m).mean) << '\t' << fmt(stats(sy).mean)
+                      << '\t' << fmt(stats(sr).median, 3) << '\t' << fmt(stats(mw).median, 3) << '\t' << fmt(stats(nt).median, 3) << '\t'
+                      << fmt(stats(ntw).median, 3) << '\t' << fmt(stats(ntw).mean, 3) << "\n";
         }
         if (generators_)
             std::cout << "# generators recorded: " << generators_ << ", mean coefficient bytes per generator "
