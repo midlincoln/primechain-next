@@ -111,6 +111,32 @@ Node Node::restore(Bytes consensus_public, Bytes consensus_secret, Engine engine
     n.set_change_heights_ = d.set_change_heights;
     n.previous_ring_batch_ = d.previous_ring_batch;
     n.id_ = d.id;
+    if (d.deciding) {
+        // A3.2 N2: finish a decision that was being applied when the process stopped. The Store holds
+        // its value already if it sealed the block (a prime) or appended the batch (a ring batch).
+        const Deciding& x = *d.deciding;
+        const Value& v = x.decision.value;
+        if (x.decision.id != d.id || x.decision.certificate.id != d.id || x.decision.certificate.value != valueHash(v))
+            throw std::runtime_error("restore: the deciding record does not match the instance");
+        const bool stored =
+            (v.kind == Value::Kind::Prime && n.engine_.height() == d.id.h) ||
+            (v.kind == Value::Kind::RingBatch && n.engine_.lastRingBatchHeight() == d.id.h && !n.engine_.ringBatches().empty() &&
+             primechain::next::encode(n.engine_.ringBatches().back()) == primechain::next::encode(v.ring.batch));
+        if (!stored) {
+            std::string error;
+            if (d.id.h != n.engine_.height() + 1 || !n.applyValue(v, error))
+                throw std::runtime_error("restore: cannot apply the deciding value " + describe(d.id, x.decision.certificate.round) +
+                                         ": " + error);
+        }
+        n.keys_ = x.keys;
+        n.set_digest_ = x.set_digest;
+        n.candidates_ = x.candidates;
+        n.finishDecision(v, x.decision.certificate);
+        n.prune();
+        if (n.id_.h != n.engine_.height() + 1) throw std::runtime_error("restore: instance does not match the store");
+        n.loadInstanceContext();
+        return n;  // a new instance: nothing signed in it yet, start() begins it afresh
+    }
     if (n.id_.h != n.engine_.height() + 1) throw std::runtime_error("restore: instance does not match the store");
     n.loadInstanceContext();
     n.round_ = d.round;
@@ -669,9 +695,21 @@ void Node::updateMissed(const Certificate& c) {
 }
 
 bool Node::decide(const Value& value, const Certificate& certificate, std::uint64_t now, std::vector<Outgoing>& out) {
+    if (before_decide_) {  // A3.2 N2: the decision is on disk before the Store can move past the saved state
+        Durable d = durable();
+        d.deciding = Deciding{Decision{id_, withoutWorks(value), certificate}, keys_, set_digest_, candidates_};
+        before_decide_(d);
+    }
     std::string error;
     if (!applyValue(value, error))  // the value was validated against this exact state: a bug if it fails
         throw std::logic_error("decided value does not apply at " + describe(id_, certificate.round) + ": " + error);
+    finishDecision(value, certificate);
+    prune();
+    beginInstance(now, out);
+    return true;
+}
+
+void Node::finishDecision(const Value& value, const Certificate& certificate) {
     if (value.previous) updateMissed(*value.previous);
     decisions_[id_] = Decision{id_, withoutWorks(value), certificate};  // B3.8: works dropped once applied
     certificates_[id_] = certificate;
@@ -687,9 +725,6 @@ bool Node::decide(const Value& value, const Certificate& certificate, std::uint6
     } else {
         id_ = {id_.h, id_.k + 1};
     }
-    prune();
-    beginInstance(now, out);
-    return true;
 }
 
 // A3-3 retention: certificates are kept permanently for blocks where the validator set changes and

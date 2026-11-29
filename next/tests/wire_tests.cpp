@@ -444,6 +444,9 @@ std::vector<Sample> samples(const World& w) {
     s.push_back({"status request", StatusRequest{}});
     s.push_back({"status", Status{kWireVersion, hashOf(20), 41, hashOf(21), {42, 1}, 3, "5277843abcde"}});
     s.push_back({"submission result", SubmissionResult{hashOf(22), ResultCode::Refused, "nonce is not ahead"}});
+    // A3.2 N2: the validator-link handshake.
+    s.push_back({"hello", Hello{kWireVersion, kNetwork, hashOf(23), "abb27af", w.keys[0], hashOf(24)}});
+    s.push_back({"auth", Auth{Bytes(3309, 0x5a)}});
     return s;
 }
 
@@ -510,7 +513,8 @@ bool verifySignatures(const World& w, const Message& m) {
 bool isSigned(Type t) {
     switch (t) {
     case Type::SyncRequest: case Type::BlocksRequest: case Type::BlocksChunk: case Type::RingReveal:
-    case Type::StatusRequest: case Type::Status: case Type::SubmissionResult: return false;
+    case Type::StatusRequest: case Type::Status: case Type::SubmissionResult:
+    case Type::Hello: case Type::Auth: return false;  // AUTH is checked against both HELLOs of its link (N2)
     default: return true;
     }
 }
@@ -654,6 +658,16 @@ void unitTest() {
         const Context valc = makeContext(kNetwork, kValidatorLink, params());
         const Bytes pf = frameOf(makeProposal(w, v, -1), valc);
         require(receive(w, pf, valc).refusal == Refusal::None, "big ring-batch proposal on a validator link");
+    }
+    // A3.2 N2: parameter 8 bounds a prime value's lists when decoding (refused from the count).
+    {
+        ParameterValues v = params();
+        v[static_cast<std::uint32_t>(Param::TransfersPerBlock)] = 1;  // the sample has 2 transfers
+        const Context small = makeContext(kNetwork, kValidatorLink, v);
+        const Bytes pf = frameOf(makeProposal(w, primeValue(w), -1), contextFor(Type::Proposal));
+        require(receive(w, pf, small).refusal == Refusal::BadBody, "a prime value over parameter 8 is refused");
+        v[static_cast<std::uint32_t>(Param::TransfersPerBlock)] = 2;
+        require(receive(w, pf, makeContext(kNetwork, kValidatorLink, v)).refusal == Refusal::None, "at parameter 8 it passes");
     }
     std::cout << "wire unit: PASS (" << checks << " checks, " << typeTable().size() << " types, "
               << samples(w).size() << " samples)\n";
@@ -1018,7 +1032,9 @@ void allocTest() {
         require(ratio < 128, "decode memory is a bounded multiple of the frame (ring work)");
     }
     {
-        // A dense block chunk: one block of 1 MB of minimal transfers (validator side).
+        // A dense block chunk: one block of minimal transfers (validator side). A3.2 N2: parameter 8
+        // (10,000) bounds the count; 1 MB of them (~50,000) is refused from the count, and the cap
+        // itself is measured.
         Writer tx;
         const Bytes enc = encode(makeTransfer(w, false));
         Reader probe(enc, 64);
@@ -1048,7 +1064,39 @@ void allocTest() {
         Writer rest;
         rest.varint(0);
         rest.varint(0);
-        const std::size_t n = (1u << 20) / (tx.data().size() + 1);
+        const std::size_t cap = static_cast<std::size_t>(params().at(static_cast<std::uint32_t>(Param::TransfersPerBlock)));
+        const Bytes head_copy = head;
+        auto chunkOf = [&](std::size_t count) {
+            Bytes h = head_copy;
+            Writer rs;
+            rs.varint(0);
+            rs.varint(0);
+            rs.varint(count);
+            for (std::size_t i = 0; i < count; ++i) rs.bytes(tx.data());
+            rs.varint(0);
+            rs.u8(0);
+            rs.varint(0);
+            rs.varint(0);
+            h.insert(h.end(), rs.data().begin(), rs.data().end());
+            Writer c;
+            c.varint(1);
+            c.varint(1);
+            c.bytes(h);
+            c.u8(0);
+            c.varint(0);
+            return c.data();
+        };
+        {
+            const Context blocks = makeContext(kNetwork, kBlockFiles, params());
+            const std::size_t over = (1u << 20) / (tx.data().size() + 1);
+            const Bytes f = rawFrame(Type::BlocksChunk, chunkOf(over), blocks);
+            Refusal r;
+            const std::size_t peak = peakDecode(f, blocks, r);
+            std::cout << "  block of " << over << " minimal transfers (above [8] = " << cap << "): " << refusalName(r)
+                      << ", decode peak " << peak << " bytes\n";
+            require(r == Refusal::BadBody && peak <= 3 * f.size(), "a block over parameter 8 is refused from its count (the body and the block copied, nothing decoded)");
+        }
+        const std::size_t n = cap;
         rest.varint(n);
         for (std::size_t i = 0; i < n; ++i) rest.bytes(tx.data());
         rest.varint(0);
@@ -1072,6 +1120,38 @@ void allocTest() {
                   << refusalName(r) << ", decode peak " << peak << " bytes (" << double(peak) / double(f.size()) << "x)\n";
         require(r == Refusal::None, std::string("dense block decodes: ") + refusalName(r));
         require(double(peak) / double(f.size()) < 128, "decode memory is a bounded multiple of the frame (block)");
+        // A3.2 N2: the densest a block can decode to under the caps. Its transfers, governance, ring-commit
+        // and ring-payee lists hold at most [8] each; its ranges at most [73] with [3] divisors each. The
+        // ranges are the largest part: [73] x [3] minimal divisors.
+        Block ranges = makeBlock(w, 1);
+        ranges.transfers.clear();
+        ranges.governance.clear();
+        ranges.ring_commits.clear();
+        ranges.ring_payees.clear();
+        AcceptedRange dense = ranges.ranges.front();
+        dense.divisors.assign(1024, Integer(2));
+        const std::size_t max_ranges = static_cast<std::size_t>(params().at(static_cast<std::uint32_t>(Param::RangesPerBlock)));
+        ranges.ranges.assign(max_ranges, dense);
+        BlocksChunk rc;
+        rc.from_height = ranges.header.height;
+        rc.items.push_back({ranges, std::nullopt, {}});
+        const Context chain = makeContext(kNetwork, kBlockFiles, params());
+        const Bytes rf = frameOf(rc, chain);
+        Refusal rr;
+        const std::size_t rpeak = peakDecode(rf, chain, rr);
+        std::cout << "  block of " << max_ranges << " ranges x 1,024 minimal divisors ([73] x [3]): " << rf.size()
+                  << "-byte frame, " << refusalName(rr) << ", decode peak " << rpeak << " bytes ("
+                  << double(rpeak) / double(rf.size()) << "x)\n";
+        require(rr == Refusal::None, "the densest range block decodes");
+        ranges.ranges.push_back(dense);
+        BlocksChunk over;
+        over.from_height = ranges.header.height;
+        over.items.push_back({ranges, std::nullopt, {}});
+        Writer ob;
+        ob.raw(encodeBody(over));
+        const Bytes of = rawFrame(Type::BlocksChunk, ob.data(), chain);
+        require(peakDecode(of, chain, rr) <= 3 * of.size() && rr == Refusal::BadBody,
+                "a block over parameter 73 is refused from its count");
     }
     // 4. Streaming: the body buffer is allocated only after the header has passed, and is at most the limit.
     {

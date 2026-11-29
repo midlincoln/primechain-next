@@ -3,6 +3,7 @@
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
+#include "primechain_next/wire.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -901,6 +902,146 @@ void chainTest(std::uint64_t limit) {
 
 }  // namespace
 
+
+// ---------------------------------------------------------------- A3.2 N2: items per block, value size
+// Parameter 8 caps the transfers of a block (and each of its governance, ring-commit and ring-payee
+// lists); parameter 73 its ranges. The proposer stops at [8] and at the room [72] leaves for a value;
+// a block over either is refused, and so is a range past [73] or a replayed block holding more.
+void capsTests() {
+    std::string error;
+    // 1. Parameter 8: the proposer takes 3 of 5 transfers; a value with 4 is refused.
+    {
+        Policy policy;
+        policy.epoch_length = 1000;
+        policy.parameters[pid(Param::TransfersPerBlock)] = 3;
+        const std::vector<Miner> miners{newMiner()};
+        Engine e(policy);
+        mineTo(e, 60, miners);
+        const Miner& A = miners[0];
+        const Integer asset = assetWith(e, A, 1000);
+        const Miner B = newMiner();
+        std::vector<Transfer> ts;
+        for (std::uint64_t n = 1; n <= 5; ++n) {
+            ts.push_back(makeTransfer(e, A, {{asset, Amount(2)}}, {{asset, Amount(1), B.address}}, asset, 1, n));
+            require(e.submitTransfer(ts.back(), error), "transfer queued: " + error);
+        }
+        const auto p = nextPrime(e.chainFrontier().get_ui());
+        const auto a = e.chainFrontier().get_ui() + 1;
+        if (a <= p - 1) {
+            submit(e, makeRange(e, A, a, p - 1));
+            while (e.decideNextRange()) {}
+        }
+        const PrimeSubmission prime = makePrime(e, A, p);
+        const auto built = e.buildPrimeContents(prime, error);
+        require(built && built->transfers.size() == 3, "the proposer stops at parameter 8 (3 transfers): " + error);
+        require(e.checkPrimeValue(prime, *built, error), "the built value is valid: " + error);
+        auto four = *built;
+        four.transfers.push_back(ts[3]);
+        require(!e.checkPrimeValue(prime, four, error) && error.find("parameter 8") != std::string::npos,
+                "a value with 4 transfers is refused: " + error);
+        require(e.applyDecidedPrime(prime, *built, error).has_value(), "the block of 3 applies: " + error);
+        require(e.blocks().back().transfers.size() == 3 && e.pendingTransferCount() == 2, "two transfers wait for the next block");
+        // Replay refuses a block holding more transfers than [8] (built by hand with 4).
+        auto blocks = e.blocks();
+        blocks.back().transfers.push_back(ts[3]);
+        require(!Engine::replay(policy, blocks, error) && error.find("parameter 8") != std::string::npos,
+                "replay refuses a block over parameter 8: " + error);
+    }
+    // 2. Parameter 72: transfers totalling more than 1 MB; the proposer stops below 1 MB - 64 KB, the
+    //    whole set is refused, and the built value frames on a validator link.
+    {
+        Policy policy;
+        policy.epoch_length = 1000;
+        policy.parameters[pid(Param::ValidatorMessageBytes)] = 1u << 20;  // the lowest bound
+        policy.parameters[pid(Param::RingBatchBytes)] = 512u << 10;
+        policy.parameters[pid(Param::MiningMessageBytes)] = 256u << 10;  // [72] >= [35] + [34] + 64 KB
+        policy.parameters[pid(Param::CertificateBytes)] = 256u << 10;
+        const std::vector<Miner> miners{newMiner()};
+        Engine e(policy);
+        mineTo(e, 60, miners);
+        const Miner& A = miners[0];
+        const Integer asset = assetWith(e, A, 10000);
+        const Miner B = newMiner();
+        std::vector<Transfer> ts;
+        std::size_t total = 0;
+        for (std::uint64_t n = 1; total < (1u << 20) + (64u << 10); ++n) {
+            ts.push_back(makeTransfer(e, A, {{asset, Amount(2)}}, {{asset, Amount(1), B.address}}, asset, 1, n));
+            total += encode(ts.back()).size();
+            require(e.submitTransfer(ts.back(), error), "transfer queued: " + error);
+        }
+        const auto p = nextPrime(e.chainFrontier().get_ui());
+        const auto a = e.chainFrontier().get_ui() + 1;
+        if (a <= p - 1) {
+            submit(e, makeRange(e, A, a, p - 1));
+            while (e.decideNextRange()) {}
+        }
+        const PrimeSubmission prime = makePrime(e, A, p);
+        const auto built = e.buildPrimeContents(prime, error);
+        require(built.has_value(), "contents built: " + error);
+        std::size_t bytes = 0;
+        for (const auto& t : built->transfers) bytes += encode(t).size();
+        require(built->transfers.size() < ts.size() && bytes <= (1u << 20) - (64u << 10),
+                "the proposer stops below [72] - 64 KB (" + std::to_string(built->transfers.size()) + " of " +
+                    std::to_string(ts.size()) + " transfers, " + std::to_string(bytes) + " bytes)");
+        require(e.checkPrimeValue(prime, *built, error), "the built value is valid: " + error);
+        PrimeContents all = *built;
+        all.transfers = ts;
+        require(!e.checkPrimeValue(prime, all, error) && error.find("parameter 72") != std::string::npos,
+                "the full set is refused: " + error);
+        consensus::Proposal proposal;
+        proposal.id = {e.height() + 1, 0};
+        proposal.value.kind = consensus::Value::Kind::Prime;
+        proposal.value.prime = prime;
+        proposal.value.contents = *built;
+        proposal.signature = Bytes(4627, 7);
+        const wire::Context ctx = wire::makeContext(policy.network_id, wire::kValidatorLink, e.parameters(), e.height() + 1);
+        Bytes frame;
+        require(wire::encodeFrame(proposal, ctx, frame, error) && frame.size() <= (1u << 20), "the built value is sendable: " + error);
+        std::cout << "  size stop: " << built->transfers.size() << " of " << ts.size() << " transfers, proposal frame "
+                  << frame.size() << " bytes (limit " << (1u << 20) << ")\n";
+    }
+    // 3. Parameter 73: a replayed block with more ranges is refused (a real gap of 129 composites
+    //    first appears above 1.3 million, too far to mine here; the range check uses the same count).
+    {
+        Policy policy;
+        policy.parameters[pid(Param::RangesPerBlock)] = 128;
+        const std::vector<Miner> miners{newMiner()};
+        Engine e(policy);
+        mineTo(e, 30, miners);
+        auto blocks = e.blocks();
+        while (blocks.back().ranges.size() <= 128) blocks.back().ranges.push_back(blocks.back().ranges.front());
+        require(!Engine::replay(policy, blocks, error) && error.find("parameter 73") != std::string::npos,
+                "replay refuses a block over parameter 73: " + error);
+        // Bounds and the combined rule (D20).
+        auto v = policy.genesisParameters();
+        v[pid(Param::RangesPerBlock)] = 127;
+        require(checkParameters(v).find("131,072") != std::string::npos, "[73] x [3] must cover 131,072 composites");
+        v[pid(Param::RangesPerBlock)] = 15;
+        require(checkParameters(v).find("out of bounds") != std::string::npos, "[73] has a lower bound of 16");
+        const auto d = defaultParameters();
+        require(d.at(pid(Param::TransfersPerBlock)) == 10000 && d.at(pid(Param::RangesPerBlock)) == 1000,
+                "starting values: 10,000 transfers, 1,000 ranges per block");
+    }
+    // 4. One block after a vote changes a limit, the wire accepts the larger of old and new.
+    {
+        ParameterTable table(defaultParameters());
+        table.set(10, {{pid(Param::ValidatorMessageBytes), 2u << 20}, {pid(Param::TransfersPerBlock), 50}});
+        const auto before = wire::makeContext("n", wire::kValidatorLink, table, 9);
+        const auto during = wire::makeContext("n", wire::kValidatorLink, table, 10);
+        const auto after = wire::makeContext("n", wire::kValidatorLink, table, 11);
+        const auto P = static_cast<std::uint8_t>(wire::Type::Proposal);
+        require(before.limits.body[P] == (16u << 20) && during.limits.body[P] == (16u << 20) && after.limits.body[P] == (2u << 20),
+                "a decreased size limit takes effect on the wire one block later");
+        require(during.decode_limits.max_block_items == 10000 && after.decode_limits.max_block_items == 50,
+                "so does a decreased item cap");
+        ParameterTable up(defaultParameters());
+        up.set(10, {{pid(Param::ValidatorMessageBytes), 32u << 20}});
+        require(wire::makeContext("n", wire::kValidatorLink, up, 10).limits.body[P] == (32u << 20),
+                "an increased limit is accepted from its first block");
+    }
+    std::cout << "caps: PASS (" << checks << " checks)\n";
+}
+
 int main(int argc, char** argv) {
     try {
         const std::string mode = argc > 1 ? argv[1] : "engine";
@@ -910,6 +1051,7 @@ int main(int argc, char** argv) {
         else if (mode == "persistence") persistenceTests();
         else if (mode == "parameters") parameterTests();
         else if (mode == "chain") chainTest(argc > 2 ? std::stoull(argv[2]) : 20000);
+        else if (mode == "caps") capsTests();
         else throw std::runtime_error("usage: primechain-next-tests codec|engine|transfers|persistence|parameters|chain [limit]");
         return 0;
     } catch (const std::exception& e) {

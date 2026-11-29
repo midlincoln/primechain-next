@@ -192,7 +192,10 @@ bool decode(const Bytes& data, Value& out, const Limits& limits, std::string& er
     Bytes raw;
     std::uint64_t count = 0;
     auto list = [&](auto& items, const char* what) {
-        if (!r.varint(count) || count > data.size()) return fail(std::string("bad ") + what + " count");
+        // A3.2 N2: a block's lists are bounded by parameter 8 (limits.max_block_items), checked here
+        // from the count, before anything is decoded.
+        if (!r.varint(count) || count > data.size() || count > limits.max_block_items)
+            return fail(std::string("bad ") + what + " count");
         for (std::uint64_t i = 0; i < count; ++i) {
             typename std::decay_t<decltype(items)>::value_type item;
             if (!r.bytes(raw, data.size()) || !primechain::next::decode(raw, item, limits, inner))

@@ -481,9 +481,9 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
     return decodeStrict(data, out, limits, error, [&](Reader& r, Block& b) {
         // A3.2 N1: each list grows only by the elements actually decoded, so memory follows the
         // bytes received, not a count claimed by the sender.
-        auto readList = [&](auto& list, std::size_t max_bytes) {
+        auto readList = [&](auto& list, std::size_t max_bytes, std::size_t max_count) {
             std::uint64_t n = 0;
-            if (!r.varint(n) || n > limits.max_list || n > r.remaining()) return false;
+            if (!r.varint(n) || n > limits.max_list || n > max_count || n > r.remaining()) return false;
             list.clear();
             for (std::uint64_t i = 0; i < n; ++i) {
                 Bytes raw;
@@ -495,10 +495,12 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
             return true;
         };
         if (!expectTag(r, kBlockTag, b.version) || !readHeader(r, b.header, limits) ||
-            !readList(b.ranges, limits.max_list * (limits.max_integer_bytes + 2)) ||
-            !readList(b.new_keys, limits.max_key_bytes + 1024) ||
-            !readList(b.transfers, limits.max_list * 64 + limits.max_key_bytes + limits.max_signature_bytes) ||
-            !readList(b.governance, 4 * limits.max_key_bytes + 2 * limits.max_signature_bytes + 1024))
+            !readList(b.ranges, limits.max_list * (limits.max_integer_bytes + 2), limits.max_block_ranges) ||
+            !readList(b.new_keys, limits.max_key_bytes + 1024, limits.max_list) ||
+            !readList(b.transfers, limits.max_list * 64 + limits.max_key_bytes + limits.max_signature_bytes,
+                      limits.max_block_items) ||
+            !readList(b.governance, 4 * limits.max_key_bytes + 2 * limits.max_signature_bytes + 1024,
+                      limits.max_block_items))
             return false;
         std::uint8_t has_prime = 0;
         if (!r.u8(has_prime) || has_prime > 1) return false;
@@ -512,7 +514,8 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
             b.prime = prime;
         }
         const std::size_t tx_bytes = 4 * limits.max_text + limits.max_key_bytes + limits.max_signature_bytes + 256;
-        return readList(b.ring_commits, tx_bytes) && readList(b.ring_payees, tx_bytes);
+        return readList(b.ring_commits, tx_bytes, limits.max_block_items) &&
+               readList(b.ring_payees, tx_bytes, limits.max_block_items);
     });
 }
 

@@ -187,6 +187,10 @@ public:
     // may switch back to the copy, to compare the two paths.
     void useCopyDryRunsForTesting(bool on) { copy_dry_runs_ = on; }
     void useWorkCacheForTesting(bool on) { work_cache_on_ = on; }  // B3.8: off = every check in full
+    // A3.2 N2: the room for a ring-batch value (normally [72] minus kValueMessageOverhead) for tests,
+    // which cannot fill 1 MB with works cheaply; 0 = from the parameter.
+    void setRingValueLimitForTesting(std::size_t bytes) { ring_value_limit_for_testing_ = bytes; }
+    std::size_t ringValueLimit(std::uint64_t height) const;
     Bytes stateEncoding() const { return encodeState(); }  // the snapshot encoding (tests compare it)
 
     // Rebuild from genesis and verify every block again; the result must match bit for bit.
@@ -388,6 +392,7 @@ private:
     Undo undo_;
     bool copy_dry_runs_{false};
     bool work_cache_on_{true};
+    std::size_t ring_value_limit_for_testing_{0};
 };
 
 }  // namespace primechain::next

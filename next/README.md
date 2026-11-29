@@ -20,6 +20,8 @@ The core engine for PrimeChain Next, built from `docs/main-chain-design.md`
 | `consensus.hpp/.cpp` | A3.1 consensus core: per-instance (h, k) two-phase rounds, certificates, retention, proposer skip, equivocation evidence, durable state for restart |
 | `consensus_messages.hpp/.cpp` | A3.2: the consensus messages (proposal, vote, decision, certificate, value), their canonical encodings and decoders, signing payloads and the certificate check, moved out of `consensus` into the shared library |
 | `wire.hpp/.cpp` | A3.2 N1 wire format: frames, the type table (numbers, sides, size limits from parameters), a codec for every network message (`docs/wire-format.md`) |
+| `durable_file.hpp/.cpp` | A3.2 N2: the validator's consensus state on disk (`consensus.dat`, `certs.dat`), checksummed, refusing to open when corrupt |
+| `../validator/` | A3.2 N2: `primechain-next-validator`, the validator program (subcommands, event loop, validator links, operator socket; `docs/validator-program.md`) |
 
 Two libraries (A3.2 rule 3): `primechain_next_shared` (numbers, codec, merkle, model, parameters,
 rings, consensus messages, wire) is what a miner or wallet links; `primechain_next` (assets,
@@ -574,10 +576,69 @@ library only):
 The other Next suites (`ctest -R next_`, 36 more tests) pass on this branch;
 `next_consensus_chain` and `next_consensus_fuzz` were not run (they need a validator pause).
 
+## A3.2 N2: validator links
+
+Branch `a3.2-n2` (from `main` at abb27af), for review. Spec: `docs/validator-program.md`; plan:
+`docs/a3.2-plan.md`.
+
+- **One program, `primechain-next-validator`** (rule 3, F11): `init` (keys and the validator record),
+  `genesis` (the genesis file), `run`, `status`, `stop`, `version`. One thread, one `poll` loop that
+  feeds the consensus `Node` with a monotonic clock in milliseconds: frames (`receive`), deadlines
+  (`tick` at `nextDeadline()`), and on `test-` networks an in-process dev miner.
+- **Validator links on TCP**, one per pair (the smaller key ID dials), reconnecting with backoff
+  (250 ms doubling to 10 s). **Handshake (F12):** HELLO (protocol version, network ID, genesis hash,
+  build commit, consensus key, a 32-byte challenge), then AUTH (an ML-DSA signature with the
+  consensus key over both challenges, both keys, network and genesis). A key outside the active set,
+  another network, another genesis, another protocol version or a proof that does not verify is
+  refused and logged. Before the handshake only HELLO then AUTH are read, refused from the header
+  otherwise. Only validator-side types are accepted (the wire table's sides). No encryption (rule 2).
+- **Bounded send queue per peer:** 10,000 frames and 32 MB; a frame over either closes the link
+  (no silent drop), a queue that does not move for 30 s too; the peer catches up on reconnect.
+- **Persist before send (rule 4):** after every event the node's state is written and flushed
+  (`DurableFile`), then its messages are queued. A before-decide hook in `Node` saves a `Deciding`
+  record before a value is applied, and `Node::restore` finishes such a decision, so a SIGKILL inside
+  a block seal cannot leave the Store ahead of the state. Files are checksummed; corruption, or a
+  missing state file next to a chain, refuses to start (D19).
+- **Operator socket (rule 7):** `DIR/control.sock`, mode 0600, `status` and `stop`; never on TCP.
+- **Ports (rule 5):** configurable; startup fails if the port is taken; 8339–8341 are refused.
+- **From the N1 review:** parameter 8 (transfers per block, 10,000; also each of the governance,
+  ring-commit and ring-payee lists) and the new parameter 73 (ranges per block, 1,000; [73] × [3] ≥
+  131,072) bound a block in validation and in decoding; `buildPrimeContents` and `buildRingBatch`
+  stop at [72] − 64 KB and validity refuses a value above it; for one block after a vote changes a
+  limit the wire takes the larger of old and new (`wire::transitionValues`). New wire types HELLO (5)
+  and AUTH (6), validator links only.
+
+Tests (`ctest -R next_net`; ports 19340–19377 on 127.0.0.1; each validator process in its own
+systemd scope with MemoryMax=150M, no swap):
+
+| Test | Result |
+|---|---|
+| `next_net_state` | in process: the state file round-trips; a deciding prime the Store already holds is finished, not applied twice, and the node decides the next block; a deciding range is applied on restore; corrupt state, corrupt certificate log, garbage after the last frame and a missing log are refused; an interrupted append is cut away (82 checks, under 1 s) |
+| `next_net_three` | three processes decide blocks to height 15 and agree on the tip; two links each; `status` over the socket (mode 0600); build and decisions in every log (about 8 s) |
+| `next_net_restart` | each validator in turn is SIGKILLed (by PID), the other two go on (3 more blocks), it is restarted from its files, rejoins, decides again and all three agree on the tip (about 27 s) |
+| `next_net_handshake` | refused and logged: a key outside the set, a wrong genesis, a wrong network, protocol version 2, a forged proof, a proof by another key, a VOTE before the handshake, a validator process with another genesis (refused both ways); a correct handshake gets a proof back that verifies; the two good validators keep deciding (about 10 s) |
+| `next_net_corrupt` | refused at startup with a clear message: a second process on a data directory, a port in use (the running validator untouched), a corrupt, badly checksummed or truncated state file, a corrupt certificate log, one or both state files missing next to a chain, a corrupt block file; with the files restored all three run again (about 7 s) |
+| `next_net_caps` | parameter 8: the proposer takes 3 of 5 transfers, 4 are refused, replay refuses a block over it; parameter 72: 280 of 324 transfers fit (a 972,055-byte proposal frame under 1 MB), the full set is refused; parameter 73: replay refuses 129 ranges, bounds and the combined rule; limits around a vote (the larger for one block) |
+| `next_net_ring_size` | the ring-batch builder stops at the room for a value (2 of 6 works when the room is halved, through a testing hook: 1 MB of works is too costly to build here), the full batch is refused, the first item is always taken |
+
+`next_wire_alloc` now also shows the caps: a block of 87,381 minimal transfers is refused from its
+count (2 MB peak for a 1 MB frame); at the cap, 10,000 minimal transfers decode to 6.1 MB (51x their
+120 KB); the densest ranges, 1,000 × 1,024 minimal divisors, to 45 MB (21x of 2.1 MB). So a
+degenerate validator frame now decodes to well under 100 MB (four lists at 6 MB and the ranges at
+45 MB), against about 750 MB before.
+
+**Memory and CPU per validator process** (this host, 3 validators, dev miner every 200 ms, 1 s
+timeout base): peak RSS 11.3–12.4 MB, CPU about 0.8 s for 15 blocks (~30 decisions) in 8 s, about
+1 s for 29 blocks over a 27 s run with restarts. The 150 MB cap is far away at these sizes; the
+worst decode of a single legal validator frame (above) would still fit.
+
+Not run here: `next_consensus_chain` and `next_consensus_fuzz` (they need a validator pause). The
+other Next suites pass on this branch (see the report).
+
 ## Deferred
 
 - **Monetary layer:** reserves, loans, banks.
-- **A3.2 N2–N6, A3.3:** sockets and validator links, the public port, catch-up from the block file, a validator daemon (N1, the wire format, is built).
+- **A3.2 N3–N6, A3.3:** the public port, catch-up from the block file, the local testnet, deployment (N1, the wire format, and N2, the validator program and its links, are built).
 - **B3.7 proposals still open** (`docs/b3.7-measurements.md`, section 6): a one-pass restart (6),
   dropping the divisor map (10). Items 1, 3, 4, 5, 7, 9 and 13 are done in B3.8.
 - An incremental state Merkle tree. `state_root` currently hashes one cached

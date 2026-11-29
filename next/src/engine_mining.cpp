@@ -207,6 +207,11 @@ Engine::RingBatchCostOf Engine::ringBatchCost(const RingBatch& batch, std::uint6
     return c;
 }
 
+std::size_t Engine::ringValueLimit(std::uint64_t height) const {
+    if (ring_value_limit_for_testing_) return ring_value_limit_for_testing_;
+    return static_cast<std::size_t>(parameterAt(Param::ValidatorMessageBytes, height)) - kValueMessageOverhead;
+}
+
 std::optional<Engine::RingBatchValue> Engine::buildRingBatch() const {
     const std::uint64_t h = height_ + 1;
     if (last_ring_batch_ >= h || ringsPausedAt(h)) return std::nullopt;
@@ -245,6 +250,11 @@ std::optional<Engine::RingBatchValue> Engine::buildRingBatch() const {
         single = ++items == 1 && cost > budget;
     }
     std::vector<Hash256> used;
+    // A3.2 N2: the batch and the works it attaches must fit a validator message ([72] minus the room
+    // for the proposal's own fields), so every batch built can be sent; a single item always fits
+    // (checkParameters: [72] >= [35] + [34] + 64 KB).
+    const std::size_t value_limit = ringValueLimit(h);
+    std::size_t works_bytes = 0;
     std::set<Hash256> excluded;  // works no longer valid (for example after a vote on parameter 65)
     bool full = single;
     // B3.8: the size of the batch is tracked as it grows; it is encoded in full only near the limit.
@@ -302,6 +312,8 @@ std::optional<Engine::RingBatchValue> Engine::buildRingBatch() const {
             if (take == 0) { full = true; break; }
             g.segments.resize(take);
             const std::size_t overhead = 64 + g.miner.size() + 32 * 4;  // group and block headers, varints
+            const std::size_t work_bytes = new_work ? encode(best->work).size() : 0;
+            if (items > 0 && estimate + bytes + overhead + works_bytes + work_bytes > value_limit) { full = true; break; }
             if (estimate + bytes + overhead > limit) {  // near the limit: the exact size
                 RingBatch trial = v.batch;
                 RingBlock with = block;
@@ -310,6 +322,7 @@ std::optional<Engine::RingBatchValue> Engine::buildRingBatch() const {
                 if (encode(trial).size() > limit) { full = true; break; }
             }
             estimate += bytes + overhead;
+            works_bytes += work_bytes;
             cost += added;
             items += take;
             block.groups.push_back(std::move(g));
@@ -369,7 +382,13 @@ bool Engine::applyDecidedRingBatch(const RingBatchValue& value, std::string& err
         }
     }
     if (named.size() != works.size()) { error = "a work is attached that no group names"; return false; }
-    (void)h;
+    // A3.2 N2: the value must fit a validator message (see buildRingBatch).
+    std::size_t total = encode(value.batch).size();
+    for (const auto& w : value.works) total += encode(w).size();
+    if (total > ringValueLimit(h)) {
+        error = "ring batch and its works exceed the validator message size (parameter 72)";
+        return false;
+    }
     return applyRingBatch(value.batch, /*append=*/true, error, /*segments_checked=*/true);
 }
 

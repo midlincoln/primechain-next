@@ -388,6 +388,7 @@ if(PRIMECHAIN_BUILD_NEXT)
         next/src/registry.cpp
         next/src/store.cpp
         next/src/consensus.cpp
+        next/src/durable_file.cpp
     )
     set_target_properties(primechain_next PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(primechain_next PUBLIC primechain_next_shared)
@@ -457,6 +458,36 @@ if(PRIMECHAIN_BUILD_NEXT)
         add_test(NAME next_consensus_${mode} COMMAND primechain-next-consensus-tests ${mode})
         set_tests_properties(next_consensus_${mode} PROPERTIES TIMEOUT 1800)
     endforeach()
+    # A3.2 N2: the validator program (rule 3: one program with subcommands) and its network tests.
+    execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                    OUTPUT_VARIABLE PRIMECHAIN_NEXT_BUILD OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(NOT PRIMECHAIN_NEXT_BUILD)
+        set(PRIMECHAIN_NEXT_BUILD "unknown")
+    endif()
+    add_executable(primechain-next-validator next/validator/main.cpp next/validator/config.cpp next/validator/daemon.cpp)
+    set_target_properties(primechain-next-validator PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(primechain-next-validator PRIVATE primechain_next)
+    target_compile_definitions(primechain-next-validator PRIVATE PRIMECHAIN_NEXT_BUILD="${PRIMECHAIN_NEXT_BUILD}")
+    target_compile_options(primechain-next-validator PRIVATE -Wall -Wextra -Wpedantic)
+    add_executable(primechain-next-net-tests next/tests/net_tests.cpp next/validator/config.cpp)
+    set_target_properties(primechain-next-net-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(primechain-next-net-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/next/validator)
+    target_link_libraries(primechain-next-net-tests PRIVATE primechain_next)
+    target_compile_options(primechain-next-net-tests PRIVATE -Wall -Wextra -Wpedantic)
+    add_dependencies(primechain-next-net-tests primechain-next-validator)
+    # Ports: 19340 and up on 127.0.0.1, a block of 8 per test (never 8339-8341 or 9339-9341).
+    set(PCNEXT_NET_ARGS $<TARGET_FILE:primechain-next-validator>)
+    add_test(NAME next_net_state COMMAND primechain-next-net-tests state)
+    add_test(NAME next_net_three COMMAND primechain-next-net-tests three ${PCNEXT_NET_ARGS} 19340)
+    add_test(NAME next_net_restart COMMAND primechain-next-net-tests restart ${PCNEXT_NET_ARGS} 19350)
+    add_test(NAME next_net_handshake COMMAND primechain-next-net-tests handshake ${PCNEXT_NET_ARGS} 19360)
+    add_test(NAME next_net_corrupt COMMAND primechain-next-net-tests corrupt ${PCNEXT_NET_ARGS} 19370)
+    # The N1 carry-overs: items per block and the builders' size stop (engine), the ring batch's size stop.
+    add_test(NAME next_net_caps COMMAND primechain-next-tests caps)
+    add_test(NAME next_net_ring_size COMMAND primechain-next-ring-mine-tests size
+             ${CMAKE_CURRENT_SOURCE_DIR}/experiments/ring_issuance/a4_vectors.txt)
+    set_tests_properties(next_net_state next_net_three next_net_restart next_net_handshake next_net_corrupt
+                         next_net_caps next_net_ring_size PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     # B3.7 measurement programs: built only on request (not in `all`, no ctest entries).
     # See docs/b3.7-measurements.md.
     add_executable(primechain-next-ring-bench EXCLUDE_FROM_ALL next/bench/ring_bench.cpp)

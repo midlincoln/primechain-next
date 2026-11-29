@@ -82,6 +82,13 @@ const std::vector<ParamSpec> kSpecs = {
     // full ring batch with the ~32 works the default cost budget allows (8.6 MB); the rule below only
     // requires a single-item batch to fit. Placeholder bounds 1 MB - 256 MB.
     {Param::ValidatorMessageBytes, "validator message bytes", 1u << 20, 256u << 20, 16u << 20},
+    // [8] A3.2 N2 (rule 6, agreed 2026-11-29: 10,000): transfers per block; the same bound applies to each
+    // of the block's governance, ring-commit and ring-payee lists (proposed), so decoders can refuse a
+    // long list from its count. Placeholder bounds 1 - 10^6.
+    {Param::TransfersPerBlock, "transfers per block", 1, 1000000, 10000},
+    // [73] A3.2 N2 (new, proposed): range decisions per block. 1,000 x 1,024 composites covers any
+    // prime gap expected below 2^512 many times over (rule below). Placeholder bounds 16 - 10^6.
+    {Param::RangesPerBlock, "ranges per block", 16, 1000000, 1000},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }
@@ -126,6 +133,11 @@ std::string checkParameters(const ParameterValues& values) {
         if (at(values, Param::ValidatorMessageBytes) < at(values, Param::MessageBytes))
             return "validator message limit below the public message limit";
     }
+    // A3.2 N2 (proposed): a block's ranges must be able to cover a prime gap of (ln 2^512)^2 ~ 126,000
+    // composites (Cramer's estimate for the largest gap at the 64-byte integer bound), so the range cap
+    // can never make a gap impossible to close.
+    if (at(values, Param::RangesPerBlock) * at(values, Param::MaxRangeComposites) < (u128(1) << 17))
+        return "ranges per block times composites per range below 131,072";
     return {};
 }
 

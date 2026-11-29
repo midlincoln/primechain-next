@@ -254,6 +254,10 @@ bool Engine::validateRange(const RangeSubmission& r, std::string& error) const {
     if (r.network_id != policy_.network_id) { error = "wrong network"; return false; }
     if (r.anchor != tip_) { error = "range is not anchored to the current tip"; return false; }
     if (r.start <= chain_frontier_) { error = "range starts at or below the chain frontier"; return false; }
+    if (open_ranges_.size() >= parameter(Param::RangesPerBlock)) {  // A3.2 N2: only a prime can close it now
+        error = "the open block holds the most ranges parameter 73 allows";
+        return false;
+    }
     if (r.start > accepted_frontier_ + 1 || r.end <= accepted_frontier_) {
         error = "range does not continue the accepted frontier";
         return false;
@@ -663,10 +667,40 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
                                            std::string& error) {
     if (accepted.version != kVersion1 || accepted.provider.empty()) { error = "invalid accepted prime"; return std::nullopt; }
     if (!checkPrimeArithmetic(accepted.prime, accepted.witness, error)) return std::nullopt;
+    // A3.2 N2: at most [8] transfers in a block, and as many governance transactions, ring commits and
+    // ring payees (each list on its own); and the block's contents must leave its prime value sendable
+    // in a validator message ([72] minus kValueMessageOverhead). Strict (a proposed or replayed block):
+    // refused. Live (the proposer): it stops adding items at either limit.
+    const std::size_t max_items = static_cast<std::size_t>(parameter(Param::TransfersPerBlock));
+    const u128 value_limit = parameter(Param::ValidatorMessageBytes) - kValueMessageOverhead;
+    // The prime submission (with its key and signature, at most 4,096 + 8,192 bytes), the header hash, varints.
+    u128 value_bytes = encode(accepted).size() + 16384;
+    auto fits = [&](const Bytes& encoded, std::size_t included) {
+        if (included >= max_items || value_bytes + encoded.size() + 8 > value_limit) return false;
+        value_bytes += encoded.size() + 8;
+        return true;
+    };
+    if (strict) {
+        if (contents.transfers.size() > max_items || contents.governance.size() > max_items ||
+            contents.ring_commits.size() > max_items || contents.ring_payees.size() > max_items) {
+            error = "block holds more items than parameter 8 allows";
+            return std::nullopt;
+        }
+        u128 total = value_bytes;
+        for (const auto& t : contents.transfers) total += encode(t).size() + 8;
+        for (const auto& g : contents.governance) total += encode(g).size() + 8;
+        for (const auto& c : contents.ring_commits) total += encode(c).size() + 8;
+        for (const auto& q : contents.ring_payees) total += encode(q).size() + 8;
+        if (total > value_limit) {
+            error = "block contents exceed the validator message size (parameter 72)";
+            return std::nullopt;
+        }
+    }
     // 1. Transfers in order (D6, D16). Live: invalid ones are dropped. Replay: any invalid one fails.
     included_transfers_.clear();
     for (const auto& t : contents.transfers) {
         std::string reason;
+        if (!strict && !fits(encode(t), included_transfers_.size())) break;
         if (checkTransferForm(t, reason) && applyTransfer(t, reason)) {
             included_transfers_.push_back(t);
         } else if (strict) {
@@ -678,6 +712,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     included_ring_commits_.clear();
     for (const auto& c : contents.ring_commits) {
         std::string reason;
+        if (!strict && !fits(encode(c), included_ring_commits_.size())) break;
         if (checkRingCommitForm(c, reason) && applyRingCommit(c, included_ring_commits_.size(), reason)) {
             included_ring_commits_.push_back(c);
         } else if (strict) {
@@ -688,6 +723,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     included_ring_payees_.clear();
     for (const auto& p : contents.ring_payees) {
         std::string reason;
+        if (!strict && !fits(encode(p), included_ring_payees_.size())) break;
         if (checkRingPayeeForm(p, reason) && applyRingPayee(p, reason)) {
             included_ring_payees_.push_back(p);
         } else if (strict) {
@@ -699,6 +735,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     included_governance_.clear();
     for (const auto& g : contents.governance) {
         std::string reason;
+        if (!strict && !fits(encode(g), included_governance_.size())) break;
         if (checkGovernanceForm(g, reason) && applyGovernance(g, reason)) {
             included_governance_.push_back(g);
         } else if (strict) {
@@ -803,6 +840,10 @@ bool Engine::applyBlock(const Block& b, std::string& error) {
     const std::string where = " at height " + std::to_string(b.header.height);
     if (b.header.height != height_ + 1 || b.header.previous_hash != tip_) {
         error = "broken linkage" + where;
+        return false;
+    }
+    if (b.ranges.size() > parameter(Param::RangesPerBlock)) {  // A3.2 N2
+        error = "block holds more ranges than parameter 73 allows" + where;
         return false;
     }
     for (const auto& range : b.ranges) {

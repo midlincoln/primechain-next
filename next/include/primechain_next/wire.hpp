@@ -37,6 +37,9 @@ enum class Type : std::uint8_t {
     Vote = 2,
     Decision = 3,
     SyncRequest = 4,  // decisions from instance (h, k) on (recent window, A3.1)
+    // validator-link handshake (A3.2 N2, F12): the first two frames each side sends on a link
+    Hello = 5,
+    Auth = 6,
     // catch-up by height (N4): blocks with their ring batch and certificates, in chunks
     BlocksRequest = 16,
     BlocksChunk = 17,
@@ -101,8 +104,15 @@ struct Context {
     Limits decode_limits;  // hard decoder bounds (model.hpp)
 };
 // Throws std::invalid_argument for a side that is not exactly one Side bit, or values missing a
-// parameter the limits come from.
+// parameter the limits come from. The decoder bounds per block (Limits::max_block_items and
+// max_block_ranges) come from parameters 8 and 73.
 Context makeContext(const std::string& network_id, std::uint8_t side, const ParameterValues& values);
+// A3.2 N2: the context of a node whose next block is `next_height`. For one block after a vote
+// changes a limit, each limit is the larger of the values in force at next_height and at
+// next_height - 1, so a peer a block behind or ahead is not refused for a frame sized by its own tip.
+ParameterValues transitionValues(const ParameterTable& table, std::uint64_t next_height);
+Context makeContext(const std::string& network_id, std::uint8_t side, const ParameterTable& table,
+                    std::uint64_t next_height);
 
 // ---------------------------------------------------------------- messages without a canonical encoding yet
 
@@ -146,9 +156,31 @@ struct SubmissionResult {  // the reply to a submission on the public port
     bool operator==(const SubmissionResult&) const = default;
 };
 
+// A3.2 N2: the validator-link handshake (docs/validator-program.md). Each side sends HELLO first,
+// then AUTH: its consensus-key signature over linkAuthPayload, which binds both sides' challenges
+// and keys, the network ID and the genesis hash. Validator links only.
+constexpr std::size_t kChallengeBytes = 32;
+struct Hello {
+    std::uint64_t protocol_version{kWireVersion};
+    std::string network_id;   // in full (the frame's tag is only its first 8 bytes of a hash)
+    Hash256 genesis{};        // the genesis hash (docs/validator-program.md)
+    std::string build;        // build commit (F12), at most 64 bytes
+    Bytes consensus_key;      // the sender's consensus public key (must be in the active set)
+    Hash256 challenge{};      // 32 random bytes, for the other side to sign
+    bool operator==(const Hello&) const = default;
+};
+struct Auth {
+    Bytes signature;          // over linkAuthPayload(network, genesis, sender's Hello, receiver's Hello)
+    bool operator==(const Auth&) const = default;
+};
+// What the sender of an AUTH signs: domain, network ID, genesis hash, the receiver's challenge, the
+// sender's challenge, the sender's key, the receiver's key.
+Bytes linkAuthPayload(const std::string& network_id, const Hash256& genesis, const Hello& signer, const Hello& receiver);
+
 using Message = std::variant<consensus::Proposal, consensus::Vote, consensus::Decision, consensus::SyncRequest,
                              BlocksRequest, BlocksChunk, RangeSubmission, PrimeSubmission, Transfer, GovernanceTx,
-                             RingCommit, RingPayee, RingReveal, RingWork, StatusRequest, Status, SubmissionResult>;
+                             RingCommit, RingPayee, RingReveal, RingWork, StatusRequest, Status, SubmissionResult,
+                             Hello, Auth>;
 Type typeOf(const Message& message);
 
 // ---------------------------------------------------------------- frames
@@ -184,6 +216,10 @@ Refusal decodeBody(const Header& header, const Bytes& body, const Context& conte
 Refusal decodeFrame(const Bytes& frame, const Context& context, Message& out, std::string& error);
 
 Bytes encodeBody(const Message& message);
+// A value as a proposal carries it: the canonical encoding, then its works if attached (the
+// validator's durable state uses it for locked and valid values, N2).
+Bytes encodeValue(const consensus::Value& value);
+bool decodeValue(const Bytes& data, consensus::Value& out, const Limits& limits, std::string& error);
 // Refuses (false) to frame a message its receiver would refuse for its size or side.
 bool encodeFrame(const Message& message, const Context& context, Bytes& out, std::string& error);
 

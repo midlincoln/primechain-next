@@ -19,6 +19,12 @@ struct Limits {
     std::size_t max_text{256};
     std::size_t max_key_bytes{4096};
     std::size_t max_signature_bytes{8192};
+    // A3.2 N2: per-block item counts, refused from a list's count when decoding a block or a prime
+    // value, so a large frame cannot decode into many small objects. The wire layer sets them from
+    // parameters 8 (transfers, and each of the governance, ring-commit and ring-payee lists) and 73
+    // (ranges); elsewhere they default to max_list.
+    std::size_t max_block_items{1u << 20};
+    std::size_t max_block_ranges{1u << 20};
 };
 
 // A miner's claim that every integer in [start, end] is composite (D1, D2).

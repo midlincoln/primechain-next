@@ -1949,9 +1949,69 @@ void dryRunTests(const Vectors& vec) {
 
 }  // namespace
 
+
+// ---------------------------------------------------------------- A3.2 N2: a ring batch fits a validator message
+// The proposer stops adding works when the batch and its attached works would not fit the room a
+// validator message ([72]) leaves for a value, and a value over it is refused. 1 MB of works is
+// costly to build here, so the room is lowered with the engine's testing hook.
+void sizeTests(const Vectors& vec) {
+    std::string error;
+    const Miner A = newMiner(), B = newMiner(), D = newMiner(), E = newMiner();
+    Policy policy;
+    policy.parameters[pid(Param::RingBatchCost)] = 1000000000;  // the cost budget does not bind here
+    const Val val = newVal(policy.network_id);
+    Genesis genesis;
+    genesis.validators.push_back(val.record);
+    Engine e(policy, genesis);
+    for (int k = 0; e.height() < 20; ++k) closeNext(e, k % 2 ? A : B, k % 2 ? B : A);
+    const std::uint64_t g4 = openRing(e, A, B, certificate(vec, -4), 1);
+    const std::uint64_t g7 = openRing(e, B, A, certificate(vec, -7), 2);
+    while (e.height() < 60) closeNext(e, A, B);
+    // Chained works on both rings: each starts where the one before ends.
+    std::size_t queued = 0;
+    for (const auto& [ring, d] : {std::pair<std::uint64_t, long>{g4, -4}, {g7, -7}}) {
+        std::uint64_t start = nextPrime(e.rings().ring(ring)->frontier.get_ui());
+        for (int k = 0; k < 6; ++k) {
+            const auto segs = makeSegments(vec, d, start, 2);
+            if (lastOf(d, segs.back()) > e.chainFrontier().get_ui()) break;
+            const RingWork w = makeWork(e, k % 2 ? D : E, d, segs);
+            require(e.submitRingWork(w, error), "work queued: " + error);
+            ++queued;
+            start = nextPrime(lastOf(d, segs.back()));
+        }
+    }
+    require(queued >= 6, "works queued on both rings (" + std::to_string(queued) + ")");
+    auto bytesOf = [](const Engine::RingBatchValue& v) {
+        std::size_t n = encode(v.batch).size();
+        for (const auto& w : v.works) n += encode(w).size();
+        return n;
+    };
+    const auto all = e.buildRingBatch();
+    require(all && all->works.size() == queued, "with 16 MB of room the batch attaches every work");
+    const std::size_t room = bytesOf(*all) / 2;
+    e.setRingValueLimitForTesting(room);
+    const auto part = e.buildRingBatch();
+    require(part && !part->works.empty() && part->works.size() < all->works.size() && bytesOf(*part) <= room,
+            "the proposer stops at the room for a value (" + std::to_string(part->works.size()) + " of " +
+                std::to_string(all->works.size()) + " works, " + std::to_string(bytesOf(*part)) + " of " + std::to_string(room) + " bytes)");
+    refused(e, *all, "validator message size", "a batch whose works exceed the room");
+    const auto applied = mineBatch(e);
+    require(bytesOf(applied) <= room, "the batch that fits is valid and applies");
+    std::cout << "  size stop: " << applied.works.size() << " of " << all->works.size() << " works, " << bytesOf(applied)
+              << " of " << room << " bytes\n";
+    // The first item is always taken, even over the room (the real room, [72] - 64 KB, is above any
+    // single item: [72] >= [35] + [34] + 64 KB).
+    closeNext(e, A, B);
+    e.setRingValueLimitForTesting(1);
+    const auto one = e.buildRingBatch();
+    require(one && one->works.size() == 1, "the first item is always taken");
+    e.setRingValueLimitForTesting(0);
+    std::cout << "ring batch size stop: " << checks << " checks passed\n";
+}
+
 int main(int argc, char** argv) {
     try {
-        if (argc < 3) throw std::runtime_error("usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun|budget <a4_vectors.txt>");
+        if (argc < 3) throw std::runtime_error("usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun|budget|size <a4_vectors.txt>");
         const std::string mode = argv[1];
         const Vectors vec = load(argv[2]);
         if (mode == "rows") rowTests(vec);
@@ -1961,6 +2021,7 @@ int main(int argc, char** argv) {
         else if (mode == "pause") pauseTests(vec);
         else if (mode == "dryrun") dryRunTests(vec);
         else if (mode == "budget") budgetTests(vec);
+        else if (mode == "size") sizeTests(vec);
         else throw std::runtime_error("unknown mode " + mode);
         return 0;
     } catch (const std::exception& e) {

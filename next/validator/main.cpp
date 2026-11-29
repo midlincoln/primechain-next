@@ -1,0 +1,155 @@
+// A3.2 N2: primechain-next-validator, the validator program (rule 3: one program, subcommands).
+// See docs/validator-program.md.
+#include "config.hpp"
+#include "daemon.hpp"
+
+#include "primechain/crypto/signature.hpp"
+
+#include <cerrno>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <sys/stat.h>
+
+using namespace primechain::next;
+using namespace primechain::next::validator;
+namespace fs = std::filesystem;
+
+namespace {
+
+int usage() {
+    std::cerr << "usage: primechain-next-validator <command> [options]\n"
+                 "  init --data-dir DIR --network ID       new keys (consensus, payout, miner) and the validator record\n"
+                 "  genesis --network ID --out FILE RECORD...   a genesis file from validator record files\n"
+                 "  run --config FILE                      run the validator\n"
+                 "  status --config FILE                   status, over the local operator socket\n"
+                 "  stop --config FILE                     stop it, over the local operator socket\n"
+                 "  version                                the build commit\n";
+    return 64;
+}
+
+// --name value pairs, then positional arguments.
+bool parseArgs(int argc, char** argv, std::map<std::string, std::string>& options, std::vector<std::string>& rest) {
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a.rfind("--", 0) == 0) {
+            if (i + 1 >= argc) return false;
+            options[a.substr(2)] = argv[++i];
+        } else {
+            rest.push_back(a);
+        }
+    }
+    return true;
+}
+
+int init(const std::string& dir, const std::string& network) {
+    std::error_code ec;
+    if (fs::exists(dir + "/consensus.key", ec)) {
+        std::cerr << "init: " << dir << " already holds keys; nothing changed\n";
+        return 1;
+    }
+    fs::create_directories(dir, ec);
+    if (ec) {
+        std::cerr << "init: cannot create " << dir << ": " << ec.message() << "\n";
+        return 1;
+    }
+    ::chmod(dir.c_str(), 0700);
+    std::string error;
+    auto consensus = newKey(error), payout = newKey(error), miner = newKey(error);
+    if (!consensus || !payout || !miner) {
+        std::cerr << "init: key generation failed: " << error << "\n";
+        return 1;
+    }
+    ValidatorRecord record;
+    record.consensus_key = consensus->public_key;
+    record.payout_key = payout->public_key;
+    record.payout_address = primechain::crypto::addressFromProtocolPublicKey(payout->public_key);
+    const Bytes payload = validatorBindingPayload(network, record);
+    auto cs = primechain::crypto::signProtocolMessage(consensus->secret_key, payload, error);
+    auto ps = primechain::crypto::signProtocolMessage(payout->secret_key, payload, error);
+    if (!cs || !ps) {
+        std::cerr << "init: signing the record failed: " << error << "\n";
+        return 1;
+    }
+    record.consensus_signature = *cs;
+    record.payout_signature = *ps;
+    if (!writeKeyFile(dir + "/consensus.key", *consensus, error) || !writeKeyFile(dir + "/payout.key", *payout, error) ||
+        !writeKeyFile(dir + "/miner.key", *miner, error)) {
+        std::cerr << "init: " << error << "\n";
+        return 1;
+    }
+    {
+        std::FILE* f = std::fopen((dir + "/record.txt").c_str(), "wx");
+        if (!f) {
+            std::cerr << "init: cannot create record.txt: " << std::strerror(errno) << "\n";
+            return 1;
+        }
+        std::fprintf(f, "%s\n", hex(encode(record)).c_str());
+        std::fclose(f);
+    }
+    std::cout << "key_id: " << keyId(consensus->public_key) << "\n"
+              << "record: " << dir << "/record.txt\n";
+    return 0;
+}
+
+int genesis(const std::string& network, const std::string& out, const std::vector<std::string>& records) {
+    GenesisFile g;
+    g.network_id = network;
+    for (const auto& path : records) {
+        ValidatorRecord r;
+        std::string error;
+        if (!readRecordFile(path, r, error)) {
+            std::cerr << "genesis: " << error << "\n";
+            return 1;
+        }
+        g.genesis.validators.push_back(r);
+    }
+    try {
+        const Hash256 h = genesisHash(policyFor(g), g.genesis);
+        std::string error;
+        if (!writeGenesisFile(out, g, error)) {
+            std::cerr << "genesis: " << error << "\n";
+            return 1;
+        }
+        std::cout << "genesis: " << hex(h) << "\n";
+    } catch (const std::exception& e) {
+        std::cerr << "genesis: invalid: " << e.what() << "\n";
+        return 1;
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) return usage();
+    const std::string command = argv[1];
+    std::map<std::string, std::string> options;
+    std::vector<std::string> rest;
+    if (!parseArgs(argc, argv, options, rest)) return usage();
+    if (command == "version") {
+        std::cout << buildCommit() << "\n";
+        return 0;
+    }
+    if (command == "init") {
+        if (!options.count("data-dir") || !options.count("network")) return usage();
+        return init(options["data-dir"], options["network"]);
+    }
+    if (command == "genesis") {
+        if (!options.count("network") || !options.count("out") || rest.empty()) return usage();
+        return genesis(options["network"], options["out"], rest);
+    }
+    if (command == "run" || command == "status" || command == "stop") {
+        if (!options.count("config")) return usage();
+        Config config;
+        std::string error;
+        if (!readConfig(options["config"], config, error)) {
+            std::cerr << "config: " << error << "\n";
+            return 1;
+        }
+        if (command == "run") return runValidator(config);
+        return controlCommand(config, command);
+    }
+    return usage();
+}

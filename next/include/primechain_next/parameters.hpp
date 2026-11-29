@@ -63,7 +63,16 @@ enum class Param : std::uint32_t {
     MessageBytes = 46,          // [15] a public message (submission), at most, in bytes (A3.2 N1, wire format)
     PendingPerClient = 47,      // [15] pending submissions per miner or wallet, at most (A3.2; enforced from N3)
     ValidatorMessageBytes = 48, // [72] a proposal, decision or catch-up chunk, at most, in bytes (A3.2 N1)
+    TransfersPerBlock = 49,     // [8] transfers in one block, at most; also bounds its governance txs, ring commits
+                                //     and payees, each list on its own (A3.2 N2); the waiting part is N3
+    RangesPerBlock = 50,        // [73] range decisions (accepted ranges) in one block, at most (A3.2 N2)
 };
+
+// A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around
+// its value (instance, round, signature, the previous certificate, the decision's certificate, the
+// works flag). Builders stop, and validity refuses, a value whose encoding (works included) is above
+// [72] minus this, so every valid value can be sent.
+constexpr std::size_t kValueMessageOverhead = 64u << 10;
 
 struct ParamSpec {
     Param id;

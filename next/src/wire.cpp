@@ -28,12 +28,19 @@ constexpr std::uint32_t kMaxBuild = 64;
 constexpr std::uint32_t kMaxReason = 256;
 constexpr std::uint32_t kStatusBytes = 5 * kVarint + 2 * 32 + kVarint + kMaxBuild;
 constexpr std::uint32_t kResultBytes = 32 + 1 + kVarint + kMaxReason;
+constexpr std::uint32_t kMaxNetworkId = 256;   // Limits::max_text
+constexpr std::uint32_t kMaxKey = 4096;        // Limits::max_key_bytes
+constexpr std::uint32_t kMaxSignature = 8192;  // Limits::max_signature_bytes
+constexpr std::uint32_t kHelloBytes = kVarint + (2 + kMaxNetworkId) + 32 + (1 + kMaxBuild) + (2 + kMaxKey) + 32;
+constexpr std::uint32_t kAuthBytes = 2 + kMaxSignature;
 
 const std::vector<TypeInfo> kTypes = {
     {Type::Proposal, "PROPOSAL", kValidatorLink, LimitSource::ValidatorMessageBytes, 0},
     {Type::Vote, "VOTE", kValidatorLink, LimitSource::Fixed, kVoteBytes},
     {Type::Decision, "DECISION", kValidatorLink, LimitSource::ValidatorMessageBytes, 0},
     {Type::SyncRequest, "SYNC_REQUEST", kValidatorLink, LimitSource::Fixed, 2 * kVarint},
+    {Type::Hello, "HELLO", kValidatorLink, LimitSource::Fixed, kHelloBytes},
+    {Type::Auth, "AUTH", kValidatorLink, LimitSource::Fixed, kAuthBytes},
     {Type::BlocksRequest, "BLOCKS_REQUEST", kChain, LimitSource::Fixed, 2 * kVarint},
     {Type::BlocksChunk, "BLOCKS_CHUNK", kChain, LimitSource::ValidatorMessageBytes, 0},
     {Type::Range, "RANGE", kSubmission, LimitSource::MessageBytes, 0},
@@ -166,6 +173,15 @@ struct BodyWriter {
         w.u8(static_cast<std::uint8_t>(s.code));
         w.text(s.reason);
     }
+    void operator()(const Hello& h) const {
+        w.varint(h.protocol_version);
+        w.text(h.network_id);
+        w.hash(h.genesis);
+        w.text(h.build);
+        w.bytes(h.consensus_key);
+        w.hash(h.challenge);
+    }
+    void operator()(const Auth& a) const { w.bytes(a.signature); }
     // Submissions: exactly their canonical encodings.
     template <typename T>
     void operator()(const T& submission) const {
@@ -205,6 +221,7 @@ bool ourNetwork(const Message& m, const std::string& n) {
                 }
                 return true;
             } else if constexpr (std::is_same_v<T, GovernanceTx>) return x.proposal.network_id == n;
+            else if constexpr (std::is_same_v<T, Hello>) return x.network_id == n;
             else if constexpr (std::is_same_v<T, RangeSubmission> || std::is_same_v<T, PrimeSubmission> ||
                                std::is_same_v<T, Transfer> || std::is_same_v<T, RingCommit> ||
                                std::is_same_v<T, RingPayee> || std::is_same_v<T, RingWork>)
@@ -331,6 +348,18 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
         s.code = static_cast<ResultCode>(code);
         return finish(std::move(s));
     }
+    case Type::Hello: {
+        Hello h;
+        if (!r.varint(h.protocol_version) || !r.text(h.network_id, kMaxNetworkId) || !r.hash(h.genesis) ||
+            !r.text(h.build, kMaxBuild) || !r.bytes(h.consensus_key, kMaxKey) || !r.hash(h.challenge))
+            return fail("bad hello");
+        return finish(std::move(h));
+    }
+    case Type::Auth: {
+        Auth a;
+        if (!r.bytes(a.signature, kMaxSignature)) return fail("bad auth");
+        return finish(std::move(a));
+    }
     case Type::Range: return decodeCanonical<RangeSubmission>(body, out, limits, error);
     case Type::Prime: return decodeCanonical<PrimeSubmission>(body, out, limits, error);
     case Type::Transfer: return decodeCanonical<Transfer>(body, out, limits, error);
@@ -393,7 +422,35 @@ Context makeContext(const std::string& network_id, std::uint8_t side, const Para
         c.limits.body[static_cast<std::uint8_t>(t.type)] = limit;
         if (t.sides & side) c.limits.max_body = std::max(c.limits.max_body, limit);
     }
+    // A3.2 N2: per-block item counts (parameters 8 and 73), refused from a list's count.
+    c.decode_limits.max_block_items = static_cast<std::size_t>(std::min<u128>(param(values, Param::TransfersPerBlock), 1u << 20));
+    c.decode_limits.max_block_ranges = static_cast<std::size_t>(std::min<u128>(param(values, Param::RangesPerBlock), 1u << 20));
     return c;
+}
+
+ParameterValues transitionValues(const ParameterTable& table, std::uint64_t next_height) {
+    ParameterValues values = table.valuesAt(next_height);
+    if (next_height > 0)
+        for (const auto& [id, value] : table.valuesAt(next_height - 1)) values[id] = std::max(values[id], value);
+    return values;
+}
+
+Context makeContext(const std::string& network_id, std::uint8_t side, const ParameterTable& table,
+                    std::uint64_t next_height) {
+    return makeContext(network_id, side, transitionValues(table, next_height));
+}
+
+Bytes linkAuthPayload(const std::string& network_id, const Hash256& genesis, const Hello& signer, const Hello& receiver) {
+    Writer w;
+    w.text("primechain-next/link-auth");
+    w.varint(1);
+    w.text(network_id);
+    w.hash(genesis);
+    w.hash(receiver.challenge);
+    w.hash(signer.challenge);
+    w.bytes(signer.consensus_key);
+    w.bytes(receiver.consensus_key);
+    return w.data();
 }
 
 Type typeOf(const Message& m) {
@@ -401,7 +458,7 @@ Type typeOf(const Message& m) {
                                       Type::BlocksRequest, Type::BlocksChunk, Type::Range,       Type::Prime,
                                       Type::Transfer,  Type::Governance, Type::RingCommit,       Type::RingPayee,
                                       Type::RingReveal, Type::RingWork,  Type::StatusRequest,    Type::Status,
-                                      Type::SubmissionResult};
+                                      Type::SubmissionResult, Type::Hello, Type::Auth};
     static_assert(std::size(kOrder) == std::variant_size_v<Message>);
     return kOrder[m.index()];
 }
@@ -481,6 +538,21 @@ Bytes encodeBody(const Message& message) {
     Writer w;
     std::visit(BodyWriter{w}, message);
     return w.data();
+}
+
+Bytes encodeValue(const Value& value) {
+    Writer w;
+    w.bytes(consensus::encode(value));
+    writeWorks(w, value);
+    return w.data();
+}
+
+bool decodeValue(const Bytes& data, Value& out, const Limits& limits, std::string& error) {
+    Reader r(data, limits.max_integer_bytes);
+    out = Value{};
+    if (!readValue(r, data, out, limits, error)) return false;
+    if (!r.done()) { error = "trailing bytes after a value"; return false; }
+    return true;
 }
 
 bool encodeFrame(const Message& message, const Context& context, Bytes& out, std::string& error) {

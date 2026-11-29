@@ -37,9 +37,23 @@ struct Retention {  // A3-3: permanent checkpoints every K blocks, window of W r
     std::uint64_t window{1000};
 };
 
+// A3.2 N2: a decision whose value was being applied when the process stopped. Saved (through the
+// before-decide hook) before the engine applies the value, because applying a prime seals a block
+// in the Store and applying a ring batch appends to the rings file: after a crash inside that step
+// the Store may be one decision ahead of the last saved state. restore() finishes the decision,
+// applying the value only if the Store does not hold it yet. `keys`, `set_digest` and `candidates`
+// are the instance's context (the engine's own may have changed with the value).
+struct Deciding {
+    Decision decision;  // the logged form (ring works dropped)
+    std::vector<Bytes> keys;
+    Hash256 set_digest{};
+    std::vector<std::uint32_t> candidates;
+};
+
 // Durable consensus state (persist-before-send). A node is restartable from this plus its
 // engine's Store; the harness saves it after every event, before outgoing messages leave, and a
-// crash happens only between events (a production node needs the same ordering on disk).
+// crash happens only between events. The validator program (A3.2 N2) saves it the same way, and
+// also from the before-decide hook (Deciding), so a crash inside an event is covered too.
 struct Durable {
     std::map<InstanceId, Decision> decisions;
     std::map<InstanceId, Certificate> certificates;
@@ -59,6 +73,7 @@ struct Durable {
     std::int64_t valid_round{-1};
     std::vector<Vote> sent;           // votes signed in the current instance: re-sent, never re-signed
     std::vector<Proposal> proposed;   // proposals signed in the current instance
+    std::optional<Deciding> deciding; // set only in the state saved by the before-decide hook
 };
 
 struct Outgoing {
@@ -97,6 +112,9 @@ public:
     Durable durable() const;
 
     void setRelay(bool relay) { relay_ = relay; }  // re-broadcast newly accepted votes and proposals
+    // A3.2 N2: called with the durable state (Deciding set) just before a decided value is applied to
+    // the engine; the program writes and flushes it. It must not call back into the node.
+    void setBeforeDecide(std::function<void(const Durable&)> hook) { before_decide_ = std::move(hook); }
 
     // Test hooks for Byzantine behaviour: sign arbitrary votes and proposals with this node's key.
     Vote signVote(const InstanceId& id, std::uint64_t round, Phase phase, const std::optional<Hash256>& value) const;
@@ -128,6 +146,7 @@ private:
     bool validCertified(const Value& value);  // B3.8: a decided value from catch-up
     bool verifyCertificate(const Certificate& c, const std::vector<Bytes>& keys, const Hash256& set_digest) const;
     bool decide(const Value& value, const Certificate& certificate, std::uint64_t now, std::vector<Outgoing>& out);
+    void finishDecision(const Value& value, const Certificate& certificate);  // after the value is applied
     bool applyValue(const Value& value, std::string& error);
     void updateMissed(const Certificate& previous);
     std::optional<Certificate> buildCertificate(std::uint64_t round, const Hash256& value) const;
@@ -169,6 +188,7 @@ private:
     std::map<Hash256, Value> values_;     // values seen in proposals of this instance
     bool resume_{false};
     bool relay_{true};
+    std::function<void(const Durable&)> before_decide_;
 
     // Previous instance (for checking the embedded certificate and updating skip counters).
     std::optional<InstanceId> previous_id_;
