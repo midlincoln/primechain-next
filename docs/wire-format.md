@@ -57,8 +57,10 @@ files (9341). A type not marked for a side is refused there from its header.
 | 38 | RING_REVEAL | V, P | canonical | [29] + 512 |
 | 39 | RING_WORK | V, P | canonical | [34] |
 | 48 | STATUS_REQUEST | V, P, B | empty | fixed: 0 |
-| 49 | STATUS | V, P, B | protocol version, genesis hash, height, tip hash, open instance h, k, round, build commit (≤ 64 bytes) | fixed: 188 |
-| 50 | SUBMISSION_RESULT | V, P | sha3 of the submission's body, code (1 accepted, 2 refused, 3 busy), reason (≤ 256 bytes) | fixed: 299 |
+| 49 | STATUS | V, P, B | protocol version, genesis hash, height, tip hash, open instance h, k, round, build commit (≤ 64 bytes); from N3 also the chain frontier and the accepted frontier (integers ≤ 64 bytes), for miners | fixed: 336 (188 before N3) |
+| 50 | SUBMISSION_RESULT | V, P | sha3 of the submission's body, code (1 accepted, 2 refused, 3 busy), reason (≤ 256 bytes); all zero for a refusal made from a frame's header (the body was not read) | fixed: 299 |
+| 51 | ACCOUNT_REQUEST | P | an address (≤ 256 bytes); proposed in N3 (`miner-and-wallet.md`) | fixed: 258 |
+| 52 | ACCOUNT | P | address, height, tip, last nonce, key registered (0/1), truncated (0/1), count ≤ 1,000, then per holding: ring, asset, index, amount; the validator's answer, not a proof (A4) | fixed: 113,322 |
 
 Numbers in brackets are rows of `protocol-parameters.md`; every limit is the value in force
 (D20). Fixed limits belong to small fixed-shape messages and are encoding bounds, not parameters.
@@ -158,6 +160,15 @@ From the N1 review, carried into N2:
 - **BLOCKS_CHUNK contents** (block, ring batch, certificates of the height) are a proposal for
   N4, which may change them before the testnet.
 
+## The public port (A3.2 N3)
+
+On the public port (P) a frame is checked from its header against the public side's context, as on
+validator links. What happens next differs (`validator-program.md`, Public port): a length below the
+header or above the largest public limit, another version or another network closes the connection
+(framing cannot be trusted); an unknown type, a validator-side type or a body over its type's limit is
+answered with SUBMISSION_RESULT (refused, the reason, hash all zero), its body is skipped unread and the
+connection goes on. Each counts as a violation of the client.
+
 ## Tests
 
 | Test | What |
@@ -170,3 +181,6 @@ From the N1 review, carried into N2:
 A3.2 N2 adds HELLO and AUTH (19 types, 29 samples in `next_wire`), the parameter-8 check of a prime
 value's lists, and in `next_wire_alloc` the block caps: 87,381 minimal transfers refused from the count;
 10,000 decode to 6.1 MB (51x); 1,000 ranges x 1,024 minimal divisors to 45 MB (21x).
+
+A3.2 N3 adds ACCOUNT_REQUEST and ACCOUNT (21 types; samples include an ACCOUNT of 1,000 holdings at the
+largest field sizes, which fits its fixed limit) and the two frontiers in STATUS.

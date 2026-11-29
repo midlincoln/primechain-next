@@ -1,6 +1,6 @@
 # The validator program (A3.2 N2, 2026-11-29)
 
-**Status: built for review** (branch `a3.2-n2`). Code: `next/validator/` (`main.cpp`, `config.cpp`,
+**Status: built for review** (branch `a3.2-n2`; the public port, N3, on branch `a3.2-n3`, below). Code: `next/validator/` (`main.cpp`, `config.cpp`,
 `daemon.cpp`), the durable state in `next/src/durable_file.cpp`; tests `next/tests/net_tests.cpp`
 (`ctest -R next_net`). It follows small rules 2, 3, 4, 5 and 7 of `a3.2-plan.md`, and the wire format
 of `wire-format.md`.
@@ -121,8 +121,8 @@ whose queue has not moved for 30 s is also closed (`send stalled`). Frames are e
 message; a message its own limits refuse is not sent (`not sent: …`, which an honest node never
 logs: the builders stop at [72], below).
 
-Public traffic (miners, wallets) will have its own port and queues (N3, F13); nothing on these
-links is shared with it.
+Public traffic (miners, wallets) has its own port and queues (N3, F13, "The public port" below);
+nothing on these links is shared with it. STATUS (to a STATUS_REQUEST on a link) has the N3 fields too.
 
 ## Persistence before send (rule 4)
 
@@ -163,13 +163,175 @@ on safely), `stopped height=… peak_rss_kb=…`.
 
 ## The dev miner (test networks only)
 
-So that three processes can decide blocks before the public port exists (N3), `dev_miner = on` makes
+So that three processes could decide blocks before the public port existed, `dev_miner = on` makes
 the validator mine in process with its `miner.key`: every `dev_miner_period_ms` it builds the next
 range (up to `dev_miner_chunk` composites, divisors by trial division) or, once the gap is covered,
 the closing prime with a Pratt witness, from its own engine's view, hands it to its own node, and
 relays it to its peers (submissions are allowed on validator links). It handles small numbers only.
 It is refused unless the network ID starts with `test-`. The reference miner (a separate program,
-rule 3) replaces it for anything else.
+rule 3, `miner-and-wallet.md`) replaces it for anything else; from N3 both build their work with the
+same shared code (`mining.hpp`), and the tests mine with the reference miner except `next_net_handshake`
+and `next_net_corrupt`.
+
+## The public port (A3.2 N3)
+
+**Status: built for review** (branch `a3.2-n3`). Miners and wallets connect to the public port
+(`public_listen`, 9339 on the real hosts, rule 5; 19400 and up in tests). The reference miner and
+wallet are in `miner-and-wallet.md`. There is no handshake: anyone may connect, nothing is
+authenticated, and every frame is checked from its header against the **public side** of the wire table
+(rule 7):
+
+- accepted: the submissions RANGE, PRIME, TRANSFER, GOVERNANCE, RING_COMMIT, RING_PAYEE, RING_REVEAL,
+  RING_WORK; STATUS_REQUEST; ACCOUNT_REQUEST (proposed in N3);
+- refused from the header, the body skipped unread, the connection kept: every validator-side type
+  (PROPOSAL, VOTE, DECISION, SYNC_REQUEST, HELLO, AUTH, BLOCKS_*), unknown types, a body over its
+  type's limit; a reply type sent as a request (STATUS, SUBMISSION_RESULT, ACCOUNT) after decoding;
+- refused and the connection closed: a length below the header or above every public limit, another
+  wire version, another network (the stream cannot be trusted any more).
+
+Every refusal is answered with a SUBMISSION_RESULT (code refused or busy, the reason; the hash is all
+zero when the body was not read). A STATUS_REQUEST is answered at once with STATUS (which from N3 also
+carries the chain and accepted frontiers). A submission or an ACCOUNT_REQUEST is queued for its check.
+
+### Per-client limits
+
+**A client is its IPv4 address** (a choice of N3, a proposal): every connection from one address shares
+its limits. Keys are not used, because a key costs nothing to make and an address does; a miner behind
+a shared address (NAT, a pool) shares its limits, which validators could later relax per key once
+miners register keys with a deposit. Tests on one machine use several loopback addresses (127.0.0.2,
+127.0.0.3, ...), which Linux routes to `lo` without configuration.
+
+| Limit | Parameter | Start | What happens |
+|---|---|---|---|
+| message size | [15] (and [29], [34] for reveals and works) | 256 KB | refused from the header (skipped), or closed if above every public limit |
+| pending submissions per client | [15] | 64 | waiting for their check plus accepted and still in the mempool; one more is refused as busy |
+| frames per second per client | [74] new | 50 | a token bucket with 2 s of burst; a frame over it is refused as busy, its body skipped |
+| bytes per second per client | [75] new | 1 MB | a token bucket with 2 s of burst (at least one largest frame); over it the client is simply not read (TCP pushes back), no violation |
+| public connections | [76] new | 256 | one more is told why (busy) and closed |
+| connections per client address | [77] new | 8 | the same |
+| violations before back-off | [78] new | 6 | refused frames, validator-side types, frames over [74], submissions over [15] and invalid submissions count; at [78] every connection of the address is closed |
+| back-off | [79] new | 60 s | the address is refused (told why) for this long |
+
+The limits are parameters (D20): they do not change what is valid, but miners and wallets should meet
+the same limits at every validator. [78] and [79] follow v1's `recordClientViolation` (6 violations,
+60 s), without v1's exemption of loopback. **Races are not violations:** a range or prime anchored to
+an old tip, a range behind the accepted frontier, a transfer whose nonce is already used, and "busy"
+answers (a full mempool) are refused without a violation, because an honest miner meets them every
+block.
+
+### Separation from validator traffic (F13)
+
+Public traffic has its own listener, connections, buffers and queue, and its own budgets per loop turn;
+nothing is shared with validator links (their queues, reads and `Node` events are as in N2). Each turn
+of the one-thread loop:
+
+1. consensus deadlines (`Node::tick`), the dev miner, dials, timeouts;
+2. `poll` on everything; then the operator socket and **all validator links** (accept, read, flush);
+3. if a consensus deadline is already due, the public port is left for the next turn;
+4. public replies are flushed; public connections are read, **at most `public_read_bytes` (1 MB) per
+   turn in all** and one largest frame per connection, starting after the connection served first last
+   time, and stopping as soon as a validator link has bytes waiting (a zero-timeout `poll`);
+5. new public connections are accepted (at most 32 per turn), with the caps and back-off;
+6. queued submissions are checked: **at most `public_checks_per_turn` (32), for at most `public_check_ms`
+   (20 ms), never past a due consensus deadline, and yielding as soon as a validator link has bytes
+   waiting**; addresses are served round-robin, so a flooder's backlog does not delay others.
+
+A submission is kept encoded in the queue (decoded objects can be ~40 times larger,
+`wire-format.md`) and decoded again when it is checked; the queue holds at most `public_queue_bytes`
+(16 MB) in all (one more is refused as busy, no violation). Replies wait in a queue of at most
+`public_send_bytes` (1 MB) per connection; a client that does not read them is closed. A connection
+silent for `public_idle_ms` (120 s) is closed. Public log lines are limited to 20 per second, so a
+flood cannot fill the log. These six are local settings of the loop (config keys below), not
+parameters: they bound this validator's work per turn and change nothing anyone may send.
+
+Checking a submission is `Node::submit` (new): the engine's submit function, with the outcome
+(accepted, duplicate, refused with the reason) for the SUBMISSION_RESULT; a range, prime, reveal or work
+can make the node propose. The checks of one turn are then one event: the state is saved before any
+proposal or relay leaves (rule 4).
+
+### Relay (N1 proposal 3)
+
+A validator forwards every submission it accepted **from its public port** to its peers, once, on the
+validator links. It never forwards what a peer relayed to it: every pair of validators is linked, so one
+hop reaches all. Duplicates are not relayed twice: the hashes relayed are remembered until the next
+block (at most 100,000), and `Node::submit` (and `Node::receive` for relayed copies) hands a submission
+to the engine once per block. A relayed submission is checked by each peer as before (N2).
+
+### The mempool after every block (F9)
+
+The engine revalidates its mempool after every decision, and N3 counts what it drops
+(`Engine::mempoolDrops`, statistics, not state; in `status` as `mempool_dropped`): queued ranges that
+end at or below the new accepted frontier, ranges and other primes anchored to the previous tip after a
+block, transfers whose nonce is used, or whose fee or outputs a voted [5] or [6] now refuses (checked
+without the signature again), transfers over [8] (the oldest are kept), stale governance transactions,
+ring commits and payees with used nonces, reveals that no longer match a commit, works whose segments
+are all recorded. Included submissions are not counted. N3 also bounds the waiting part of [8]: at most
+[8] transfers wait (and as many governance transactions, ring commits and ring payees), refused as busy
+before the signature is checked. After every decision the validator also releases its clients' pending
+submissions that are no longer in the mempool (`Engine::mempoolHashes`).
+
+### Config keys (N3)
+
+| Key | |
+|---|---|
+| `public_listen` | `address:port` of the public port (off when absent); must differ from `listen`; 8339–8341 refused |
+| `public_queue_bytes` | queued submissions in all, at most (default 16 MB; 1 MB – 1 GB) |
+| `public_checks_per_turn` | submissions checked per loop turn, at most (default 32; 1 – 10,000) |
+| `public_check_ms` | and for at most this long (default 20 ms; 1 – 1,000) |
+| `public_read_bytes` | bytes read from public connections per turn (default 1 MB; 64 KB – 64 MB) |
+| `public_send_bytes` | replies waiting per connection (default 1 MB; 256 KB – 64 MB) |
+| `public_idle_ms` | a silent public connection is closed (default 120 s; 1 s – 1 day) |
+
+`status` on the operator socket now also reports the mempool (`mempool`, `mempool_dropped` and its
+detail) and the public port: connections, clients, backed-off addresses, the queue, pending
+submissions, and counters (refused connections by cause, frames, refused frames, rate- and
+pending-limited, busy, violations, back-offs, checked, accepted, duplicates, refused, stale, relayed,
+results, statuses, accounts, released, turns cut by count, time or a deadline, and turns yielded to
+validator links).
+
+### Tests (N3)
+
+| Test | What |
+|---|---|
+| `next_net_three`, `next_net_restart` | as in N2, now mined by the reference miner over the public ports (no dev miner); in `restart` the miner moves to another validator when its own is killed |
+| `next_net_public` | three validators; the miner talks only to validator 0's public port; validator 0 accepts and relays each submission once, validators 1 and 2 get the work only by relay (and relay nothing), at least 80% of decisions are in round 0 (all were), STATUS carries the frontiers, pending submissions are released, an honest miner causes no violation |
+| `next_net_public_flood` | see Measured below |
+| `next_net_public_limits` | one validator: a RANGE over [15] is refused and skipped and the connection goes on, a length above every public limit closes it; all eight validator-side types are refused from the header; [15] = 4: ten valid transfers waiting for a missing nonce, 4 accepted and pending, 6 busy; [74] = 5: 30 STATUS_REQUESTs at once, 10 answered, 20 rate-limited; [75] = 128 KB/s: 1 MB of frames read in 5.8 s, every frame answered |
+| `next_net_public_caps` | [77] = 3: a fourth connection from one address is told why and closed; [76] = 6: a seventh in all too; after one closes, a new address is served |
+| `next_net_public_backoff` | [78] = 3, [79] = 3 s: three validator-side frames close the connection and back the address off; it is refused at once with the reason while another address is served; after 3 s it is served again; logged and counted |
+| `next_net_public_wallet` | three validators and the miner; the wallet shows Alice's holdings, sends 1,000 micro-units to Bob, waits until it is included, and all three validators show Bob's 1,000 |
+| `next_net_public_mempool` | in process: `Node::submit` gives accepted, duplicate and refused; two transfers with nonce 1 and one with nonce 3 wait; after the block the included one is gone, the other nonce-1 transfer is dropped and counted, nonce 3 still waits; of two queued ranges the shorter is dropped when the longer is decided; of two primes the one not decided is dropped (all counted) |
+
+### Measured: the flood (this host, one core shared with the live v1 validator, 2026-11-29)
+
+`next_net_public_flood`: three validators; an honest miner ("pace") on validator 1 keeps consensus fed;
+a second honest miner on validator 0; then for 30 s two flood addresses hit validator 0's public port,
+reconnecting as soon as they are closed, with bursts of: 100 copies of a correctly built range anchored
+to the current tip with a broken signature (the most expensive junk: divisors checked, then one ML-DSA
+verification), votes and proposals with junk bodies, undecodable submissions of legal size, 500
+STATUS_REQUESTs, an oversized length, 64 KB of random bytes. Rate limits and back-off are raised so high
+in this network ([74] 10⁶, [75] 1 GB/s, [78] 10⁶) that they never stop the flood: only the loop's
+separation protects consensus. The flooder pauses 15 ms between bursts (it is bounded in CPU: about
+2%, and in time).
+
+| | without flood (30 s) | with flood (30 s) |
+|---|---|---|
+| decisions (validator 0's log) | 141 | 105 |
+| decision interval, median / p90 / max | 199 / 285 / 884 ms | 267 / 426 / 757 ms |
+| validator 0's lag behind the first other validator to decide, median / p90 / max | 2 / 11 / 43 ms | 5 / 36 / 180 ms |
+| honest client on validator 0: accepted / submission round trip median, p90 | 133 / 10, 40 ms | 63 / 38, 241 ms |
+| CPU validator 0 / 1 / 2 | 11.3 / 11.3 / 11.1% | 15.4 / 11.7 / 11.6% |
+| RSS validator 0 / 1 / 2 (peak) | 19.0 / 18.9 / 18.8 MB | 19.4 / 19.1 / 19.1 MB |
+
+The flood sent 336 MB over 79 connections in 30 s; validator 0 read 30,650 frames, refused 2,807 from
+their header or body, checked 1,854 submissions (145 refused as invalid, the rest stale), refused 2,247
+over the pending limit, closed 80 connections, and yielded its public work to validator links 311 times.
+The test requires the median interval under the flood within 1.5 times the baseline plus 100 ms, the
+flooded validator's median lag within 250 ms, and the honest client's submissions accepted during the
+flood. Three runs gave medians of 164 → 302 ms, 166 → 302 ms (before the yield to validator links) and
+199 → 267 ms (with it); on this host the timings move with the load of v1 (load average 2–3 on one
+core), so they are indications, not benchmarks. Memory stayed under 21 MB per validator (cap 150 MB).
+
 
 ## Measured (this host, 2026-11-29)
 

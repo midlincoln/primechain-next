@@ -47,7 +47,7 @@ so far. The rest is designed or planned.
 | 5 | minimum fee (micro-units), paid by transfers and ring commits | 1 | D16, engine, votable |
 | 6 | outputs per transfer, at most | 1,000 | D16, engine |
 | 7 | inputs per transfer, at most | to be set | A3.2 |
-| 8 | transfers per block and waiting, at most; the same bound applies to each of a block's governance, ring-commit and ring-payee lists (proposed, A3.2 N2) | 10,000 (rule 6, agreed 2026-11-29); bounds 1 – 10⁶. Per block from A3.2 N2: the proposer stops at it, a block over it is refused, and decoders refuse a longer list from its count; the waiting part (mempool) comes with N3 | A3.2 N2, engine table |
+| 8 | transfers per block and waiting, at most; the same bound applies to each of a block's governance, ring-commit and ring-payee lists (proposed, A3.2 N2) | 10,000 (rule 6, agreed 2026-11-29); bounds 1 – 10⁶. Per block from A3.2 N2: the proposer stops at it, a block over it is refused, and decoders refuse a longer list from its count. Waiting from A3.2 N3: at most [8] transfers wait in a validator's mempool (and as many governance transactions, ring commits and ring payees, each list on its own); one more is refused as busy before its signature is checked, and after every block the oldest [8] are kept | A3.2 N2/N3, engine table |
 | 9 | fee by size | to be set | A3.2 |
 | | **Validators and consensus** | | |
 | 10 | epoch length (fee pool payout) | 100 blocks | D17, engine |
@@ -55,10 +55,16 @@ so far. The rest is designed or planned.
 | 12 | proposer skipped after missed turns | 3 | A3-3, engine |
 | 13 | round timeout, base and cap | 1 s, 60 s | D11, engine |
 | 14 | certificate checkpoint every / recent window | 1,000 / 1,000 blocks | A3-3, engine |
-| 15 | message size (a public message: range, prime, transfer, governance transaction, ring commit or payee) and pending submissions per miner or wallet | 256 KB and 64 (rule 6, agreed 2026-11-29); bounds 1 KB – 64 MB and 1 – 10⁶ | A3.2, engine table (N1: the wire format; pending enforced from N3) |
+| 15 | message size (a public message: range, prime, transfer, governance transaction, ring commit or payee) and pending submissions per miner or wallet | 256 KB and 64 (rule 6, agreed 2026-11-29); bounds 1 KB – 64 MB and 1 – 10⁶. From A3.2 N3 a client is an IPv4 address; pending = waiting for its check or accepted and still in the mempool; one more is refused as busy | A3.2, engine table (N1: the wire format; N3: the public port) |
 | 16 | validator minimum reserve | to be set | A3-2 |
 | 72 | **validator message size, at most** (proposal, decision, catch-up chunk); must hold a single-item ring-batch proposal, [35] + [34] + 64 KB (checked at every vote), and not be below 15 | 16 MB (proposed, A3.2 N1; a full ring batch with its ~32 works needs ~8.6 MB at the starting values); bounds 1 MB – 256 MB | A3.2 N1, engine table, `wire-format.md` |
 | 73 | **ranges per block, at most** (range decisions in one block); together with [3] it must cover 131,072 composites, [73] × [3] ≥ 2^17 (about (ln 2^512)², the largest prime gap expected below the 64-byte integer bound, checked at every vote), so the cap can never make a gap impossible to close | 1,000 (proposed, A3.2 N2; 1,000 × 1,024 composites); bounds 16 – 10⁶. A range past it is refused (only a prime can close the block), a block holding more is refused, and decoders refuse a longer list from its count | A3.2 N2, engine table |
+| 74 | **public frames per second per client** (A3.2 N3; a client is an IPv4 address): a token bucket holding 2 s of frames; a frame over it is refused as busy (a violation) and its body skipped unread | 50 (proposed); bounds 1 – 10⁶ | A3.2 N3, engine table |
+| 75 | **public bytes per second per client**: a token bucket holding 2 s of bytes, and at least the largest public frame; over it the validator stops reading the client (TCP pushes back), which is no violation | 1 MB (proposed); bounds 64 KB – 1 GB | A3.2 N3, engine table |
+| 76 | **public connections, at most** (in total); one more is told why and closed | 256 (proposed); bounds 1 – 65,536 | A3.2 N3, engine table |
+| 77 | **public connections per client address, at most** | 8 (proposed); bounds 1 – 65,536 | A3.2 N3, engine table |
+| 78 | **public violations before back-off**: refused frames, validator-side types, frames over [74], submissions over [15], invalid submissions (not races: a stale anchor or nonce is no violation); at [78] every connection of the address is closed | 6 (proposed, as v1's `recordClientViolation`); bounds 1 – 10⁶ | A3.2 N3, engine table |
+| 79 | **public back-off (seconds)**: a backed-off address is refused (told why) for this long; its violation count is remembered as long | 60 (proposed, as v1); bounds 1 – 86,400 | A3.2 N3, engine table |
 | | **Ring rewards** | | |
 | 17 | **value of a new ring prime (micro-units)** | 100,000 | R6, rule A4 |
 | 18 | exponent x of the weight 1/j^x of ring j (rule A3 only, unused under A4) | 1/2 | R6 |
