@@ -60,15 +60,16 @@ const std::vector<ParamSpec> kSpecs = {
     {Param::OpenRingsMax, "open rings at most", 0, 1000000, 50},
     // [67]-[71] B3.8, the cost budget per ring batch (a policy tool) and its weights, calibrated on the
     // reference host (one validator, docs/b3.7-measurements.md section 10): 1 unit is about 1 us of a
-    // validator's CPU. A work's ML-DSA check and hashing ~220-250 us; a row ~26 us in the batch (dry run,
-    // apply, row index) plus ~11 us of its share of the work's check on arrival; a generator ~5 us, growing
-    // as b^2 (1.4-2.3 ms at 4,096 bytes); a certificate 0.4-1.0 us per byte, checked in the dry run and
-    // the apply. 4,000 units: 50 rings need ~2,300 per block to keep up (proposed; the 20% target
-    // would need ~350, see the measurements). Placeholder bounds: a budget of at least 100 units, weights
+    // validator's CPU. A work's ML-DSA check and hashing ~220-250 us; a row ~85 us all in (its share of the
+    // work's check on arrival, the dry run, the apply, the row index and rings file with their syncs, and
+    // what the batch adds to the main block); a generator ~5 us, growing as b^2 (1.4-2.3 ms at 4,096
+    // bytes); a certificate 0.4-1.0 us per byte, checked in the dry run and the apply. 8,000 units: 50
+    // rings need ~4,700 per block to keep up, with room to catch up (proposed; the 20% target would need
+    // ~360, about 3 rows per block, see the measurements). Placeholder bounds: a budget of at least 100 units, weights
     // of at least 1 (nothing in a batch is free) and at most 10^6 units each.
-    {Param::RingBatchCost, "ring batch cost budget (units)", 100, 1000000000, 4000},
+    {Param::RingBatchCost, "ring batch cost budget (units)", 100, 1000000000, 8000},
     {Param::RingCostSignature, "ring batch cost per work (units)", 1, 1000000, 250},
-    {Param::RingCostRow, "ring batch cost per row (units)", 1, 1000000, 37},
+    {Param::RingCostRow, "ring batch cost per row (units)", 1, 1000000, 85},
     {Param::RingCostGenerator, "ring batch cost per generator per 16,384 byte^2 (units)", 1, 1000000, 10},
     {Param::RingCostCertificate, "ring batch cost per 64 certificate bytes (units)", 1, 1000000, 128},
 };
