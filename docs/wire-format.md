@@ -50,7 +50,7 @@ files (9341). A type not marked for a side is refused there from its header.
 | 17 | BLOCKS_CHUNK | V, B | from height, count, then per height: block (canonical), its ring batch if any (canonical), its seal if the server keeps one (canonical, below); heights consecutive (N4) | [72] on V; on B the larger of [72] and the largest valid height (N4, below) |
 | 32 | RANGE | V, P | canonical range submission | [15] |
 | 33 | PRIME | V, P | canonical prime submission | [15] |
-| 34 | TRANSFER | V, P | canonical transfer | [15] |
+| 34 | TRANSFER | V, P | canonical transfer; from T1-0 with the memo after the fee (below) | [15] |
 | 35 | GOVERNANCE | V, P | canonical governance transaction (vote or ready) | [15] |
 | 36 | RING_COMMIT | V, P | canonical | [15] |
 | 37 | RING_PAYEE | V, P | canonical | [15] |
@@ -86,6 +86,7 @@ strings and texts are length-prefixed (`codec.hpp`).
 | 29 | certificate size, at most | 256 KB | RING_REVEAL (plus 512 bytes for its other fields) |
 | 34 | mining message size, at most | 256 KB | RING_WORK |
 | 72 | validator message size, at most (new, proposed) | 16 MB | PROPOSAL, DECISION, BLOCKS_CHUNK on validator links (and the floor of its limit on block files, N4) |
+| 80 | memo bytes per transfer, at most (T1-0); 0 turns memos off | 64 | TRANSFER, and transfers inside blocks; checked by the engine at submission and at inclusion, not by the frame decoder (which takes up to 1,024, the hard bound) |
 
 Parameter 72 must hold a single-item ring-batch proposal, [35] + [34] + 64 KB, so every valid
 reveal and segment can always be proposed, and must not be below [15]; a vote that breaks either
@@ -221,6 +222,33 @@ it chose (a server reads nothing from its clients but BLOCKS_REQUEST and STATUS_
 header otherwise). A faulty chosen peer could still send a frame of up to the derived limit that decodes
 to several times its size (the open question above, now for B as well as V).
 
+## The transfer memo (T1-0)
+
+A transfer's canonical encoding (`model.cpp`, `writeTransferFields`), with the memo added after the fee:
+
+```
+tag 8, version, network ID (text), sender (text),
+input count, then per input: asset (integer), [v2: ring, index], amount,
+output count, then per output: asset, [v2: ring, index], amount, receiver (text),
+fee asset, [v2: fee ring, fee index], fee (amount),
+memo (bytes)              <- T1-0
+nonce, public key (bytes), signature (bytes)
+```
+
+- **One encoding.** The memo is a length-prefixed byte string, in transfer versions 1 and 2 alike.
+  "No memo" is the empty string, a single zero byte; there is no flag and no second form (lengths are
+  minimal varints).
+- **Signed.** The signing payload is `"primechain-next/transfer"` followed by every field above but the
+  signature, so the memo is covered; changing, adding or removing it breaks the signature. It is also
+  in the transfer's hash and in the block's `transactions_root`.
+- **Bounds.** The decoders take at most 1,024 bytes (`kMaxMemoBytes`, a hard bound and the upper bound
+  of parameter 80); the engine refuses a memo longer than [80] in force at submission and at inclusion
+  (a proposed value, a replayed block), and drops a waiting one when a vote lowers [80].
+- **No meaning.** The engine checks only the length. UTF-8 is a convention of wallets.
+
+This changes the encoding of every transfer (one more byte when empty) before launch; there is no
+transfer without the field.
+
 ## Tests
 
 | Test | What |
@@ -239,3 +267,7 @@ largest field sizes, which fits its fixed limit) and the two frontiers in STATUS
 
 A3.2 N4 replaces a chunk's certificates with the seal of its height (samples: a chunk of two heights, the
 second with a ring batch and a seal) and derives the block-file limit of BLOCKS_CHUNK (above).
+
+T1-0 adds two transfer samples with memos (6 bytes, and 1,024 bytes, the decoders' bound, in version 2),
+a memo in the prime value's second transfer, and the empty memo byte in the dense transfer and block
+frames of `next_wire_alloc`.

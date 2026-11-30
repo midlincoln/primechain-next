@@ -178,7 +178,7 @@ investor-appointed validators): `validator-policy.md` (2026-11-26).
 v1's transfer model with Next's types (D14). A transfer contains: version,
 network ID, sender, inputs [(asset ID, amount)], outputs [(asset ID, amount,
 receiver)] (several outputs allowed, so a bulk send is one transaction, up
-to a policy cap), fee (asset ID, amount), nonce (per sender, increasing by
+to a policy cap), fee (asset ID, amount), an optional memo (T1-0), nonce (per sender, increasing by
 exactly 1), an optional sender key (D15 registry), and a signature.
 
 - Conservation per asset: inputs = outputs + fee. The fee is set by policy
@@ -187,6 +187,17 @@ exactly 1), an optional sender key (D15 registry), and a signature.
   format.
 - Transfers are included with the closing prime (D6), in order;
   `transactions_root` is the Merkle root over the encoded transfers.
+- **Memo (T1-0, 2026-11-30).** A transfer may carry a memo: optional bytes,
+  such as an invoice or customer number, so a bank or exchange can use one
+  deposit address for everyone and tell deposits apart (M1). It sits after
+  the fee in the canonical encoding and is covered by the sender's
+  signature. Empty and absent are the same: one encoding, a zero length. At
+  most parameter 80 bytes (start 64; 0 turns memos off), checked against the
+  value in force at submission and at inclusion. The engine gives it no
+  other meaning (UTF-8 by convention only) and the fee does not depend on
+  it; a fee per memo byte would be a later parameter change. A memo is
+  public and permanent, so wallets warn; private notes stay in the wallet
+  as local labels. Encoding: `wire-format.md`, "The transfer memo".
 
 ### D17. Automatic distributions (2026-11-24)
 

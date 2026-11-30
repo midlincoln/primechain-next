@@ -40,13 +40,18 @@ testnet). A miner submits to one validator at a time; the validator relays what 
 |---|---|
 | `keygen --key FILE`, `address --key FILE` | as for the miner (one key format for all three programs) |
 | `balance --network ID --connect HOST:PORT (--key FILE \| --address ADDR)` | nonce, whether the key is registered, and every holding |
-| `transfer --network ID --connect HOST:PORT --key FILE --to ADDR --amount N [--asset P] [--fee F] [--wait S]` | sends N micro-units |
+| `transfer --network ID --connect HOST:PORT --key FILE --to ADDR --amount N [--asset P] [--fee F] [--memo TEXT] [--wait S]` | sends N micro-units, with an optional memo |
 
 `transfer` asks for the account (ACCOUNT), takes the main-chain prime P given, or else the largest
 holding that covers N + fee, and builds a transfer (version 1, D16): one input (N + fee of P), one
 output (N of P to the receiver), the fee in P (default 1, the minimum fee [5]), nonce = last + 1, the
 public key only while it is not registered yet. It signs, submits and prints the SUBMISSION_RESULT;
 with `--wait S` it then polls the account until the nonce is used (the transfer is in a block).
+
+**Memo (T1-0).** `--memo TEXT` puts the text's bytes in the transfer's memo (D16), signed with the rest.
+The wallet warns on stderr that a memo is public and permanent: anyone can read it in the chain. It
+refuses a memo over 1,024 bytes (the decoders' bound) itself; the validator refuses one over parameter
+80 in force (64 at the start), and the wallet prints its reason. Without `--memo` the memo is empty.
 
 **Limits.** Main-chain primes only; ring primes need transfer version 2 (later). One input asset per
 transfer. No local state: the nonce and the holdings come from the validator each time.
