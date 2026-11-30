@@ -105,6 +105,22 @@ policy the policy that pays validators best, and limit the damage when they stra
 6. **Last resort:** users and miners can follow a version of the chain without misbehaving
    validators.
 
+**Agreed (the founder, 2026-11-30): the aim is independent validators.**
+- **Aim:** each validator is run by its own person or group, holds its own keys, and follows the
+  protocol version approved by the validators' vote. A validator that does not run the approved
+  version is excluded.
+- **Not the aim:** one body holding every key.
+- **Today:** one body with one member, the founder. This will be said openly, with what it does and
+  does not allow. No one can spend others' coins, mint outside the rules or fake a prime, because
+  followers check every block.
+- **Why the aim:** with independent operators, rule changes need 2/3 of them, quiet censorship needs
+  collusion, and the chain survives the loss of any one of them. From four validators on, a single bad
+  one can do nothing.
+- **First candidates:** Kaito, if he stays involved; an applicant from Discord who went quiet.
+- **The details are discussed later:** the operator agreement, the stake, removal, and the role of
+  banks and holders. They are not needed now, unless elections are held on chain; that would need
+  new, versioned transaction types (D12).
+
 Items 1–3 suffice while the founder runs the validators. Items 4 and one form of 5 are needed before
 outside validators join (with T2 and validator admission).
 
