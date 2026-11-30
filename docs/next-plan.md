@@ -49,20 +49,24 @@ the rings into the engine (B3, after A2). The rings layer sits behind
 `extension_root`, so if it has problems it can be paused without stopping the
 main chain.
 
-## Order to the testnet (agreed 2026-11-30)
+## Order to the testnet (agreed 2026-11-30, revised the same day)
 
-The founder moved the money layer ahead of the launch: notes before T2, banks before the testnet.
+The founder moved the money layer ahead of the launch, banks first, in the order the banks were
+first discussed (deposits, reserves and interest, then cash and loans).
 
 | Step | What |
 |---|---|
 | N5 | the 24-hour local testnet run; push with its results |
 | **T1** | index and query socket (T1a); wallet, explorer, status file and signed observer checkpoints (T1b) |
-| **M1 Notes** | promissory notes (veksels) on chain, as in `monetary-layer.md`: `NOTE_ISSUE`, `NOTE_ENDORSE`, `NOTE_PAY`, overdue status computed, the three schedules, note series; wallet and explorer commands. No banks needed. The floater's Fed-rate index is filled in with banks |
+| **M1 Banks: design refresh** | design only, alongside T1: banks connect to the validators as a whole, not to one regional validator (the regional model was dropped on 2026-11-30) |
+| **M2 Deposits and interest** | bank registration and address roles, deposit totals, reserve accounts held by the Fed, the reserve ratio, interest on reserves, proof of liabilities, withdrawal claims and freezes (`monetary-layer.md`) |
+| **FX desk** | the bank's reference tool: quote, sell micro-units from stock for outside money, record the deposit. No protocol change |
+| **M3 Notes** | promissory notes (veksels): `NOTE_ISSUE`, `NOTE_ENDORSE`, `NOTE_PAY`, overdue status, the three schedules, note series; then the discount window on eligible notes |
 | **T2** | governance and validator commands; parameters 7, 81 and 82; the bounds |
-| **M2 Banks** | the bank layer: registration, reserves in keyless accounts held by the Fed, the reserve ratio, proof of liabilities, the discount window on eligible notes. It starts with a design refresh: banks connect to the validators as a whole, not to one regional validator (the regional model was dropped on 2026-11-30) |
-| **Testnet** | invited: main chain, rings, wallet, notes and banks; first outside observers |
+| **Testnet** | invited: main chain, rings, wallet, banks with deposits and interest, notes; first outside observers |
 
-Cash (blind signatures), privacy level 2 and observer recovery come after the testnet launch.
+**After the launch:** cash (blind signatures) as the first upgrade at a set height; then privacy
+level 2 and observer recovery.
 
 ## Decision gates
 
