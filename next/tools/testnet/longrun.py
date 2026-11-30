@@ -4,6 +4,7 @@
 usage:
   longrun.py run --out DIR --bindir DIR [--base PORT] [--hours H] [--period-ms MS] [--seed N]
                  [--fault-min M] [--fault-max M]   (minutes between faults, default 15 and 30)
+                 [--faults kill,outage,stop,partition21,partition111,loss,follower,relay]   (default: all)
                  [--data DIR]   (the nodes' data, default /tmp/claude-UID/pcn5-<name of OUT>; OUT/net links to it)
   longrun.py summary --out DIR
 
@@ -73,6 +74,7 @@ class Run:
     def __init__(self, args):
         self.out = args["out"]
         self.hours = float(args.get("hours", 24))
+        self.kinds = args["faults"].split(",") if args.get("faults") else None
         self.fault_s = (60 * float(args.get("fault_min", 15)), 60 * float(args.get("fault_max", 30)))
         self.rng = random.Random(int(args.get("seed", int(time.time()))))
         os.makedirs(self.out, exist_ok=True)
@@ -128,7 +130,7 @@ class Run:
         net, r = self.net, self.rng
         kinds = ["kill", "kill", "outage", "stop", "partition21", "partition21", "partition111", "loss", "loss",
                  "follower", "relay"]
-        kind = r.choice(kinds)
+        kind = r.choice(self.kinds or kinds)
         s = {"kind": kind, "start": time.time()}
         if kind in ("kill", "outage", "stop"):
             i = r.randrange(3)
@@ -167,7 +169,7 @@ class Run:
         self.scenario = s
         self.phase = "fault"
         self.counts["scenarios"] += 1
-        self.event("FAULT %s" % s["text"])
+        self.event("FAULT [%s] %s" % (kind, s["text"]))
 
     def heal(self):
         net, s = self.net, self.scenario
@@ -442,9 +444,8 @@ def summary(out, write=False):
         lines.append("samples with all five nodes at one height: %d, all on one tip: %d" % (len(same), sum(1 for s in same if s == "1")))
         kinds = {}
         for e in events:
-            if " FAULT " in e:
-                k = e.split(" FAULT ", 1)[1].split(" for ")[0]
-                k = k.split(" ")[0] if not k.startswith("partition") else " ".join(k.split(" ")[:3])
+            if " FAULT [" in e:
+                k = e.split(" FAULT [", 1)[1].split("]")[0]
                 kinds[k] = kinds.get(k, 0) + 1
         if kinds:
             lines.append("faults: " + ", ".join("%s x%d" % (k, v) for k, v in sorted(kinds.items())))
