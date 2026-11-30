@@ -634,6 +634,8 @@ void chainTest(std::uint64_t target) {
                         t.fee_asset = asset;
                         t.fee = Amount(1);
                         t.nonce = e.nonce(net.miner.address) + 1;
+                        const std::string memo = "T1-0 memo: invoice 42";  // carried through consensus
+                        t.memo.assign(memo.begin(), memo.end());
                         t.signature = sign(net.miner, transferSigningPayload(t));
                         net.gossip.push_back({t, 30});
                         transferred = true;
@@ -649,7 +651,11 @@ void chainTest(std::uint64_t target) {
         instances = std::max(instances, net.nodes[i]->certificates().size());
     }
     const Engine& e = net.nodes[0]->engine();
-    for (const auto& b : e.blocks()) received += b.transfers.size();
+    for (const auto& b : e.blocks()) {
+        received += b.transfers.size();
+        for (const auto& t : b.transfers)
+            require(std::string(t.memo.begin(), t.memo.end()) == "T1-0 memo: invoice 42", "the memo is included unchanged");
+    }
     require(received == 1, "the gossiped transfer was included exactly once");
     for (std::size_t i = 1; i < 3; ++i)
         require(net.nodes[i]->engine().blocks().size() == e.blocks().size() &&
@@ -1120,7 +1126,7 @@ void retentionTest() {
 // ---------------------------------------------------------------- (i) seeded random-schedule safety fuzz
 void fuzzTest(std::uint64_t seeds, bool rings = false) {
     const auto start = std::chrono::steady_clock::now();
-    std::uint64_t decisions = 0, crashes = 0, partitions = 0, ring_batches = 0;
+    std::uint64_t decisions = 0, crashes = 0, partitions = 0, ring_batches = 0, memo_transfers = 0;
     for (std::uint64_t seed = 1; seed <= seeds; ++seed) {
         std::mt19937_64 r(seed * 7919);
         Options o;
@@ -1166,6 +1172,28 @@ void fuzzTest(std::uint64_t seeds, bool rings = false) {
                     down.pop_back();
                 }
             }
+            // T1-0: without rings, the miner also sends a transfer with a memo of 1-64 random bytes in each
+            // phase (the ring traffic uses the miner's nonces, so the rings fuzz sends none).
+            if (!rings) {
+                const Engine& e = net.reference()->engine();
+                Integer asset;
+                for (std::uint64_t p = 5; p <= e.chainFrontier().get_ui(); p = nextPrime(p))
+                    if (!(e.balance(net.miner.address, p) < Amount(10))) { asset = p; break; }
+                if (asset != 0) {
+                    Transfer t;
+                    t.network_id = e.policy().network_id;
+                    t.sender = net.miner.address;
+                    t.inputs = {{asset, Amount(2)}};
+                    t.outputs = {{asset, Amount(1), net.vals[0].record.payout_address}};
+                    t.fee_asset = asset;
+                    t.fee = Amount(1);
+                    t.nonce = e.nonce(net.miner.address) + 1;
+                    t.memo.resize(1 + r() % 64);
+                    for (auto& byte : t.memo) byte = static_cast<std::uint8_t>(r());
+                    t.signature = sign(net.miner, transferSigningPayload(t));
+                    net.gossip.push_back({t, 30});
+                }
+            }
             net.runUntil([] { return false; }, 2'000 + r() % 20'000);
             require(net.conflicts == 0, "fuzz seed " + std::to_string(seed) + ": no conflicting decisions");
         }
@@ -1177,15 +1205,18 @@ void fuzzTest(std::uint64_t seeds, bool rings = false) {
         require(net.runUntil([&] { return net.reached(h + 3); }, 50'000'000),
                 "fuzz seed " + std::to_string(seed) + ": progress after healing");
         net.requireConsistent("fuzz seed " + std::to_string(seed));
+        if (!rings) memo_transfers += net.reference()->engine().nonce(net.miner.address);  // each one carries a memo
         if (rings) {
             net.requireRingsIdentical("fuzz seed " + std::to_string(seed));
             for (std::size_t i = 0; i < net.nodes.size(); ++i) ring_batches += net.ringDecisions(i);
         }
         decisions += net.agreed.size();
     }
+    require(rings || memo_transfers > 0, "fuzz: transfers with memos were included");
     std::cout << "consensus fuzz" << (rings ? " with rings" : "") << ": PASS (" << seeds << " seeds, n=3..5, loss up to 29%, delays up to 420 ms, "
               << partitions << " partitions, " << crashes << " crash/restarts, " << decisions
               << " instances decided" << (rings ? ", " + std::to_string(ring_batches) + " ring batch decisions held" : std::string())
+              << (rings ? std::string() : ", " + std::to_string(memo_transfers) + " transfers with memos included")
               << ", no conflicts; " << seconds(start) << " s wall, " << checks << " checks)\n";
 }
 

@@ -1,6 +1,7 @@
 #include "primechain_next/parameters.hpp"
 
 #include "primechain_next/merkle.hpp"
+#include "primechain_next/model.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -99,6 +100,9 @@ const std::vector<ParamSpec> kSpecs = {
     {Param::PublicConnectionsPerIp, "public connections per client address", 1, 65536, 8},
     {Param::PublicViolations, "public violations before back-off", 1, 1000000, 6},
     {Param::PublicBackoffSeconds, "public back-off seconds", 1, 86400, 60},
+    // [80] T1-0 (agreed 2026-11-30): memo bytes per transfer, at most; 64 (an invoice or customer
+    // number), 0 turns memos off. The upper bound is the decoders' hard bound (kMaxMemoBytes).
+    {Param::MaxMemoBytes, "memo bytes per transfer", 0, kMaxMemoBytes, 64},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }

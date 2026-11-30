@@ -10,6 +10,7 @@ namespace primechain::next {
 
 constexpr std::uint64_t kVersion1 = 1;
 constexpr std::uint64_t kMaxRangeComposites = 1024;  // D4.6 hard bound (decoders); the voted limit is a parameter (D20)
+constexpr std::uint64_t kMaxMemoBytes = 1024;        // T1-0 hard bound (decoders); the voted limit is parameter 80
 
 // Decode limits; every decoder is bounded.
 struct Limits {
@@ -118,6 +119,10 @@ struct Transfer {
     Bytes signature;
     std::uint64_t fee_ring{0};            // version 2: the fee asset is (fee_ring, fee_asset, fee_index)
     std::uint32_t fee_index{0};
+    // T1-0: a short public note (an invoice or customer number), signed with the rest. Encoded after
+    // the fee as length-prefixed bytes; empty is the only "no memo" (one encoding: a zero length).
+    // At most parameter 80 bytes; no meaning to the engine (UTF-8 by convention only).
+    Bytes memo;
 };
 
 // D10/D18: a validator binds a hot consensus key to a cold payout address; both keys sign.

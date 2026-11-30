@@ -181,7 +181,7 @@ public:
 
     // A3.2 N3 (F9): the mempool is revalidated after every decision. Submissions that no longer apply
     // (anchored to an old tip, stale nonces, ranges behind the accepted frontier, reveals that no longer
-    // match, transfers a voted fee or output limit now refuses, more than [8] waiting) are dropped and
+    // match, transfers a voted fee, output or memo limit now refuses, more than [8] waiting) are dropped and
     // counted here; included ones are not counted. Statistics of this process, not state.
     struct MempoolDrops {
         std::uint64_t ranges{0}, primes{0}, transfers{0}, governance{0}, ring_commits{0}, ring_payees{0},

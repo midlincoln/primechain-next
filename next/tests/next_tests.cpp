@@ -211,6 +211,57 @@ void codecTests() {
     try { Writer w; w.integer(Integer(-1)); } catch (const std::invalid_argument&) { threw = true; }
     require(threw, "negative integers are not encodable");
 
+    // T1-0: the transfer memo. Round trip, one encoding for "no memo" (a zero length after the fee),
+    // the decoders' hard bound, and the memo is part of what is signed.
+    {
+        Transfer t;
+        t.network_id = "net";
+        t.sender = "s";
+        t.inputs = {{Integer(7), Amount(3)}};
+        t.outputs = {{Integer(7), Amount(2), "r"}};
+        t.fee_asset = 7;
+        t.fee = Amount(1);
+        t.nonce = 1;
+        t.signature = Bytes{1, 2, 3};
+        std::string error;
+        const Bytes plain = encode(t);
+        Transfer back;
+        require(decode(plain, back, Limits{}, error) && back.memo.empty() && encode(back) == plain, "no memo round trip");
+        // The fee is the last amount: an amount of 1 then the empty memo (0x00), then nonce 1.
+        Writer tail;
+        tail.amount(Amount(1));
+        tail.varint(0);
+        tail.varint(1);
+        require(std::search(plain.begin(), plain.end(), tail.data().begin(), tail.data().end()) != plain.end(),
+                "an empty memo is one zero byte after the fee");
+        for (const std::size_t n : {std::size_t(1), std::size_t(64), std::size_t(kMaxMemoBytes), std::size_t(kMaxMemoBytes + 1)}) {
+            Transfer m = t;
+            m.memo.assign(n, static_cast<std::uint8_t>(n));
+            Transfer mback;
+            const bool ok = decode(encode(m), mback, Limits{}, error);
+            require(ok == (n <= kMaxMemoBytes), "memo of " + std::to_string(n) + " bytes against the decoders' bound");
+            if (ok) require(mback.memo == m.memo && encode(mback) == encode(m), "memo round trip, " + std::to_string(n) + " bytes");
+            require(encode(m).size() == plain.size() + n + (n < 128 ? 0 : 1), "memo encoded as length + bytes");
+            require(transferSigningPayload(m) != transferSigningPayload(t), "the memo is in the signing payload");
+        }
+        {   // a non-minimal memo length is refused (one encoding)
+            Transfer m = t;
+            m.memo = Bytes{0x41};
+            Bytes enc = encode(m);
+            Writer one;
+            one.amount(Amount(1));
+            one.varint(1);
+            one.u8(0x41);
+            const auto at = std::search(enc.begin(), enc.end(), one.data().begin(), one.data().end());
+            require(at != enc.end(), "memo found after the fee");
+            const auto len = at + static_cast<std::ptrdiff_t>(one.data().size()) - 2;  // the length byte
+            *len = 0x81;
+            enc.insert(len + 1, 0x00);  // 0x81 0x00 is a non-minimal 1
+            Transfer mback;
+            require(!decode(enc, mback, Limits{}, error), "non-minimal memo length refused");
+        }
+    }
+
     // Merkle: distinct shapes give distinct roots; empty root is fixed and differs from one empty leaf.
     require(merkleRoot({}) != merkleRoot({Bytes{}}), "empty tree differs from one empty leaf");
     require(merkleRoot({Bytes{1}, Bytes{2}, Bytes{3}}) != merkleRoot({Bytes{1}, Bytes{2}, Bytes{3}, Bytes{3}}),
@@ -826,6 +877,53 @@ void parameterTests() {
         require(replayed && replayed->stateRoot() == e.stateRoot() && replayed->parameters() == e.parameters(), "replay: " + error);
     }
 
+    // 4b. T1-0: parameter 80 voted down (64 -> 8). Before H a 64-byte memo passes and is included; at H
+    //     a waiting 9-byte memo is dropped from the mempool; from H 9 bytes are refused at submission
+    //     and 8 pass; replay reproduces it.
+    {
+        Engine e(policy, genesis);
+        mineTo(e, 100, {R, F});
+        const Integer asset = assetWith(e, R, 1000);
+        auto memoTransfer = [&](std::uint64_t nonce, std::size_t n) {
+            Transfer t = makeTransfer(e, R, {{asset, Amount(2)}}, {{asset, Amount(1), F.address}}, asset, 1, nonce);
+            t.memo.assign(n, 'm');
+            t.signature = sign(R, transferSigningPayload(t));
+            return t;
+        };
+        require(vote(e, proposal(e, {{pid(Param::MaxMemoBytes), 64, 8}}), {0, 1}), "vote on parameter 80");
+        require(e.submitTransfer(memoTransfer(1, 64), error), "a 64-byte memo before the change: " + error);
+        mineBlock(e, R, F);
+        const std::uint64_t H = e.height() + policy.governance_notice;
+        require(e.blocks().back().transfers.size() == 1 && e.blocks().back().transfers[0].memo.size() == 64,
+                "the 64-byte memo is included before H");
+        while (e.height() + 2 < H) mineBlock(e, R, F);
+        // Block H - 1 is decided as in consensus (mineBlock's closeBlock empties the mempool), so the
+        // mempool is revalidated against [80] for block H.
+        require(e.submitTransfer(memoTransfer(3, 9), error), "a 9-byte memo waits (nonce gap): " + error);
+        const auto dropped = e.mempoolDrops().transfers;
+        {
+            const std::uint64_t p = nextPrime(e.chainFrontier().get_ui());
+            submit(e, makeRange(e, R, e.chainFrontier().get_ui() + 1, p - 1));
+            while (e.decideNextRange()) {}
+            const PrimeSubmission prime = makePrime(e, F, p);
+            const auto built = e.buildPrimeContents(prime, error);
+            require(built && built->transfers.empty(), "the gap transfer is not proposed: " + error);
+            require(e.applyDecidedPrime(prime, *built, error).has_value(), "block H - 1 decided: " + error);
+        }
+        require(e.height() + 1 == H, "next block is H");
+        require(e.parameterAt(Param::MaxMemoBytes, H - 1) == 64 && e.parameter(Param::MaxMemoBytes) == 8, "[80] is 8 from H");
+        require(e.pendingTransferCount() == 0 && e.mempoolDrops().transfers == dropped + 1,
+                "the waiting 9-byte memo is dropped when [80] falls");
+        require(!e.submitTransfer(memoTransfer(2, 9), error) && error.find("parameter 80") != std::string::npos,
+                "a 9-byte memo is refused from H: " + error);
+        require(e.submitTransfer(memoTransfer(2, 8), error), "an 8-byte memo passes from H: " + error);
+        const Block b = mineBlock(e, R, F);
+        require(b.header.height == H && b.transfers.size() == 1 && b.transfers[0].memo.size() == 8, "the 8-byte memo in block H");
+        auto replayed = Engine::replay(policy, genesis, e.blocks(), error);
+        require(replayed && replayed->stateRoot() == e.stateRoot() && replayed->parameters() == e.parameters(),
+                "replay with the memo change: " + error);
+    }
+
     // 5. Restart from a snapshot keeps the table and its history.
     {
         namespace fs = std::filesystem;
@@ -870,8 +968,13 @@ void chainTest(std::uint64_t limit) {
             std::vector<TransferOutput> outs;
             for (const auto& r : receivers) outs.push_back({asset, Amount(7), r.address});
             std::string error;
-            require(e.submitTransfer(makeTransfer(e, A, {{asset, Amount(71)}}, outs, asset, 1, e.nonce(A.address) + 1), error),
-                    "bulk transfer: " + error);
+            Transfer t = makeTransfer(e, A, {{asset, Amount(71)}}, outs, asset, 1, e.nonce(A.address) + 1);
+            if (transfers % 2 == 1) {  // T1-0: every other bulk send carries a memo
+                const std::string memo = "payroll " + std::to_string(e.height());
+                t.memo.assign(memo.begin(), memo.end());
+                t.signature = sign(A, transferSigningPayload(t));
+            }
+            require(e.submitTransfer(t, error), "bulk transfer: " + error);
             ++transfers;
         }
         mineOne(e, miners);
@@ -1047,6 +1150,107 @@ void capsTests() {
     std::cout << "caps: PASS (" << checks << " checks)\n";
 }
 
+// ---------------------------------------------------------------- T1-0: the transfer memo
+// A memo is signed with the transfer; its length is checked against parameter 80 in force, at
+// submission and at inclusion (a proposed value, and a replayed block). The governance change of
+// [80] is in parameterTests (section 4b).
+void memoTests() {
+    std::string error;
+    Policy policy;
+    policy.epoch_length = 1000;
+    const std::vector<Miner> miners{newMiner()};
+    Engine e(policy);
+    mineTo(e, 100, miners);
+    require(e.parameter(Param::MaxMemoBytes) == 64, "parameter 80 starts at 64");
+    const Miner& A = miners[0];
+    const Integer asset = assetWith(e, A, 1000);
+    const Miner B = newMiner();
+    auto withMemo = [&](std::uint64_t nonce, Bytes memo) {
+        Transfer t = makeTransfer(e, A, {{asset, Amount(2)}}, {{asset, Amount(1), B.address}}, asset, 1, nonce);
+        t.memo = std::move(memo);
+        t.signature = sign(A, transferSigningPayload(t));
+        return t;
+    };
+    const Bytes text{'i', 'n', 'v', 'o', 'i', 'c', 'e', ' ', '4', '2'};
+    // 1. The memo is signed: a changed, removed or added memo fails the signature.
+    {
+        const Transfer t = withMemo(1, text);
+        auto changed = t;
+        changed.memo[0] ^= 1;
+        require(!e.submitTransfer(changed, error) && error == "invalid signature", "a changed memo fails the signature: " + error);
+        auto removed = t;
+        removed.memo.clear();
+        require(!e.submitTransfer(removed, error) && error == "invalid signature", "a removed memo fails the signature: " + error);
+        auto added = withMemo(1, {});
+        added.memo = text;
+        require(!e.submitTransfer(added, error) && error == "invalid signature", "an added memo fails the signature: " + error);
+    }
+    // 2. At submission: 64 bytes pass, 65 are refused.
+    const Transfer t64 = withMemo(1, Bytes(64, 0xe2));  // any bytes: no meaning to the engine
+    const Transfer t65 = withMemo(2, Bytes(65, 'x'));
+    require(e.submitTransfer(t64, error), "a memo of 64 bytes is accepted: " + error);
+    require(!e.submitTransfer(t65, error) && error.find("parameter 80") != std::string::npos,
+            "a memo of 65 bytes is refused at submission: " + error);
+    require(e.pendingTransferCount() == 1, "only the 64-byte memo waits");
+    // 3. At inclusion: the proposer's value carries the memo; a value holding a 65-byte memo is refused.
+    {
+        const auto p = nextPrime(e.chainFrontier().get_ui());
+        const auto a = e.chainFrontier().get_ui() + 1;
+        if (a <= p - 1) {
+            submit(e, makeRange(e, A, a, p - 1));
+            while (e.decideNextRange()) {}
+        }
+        const PrimeSubmission prime = makePrime(e, A, p);
+        const auto built = e.buildPrimeContents(prime, error);
+        require(built && built->transfers.size() == 1 && built->transfers[0].memo == t64.memo, "the memo is proposed: " + error);
+        require(e.checkPrimeValue(prime, *built, error), "the built value is valid: " + error);
+        auto bad = *built;
+        bad.transfers.push_back(t65);
+        require(!e.checkPrimeValue(prime, bad, error) && error.find("parameter 80") != std::string::npos,
+                "a value holding a 65-byte memo is refused at inclusion: " + error);
+        const auto block = e.applyDecidedPrime(prime, *built, error);
+        require(block && block->transfers.size() == 1 && encode(block->transfers[0]) == encode(t64) &&
+                    block->header.transactions_root == merkleRoot({encode(t64)}),
+                "the memo is in the block and its transactions root: " + error);
+        Block decoded;
+        require(decode(encode(*block), decoded, Limits{}, error) && decoded.transfers[0].memo == t64.memo, "the memo survives the block codec");
+    }
+    // 4. Replay: the chain replays; a block whose transfer carries a 65-byte memo (signed) is refused,
+    //    and so is one whose memo was changed after signing.
+    {
+        auto replayed = Engine::replay(policy, e.blocks(), error);
+        require(replayed && replayed->stateRoot() == e.stateRoot(), "replay with a memo: " + error);
+        auto blocks = e.blocks();
+        blocks.back().transfers[0] = withMemo(1, Bytes(65, 'x'));
+        require(!Engine::replay(policy, blocks, error) && error.find("parameter 80") != std::string::npos,
+                "replay refuses a block holding a memo above parameter 80: " + error);
+        blocks = e.blocks();
+        blocks.back().transfers[0].memo[3] ^= 1;
+        require(!Engine::replay(policy, blocks, error) && error.find("invalid signature") != std::string::npos,
+                "replay refuses a block whose memo was changed: " + error);
+    }
+    // 5. Parameter 80 = 0 turns memos off; an empty memo still passes.
+    {
+        Policy off = policy;
+        off.parameters[pid(Param::MaxMemoBytes)] = 0;
+        Engine z(off);
+        mineTo(z, 60, miners);
+        const Integer q = assetWith(z, A, 100);
+        Transfer one = makeTransfer(z, A, {{q, Amount(2)}}, {{q, Amount(1), B.address}}, q, 1, 1);
+        one.memo = Bytes{'a'};
+        one.signature = sign(A, transferSigningPayload(one));
+        require(!z.submitTransfer(one, error) && error.find("parameter 80") != std::string::npos, "memos off: one byte refused");
+        require(z.submitTransfer(makeTransfer(z, A, {{q, Amount(2)}}, {{q, Amount(1), B.address}}, q, 1, 1), error),
+                "memos off: no memo passes: " + error);
+        Policy above = policy;
+        above.parameters[pid(Param::MaxMemoBytes)] = kMaxMemoBytes + 1;
+        bool threw = false;
+        try { Engine x(above); } catch (const std::invalid_argument&) { threw = true; }
+        require(threw, "parameter 80 above the decoders' bound is refused");
+    }
+    std::cout << "memo: PASS (" << checks << " checks)\n";
+}
+
 int main(int argc, char** argv) {
     try {
         const std::string mode = argc > 1 ? argv[1] : "engine";
@@ -1057,7 +1261,8 @@ int main(int argc, char** argv) {
         else if (mode == "parameters") parameterTests();
         else if (mode == "chain") chainTest(argc > 2 ? std::stoull(argv[2]) : 20000);
         else if (mode == "caps") capsTests();
-        else throw std::runtime_error("usage: primechain-next-tests codec|engine|transfers|persistence|parameters|chain [limit]");
+        else if (mode == "memo") memoTests();
+        else throw std::runtime_error("usage: primechain-next-tests codec|engine|transfers|persistence|parameters|chain|caps|memo [limit]");
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "next test failed: " << e.what() << '\n';

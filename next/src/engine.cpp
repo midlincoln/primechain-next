@@ -351,6 +351,8 @@ bool Engine::checkTransferForm(const Transfer& t, std::string& error) const {
     if (t.nonce == 0) { error = "nonces start at 1"; return false; }
     if (t.inputs.empty() || t.outputs.empty()) { error = "transfer needs inputs and outputs"; return false; }
     if (t.outputs.size() > parameter(Param::MaxOutputs)) { error = "too many outputs"; return false; }
+    // T1-0: the memo is checked for its length only, against [80] in force (0: memos are off).
+    if (t.memo.size() > parameter(Param::MaxMemoBytes)) { error = "memo longer than parameter 80 allows"; return false; }
     if (t.fee < Amount::fromRaw(parameter(Param::MinFee))) { error = "fee below minimum"; return false; }
     std::map<AssetId, Amount> spent;  // per asset: outputs + fee
     auto add = [&](const AssetId& asset, const Amount& amount) {
@@ -1458,11 +1460,14 @@ std::optional<Block> Engine::applyDecidedPrime(const PrimeSubmission& prime, con
     for (const auto& t : block->transfers) included.insert(sha3(encode(t)));
     const Amount min_fee = Amount::fromRaw(parameter(Param::MinFee));
     const u128 max_outputs = parameter(Param::MaxOutputs);
+    const u128 max_memo = parameter(Param::MaxMemoBytes);
     std::erase_if(pending_transfers_, [&](const Transfer& t) {
         if (included.count(sha3(encode(t)))) return true;
         // A3.2 N3: a stale nonce, or a form a voted parameter now refuses (no signature check again:
         // the signature was checked on arrival and does not depend on the parameters).
-        if (t.nonce > nonce(t.sender) && !(t.fee < min_fee) && t.outputs.size() <= max_outputs) return false;
+        if (t.nonce > nonce(t.sender) && !(t.fee < min_fee) && t.outputs.size() <= max_outputs &&
+            t.memo.size() <= max_memo)
+            return false;
         ++drops_.transfers;
         return true;
     });

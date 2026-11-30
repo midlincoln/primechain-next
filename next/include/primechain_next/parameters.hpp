@@ -75,6 +75,7 @@ enum class Param : std::uint32_t {
     PublicConnectionsPerIp = 54,   // [77] public connections per client address, at most
     PublicViolations = 55,         // [78] violations before a client is closed and its address backed off
     PublicBackoffSeconds = 56,     // [79] seconds a backed-off address is refused
+    MaxMemoBytes = 57,             // [80] memo bytes per transfer, at most; 0 turns memos off (T1-0, D16)
 };
 
 // A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around

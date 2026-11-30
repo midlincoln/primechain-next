@@ -60,6 +60,7 @@ void writeTransferFields(Writer& w, const Transfer& t) {
     w.integer(t.fee_asset);
     if (rings) { w.varint(t.fee_ring); w.varint(t.fee_index); }
     w.amount(t.fee);
+    w.bytes(t.memo);  // T1-0: after the fee, covered by the signature
     w.varint(t.nonce);
     w.bytes(t.public_key);
 }
@@ -184,7 +185,7 @@ bool readTransfer(Reader& r, Transfer& t, const Limits& l) {
         t.outputs.push_back(std::move(out));
     }
     return r.integer(t.fee_asset) && readRingIndex(r, rings, t.fee_ring, t.fee_index) && r.amount(t.fee) &&
-           r.varint(t.nonce) && r.bytes(t.public_key, l.max_key_bytes) && r.bytes(t.signature, l.max_signature_bytes);
+           r.bytes(t.memo, kMaxMemoBytes) && r.varint(t.nonce) && r.bytes(t.public_key, l.max_key_bytes) && r.bytes(t.signature, l.max_signature_bytes);
 }
 
 bool readValidator(Reader& r, ValidatorRecord& v, const Limits& l) {

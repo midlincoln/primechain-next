@@ -166,7 +166,7 @@ PrimeSubmission makePrime(const World& w) {
     return p;
 }
 
-Transfer makeTransfer(const World& w, bool rings) {
+Transfer makeTransfer(const World& w, bool rings, const Bytes& memo = {}) {
     Transfer t;
     t.version = rings ? kTransferVersionRings : kVersion1;
     t.network_id = kNetwork;
@@ -177,6 +177,7 @@ Transfer makeTransfer(const World& w, bool rings) {
     t.fee_asset = 7;
     t.fee = Amount(1);
     t.nonce = 1;
+    t.memo = memo;  // T1-0
     t.public_key = w.wallet.pair.public_key;
     if (rings) {
         t.fee_ring = 1;
@@ -324,7 +325,7 @@ Value primeValue(const World& w) {
     Value v;
     v.kind = Value::Kind::Prime;
     v.prime = makePrime(w);
-    v.contents.transfers = {makeTransfer(w, false), makeTransfer(w, true)};
+    v.contents.transfers = {makeTransfer(w, false), makeTransfer(w, true, Bytes{'m', 'e', 'm', 'o'})};
     v.contents.governance = {makeGovernance(w, false)};
     v.contents.ring_commits = {makeCommit(w)};
     v.contents.ring_payees = {makePayee(w)};
@@ -437,6 +438,9 @@ std::vector<Sample> samples(const World& w) {
     s.push_back({"prime", makePrime(w)});
     s.push_back({"transfer v1", makeTransfer(w, false)});
     s.push_back({"transfer v2", makeTransfer(w, true)});
+    // T1-0: a memo (signed, after the fee); the largest one the decoders take (kMaxMemoBytes).
+    s.push_back({"transfer v1 with memo", makeTransfer(w, false, Bytes{'i', 'n', 'v', '-', '4', '2'})});
+    s.push_back({"transfer v2, largest memo", makeTransfer(w, true, Bytes(kMaxMemoBytes, 0xff))});
     s.push_back({"governance param change", makeGovernance(w, false)});
     s.push_back({"governance validator add", makeGovernance(w, true)});
     s.push_back({"ring commit", makeCommit(w)});
@@ -1011,6 +1015,7 @@ void allocTest() {
         }
         t.integer(Integer(0));
         t.amount(Amount(0));
+        t.bytes({});  // T1-0: the memo (empty)
         t.varint(1);
         t.bytes({});
         t.bytes({});
@@ -1068,6 +1073,7 @@ void allocTest() {
         tx.varint(0);
         tx.integer(Integer(0));
         tx.amount(Amount(0));
+        tx.bytes({});  // T1-0: the memo (empty)
         tx.varint(1);
         tx.bytes({});
         tx.bytes({});

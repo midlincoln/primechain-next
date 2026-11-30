@@ -1648,9 +1648,17 @@ void walletTest(const std::string& binary, std::uint16_t base) {
     const std::string bob_key = net.root + "/bob.key";
     require(runTool(g_wallet, {"keygen", "--key", bob_key}, net.root + "/bob-keygen.txt") == 0, "wallet keygen");
     const std::string bob = addressOf(net, bob_key);
-    const auto [rc1, sent] = wallet({"transfer", "--key", key, "--to", bob, "--amount", "1000", "--fee", "1", "--wait", "90"}, "transfer");
+    const auto [rc1, sent] = wallet({"transfer", "--key", key, "--to", bob, "--amount", "1000", "--fee", "1", "--memo",
+                                     "invoice 42", "--wait", "90"},
+                                    "transfer");
     require(rc1 == 0 && sent.find(": accepted") != std::string::npos && sent.find("included by height") != std::string::npos,
             "the transfer is accepted and included:\n" + sent);
+    require(sent.find("the memo is public and permanent") != std::string::npos, "the wallet warns about the memo (T1-0)");
+    {   // T1-0: a memo above parameter 80 (64) is refused by the validator, with the reason
+        const auto [rc, out] = wallet({"transfer", "--key", key, "--to", bob, "--amount", "1", "--memo", std::string(65, 'x')},
+                                      "transfer-long-memo");
+        require(rc == 1 && out.find("parameter 80") != std::string::npos, "a 65-byte memo is refused:\n" + out);
+    }
     const auto at = sent.find("of prime ");
     const std::string prime = sent.substr(at + 9, sent.find(' ', at + 9) - at - 9);
     stopProc(miner);

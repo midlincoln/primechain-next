@@ -25,9 +25,10 @@ int usage() {
                  "  address --key FILE                    the address of a key\n"
                  "  balance --network ID --connect HOST:PORT (--key FILE | --address ADDR)\n"
                  "  transfer --network ID --connect HOST:PORT --key FILE --to ADDR --amount N\n"
-                 "           [--asset P] [--fee F (1)] [--wait SECONDS]\n"
+                 "           [--asset P] [--fee F (1)] [--memo TEXT] [--wait SECONDS]\n"
                  "                                        send N micro-units of main-chain prime P (default: the\n"
-                 "                                        largest holding that covers N + F)\n"
+                 "                                        largest holding that covers N + F); a memo is public and\n"
+                 "                                        permanent (at most parameter 80 bytes, 64 at the start)\n"
                  "  options: --bind ADDR (the local address to connect from)\n";
     return 64;
 }
@@ -79,6 +80,16 @@ int transfer() {
     const std::uint64_t amount = std::strtoull(opt("amount").c_str(), nullptr, 10);
     const std::uint64_t fee = opt("fee").empty() ? 1 : std::strtoull(opt("fee").c_str(), nullptr, 10);
     if (to.empty() || amount == 0) return usage();
+    // T1-0: the memo is signed with the transfer and stored in the block for anyone to read. The
+    // validator checks its length against parameter 80 in force; here only the decoders' bound.
+    const std::string memo = opt("memo");
+    if (memo.size() > kMaxMemoBytes) {
+        std::cerr << "transfer: the memo is " << memo.size() << " bytes; at most " << kMaxMemoBytes
+                  << " (and parameter 80, 64 at the start)\n";
+        return 1;
+    }
+    if (!memo.empty())
+        std::cerr << "transfer: warning: the memo is public and permanent; anyone can read it in the chain\n";
     Connection conn(opt("network"));
     if (!connect(conn, error)) { std::cerr << "transfer: " << error << "\n"; return 1; }
     const auto a = conn.account(me, 10, error);
@@ -102,6 +113,7 @@ int transfer() {
     t.fee_asset = from->asset;
     t.fee = Amount(fee);
     t.nonce = a->nonce + 1;
+    t.memo.assign(memo.begin(), memo.end());
     if (!a->key_registered) t.public_key = k.public_key;
     auto sig = primechain::crypto::signProtocolMessage(k.secret_key, transferSigningPayload(t), error);
     if (!sig) { std::cerr << "transfer: " << error << "\n"; return 1; }
