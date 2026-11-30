@@ -535,6 +535,25 @@ if(PRIMECHAIN_BUILD_NEXT)
                          next_net_caps next_net_ring_size next_net_public next_net_public_flood next_net_public_limits
                          next_net_public_caps next_net_public_backoff next_net_public_wallet next_net_public_mempool
                          PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    # A3.2 N5: the local testnet (docs/local-testnet.md): the fault relay, and the simulation's scenarios
+    # against real processes (3 validators through the relay, a follower, two reference miners, the wallet),
+    # driven by next/tools/testnet/scenarios.py. Ports 19900-20019 (a block of 30 per test).
+    add_executable(primechain-next-relay next/tools/relay.cpp)
+    set_target_properties(primechain-next-relay PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_compile_options(primechain-next-relay PRIVATE -Wall -Wextra -Wpedantic)
+    find_program(PCNEXT_PYTHON3 python3)
+    if(PCNEXT_PYTHON3)
+        set(PCNEXT_TESTNET_PORT 19900)
+        foreach(mode crash catchup partition loss)
+            add_test(NAME next_testnet_${mode}
+                     COMMAND ${PCNEXT_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/next/tools/testnet/scenarios.py ${mode}
+                             $<TARGET_FILE_DIR:primechain-next-validator> ${PCNEXT_TESTNET_PORT})
+            set_tests_properties(next_testnet_${mode} PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+            math(EXPR PCNEXT_TESTNET_PORT "${PCNEXT_TESTNET_PORT} + 30")
+        endforeach()
+    else()
+        message(STATUS "python3 not found: the next_testnet_* tests are not registered")
+    endif()
     # B3.7 measurement programs: built only on request (not in `all`, no ctest entries).
     # See docs/b3.7-measurements.md.
     add_executable(primechain-next-ring-bench EXCLUDE_FROM_ALL next/bench/ring_bench.cpp)
