@@ -47,7 +47,7 @@ files (9341). A type not marked for a side is refused there from its header.
 | 5 | HELLO | V | protocol version, network ID (in full, ≤ 256 bytes), genesis hash, build commit (≤ 64 bytes), consensus public key (≤ 4,096 bytes), challenge (32 bytes); the first frame on a validator link (N2, `validator-program.md`) | fixed: 4,495 |
 | 6 | AUTH | V | the sender's consensus-key signature over `linkAuthPayload` (≤ 8,192 bytes); the second frame | fixed: 8,194 |
 | 16 | BLOCKS_REQUEST | V, B | from height, at most this many | fixed: 20 |
-| 17 | BLOCKS_CHUNK | V, B | from height, then per height: block (canonical), its ring batch if any (canonical), its certificates (canonical); heights consecutive | [72] |
+| 17 | BLOCKS_CHUNK | V, B | from height, count, then per height: block (canonical), its ring batch if any (canonical), its seal if the server keeps one (canonical, below); heights consecutive (N4) | [72] on V; on B the larger of [72] and the largest valid height (N4, below) |
 | 32 | RANGE | V, P | canonical range submission | [15] |
 | 33 | PRIME | V, P | canonical prime submission | [15] |
 | 34 | TRANSFER | V, P | canonical transfer | [15] |
@@ -85,7 +85,7 @@ strings and texts are length-prefixed (`codec.hpp`).
 | 15 | pending submissions per client, at most | 64 (rule 6) | enforced on the public port in N3 |
 | 29 | certificate size, at most | 256 KB | RING_REVEAL (plus 512 bytes for its other fields) |
 | 34 | mining message size, at most | 256 KB | RING_WORK |
-| 72 | validator message size, at most (new, proposed) | 16 MB | PROPOSAL, DECISION, BLOCKS_CHUNK |
+| 72 | validator message size, at most (new, proposed) | 16 MB | PROPOSAL, DECISION, BLOCKS_CHUNK on validator links (and the floor of its limit on block files, N4) |
 
 Parameter 72 must hold a single-item ring-batch proposal, [35] + [34] + 64 KB, so every valid
 reveal and segment can always be proposed, and must not be below [15]; a vote that breaks either
@@ -149,16 +149,15 @@ From the N1 review, carried into N2:
 - **Ring batches larger than [72]** (done in N2). With a large cost budget ([67]) a proposer could build a
   ring batch whose works exceed [72]; `buildRingBatch` should also stop at [72] (a small engine
   change, not made in N1).
-- **Blocks larger than [72]** (N2: the prime value's contents stop at [72] − 64 KB; a sealed block
-  also holds its ranges, up to [73] of them, so a block in a BLOCKS_CHUNK can still exceed [72] in the
-  worst case; for N4). The engine does not yet bound a closing prime's contents by size,
+- **Blocks larger than [72]** (done in N4, below: the block-file limit is derived from the parameters
+  so the largest valid height fits one frame). Before: the prime value's contents stop at [72] − 64 KB; a
+  sealed block also holds its ranges, up to [73] of them, so a block in a BLOCKS_CHUNK could exceed [72]. The engine does not yet bound a closing prime's contents by size,
   so a valid block (or proposal) could exceed [72] and could then not be sent. N3 (mempool,
   [7], [8]) or a size rule in `buildPrimeContents` should keep every valid value under [72].
 - **Limits at a vote** (N2: the larger of old and new for one block, above). Each node uses the limits in force at its own tip; around a change
   nodes a block apart may disagree on one frame. A decrease could take effect one notice later
   on the wire than in the table.
-- **BLOCKS_CHUNK contents** (block, ring batch, certificates of the height) are a proposal for
-  N4, which may change them before the testnet.
+- **BLOCKS_CHUNK contents** (done in N4, below): a height's certificates were replaced by its seal.
 
 ## The public port (A3.2 N3)
 
@@ -168,6 +167,59 @@ header or above the largest public limit, another version or another network clo
 (framing cannot be trusted); an unknown type, a validator-side type or a body over its type's limit is
 answered with SUBMISSION_RESULT (refused, the reason, hash all zero), its body is skipped unread and the
 connection goes on. Each counts as a violation of the client.
+
+## Block files (A3.2 N4)
+
+**BLOCKS_REQUEST** (16): from height, at most this many heights (a server sends at most 1,000, and
+about `blocks_chunk_bytes`, 4 MB, but always at least one height). **BLOCKS_CHUNK** (17): from height,
+the number of heights, then for each height, consecutive from the first:
+
+| Field | |
+|---|---|
+| block | `bytes(encode(Block))`, canonical |
+| ring batch | `u8` 0/1, then `bytes(encode(RingBatch))`: the batch applied before this block (B3.6) |
+| seal | `u8` 0/1, then `bytes(encode(Seal))`, when the server keeps the certificates of this height (A3-3) |
+
+An empty chunk (count 0) means the server has nothing at or after the height asked.
+
+**The seal** (`consensus_messages.hpp`, new in N4) replaces the provisional "certificates of the height":
+`text("primechain-next/block-seal")`, the certificate of the block's prime decision, the signed closing
+prime (canonical `PrimeSubmission`), and `u8` 0/1 then the certificate the decided value embedded (its
+`previous`). A certificate signs the hash of the prime **value** (A3.1 note 3), and that value is the
+block's transfers, governance, ring commits and payees, the hash of its header, the signed closing prime
+(journal data, D15: a block keeps only its hash) and the embedded previous certificate (which may differ
+from the one another node kept for that instance, since any quorum is valid). With the seal, the receiver
+rebuilds the value (`sealedValue`), checks that it hashes to what the certificate signed, that the
+closing prime is the block's (its submission hash), that the header names the validator set, and the
+certificate itself (`checkSeal`). So a certified header needs no re-execution to be trusted (F7); the
+mathematics is then checked when the block is applied.
+
+A server sends a seal for every height of its recent window ([14] W) and for the permanent checkpoints
+(every [14] K heights) and both sides of every validator-set change (A3-3): the heights whose
+certificates its node keeps. A height without a seal is vouched for by the next sealed one through the
+hash chain (A3-3: "one certified block vouches for its whole history"). Validators keep their seals in
+`chain/seals.dat` (`validator-program.md`).
+
+**The largest valid height fits one frame (the N2 open item).** On the block-file side (B) the limit of
+BLOCKS_CHUNK is the larger of [72] and `maxHeightBytes`, derived from the parameters in force: [73]
+ranges of [3] divisors of [4]-byte integers (each range 512 bytes of fields besides), one new key per
+range and for the prime (256 + 4,096 + 64 bytes each), the prime's contents (at most [72], as every
+valid value), a ring batch of [35], a closing prime of [15], two certificates of at most 1 MB
+(`kMaxCertificateBytes`, 128 signatures of 8 KB), and 64 KB for the header and counts. With the starting
+values that is **100,444,878 bytes (about 96 MB)**; [72] is 16 MB. A server always sends at least one
+height, so every valid height can be fetched; a chunk is otherwise kept near `blocks_chunk_bytes`. On
+validator links (V) BLOCKS_CHUNK keeps [72] (the links' send queues are bounded); a height larger than
+that is served only on the block-file port. Chosen over splitting a height across frames because the
+receiver must hold the whole block to verify it either way: splitting would keep each frame small but not
+the memory. Measured (`next_net_catchup_maximal`): a block of 1,000 ranges of 1,024 composites with
+32-byte divisors (the largest smallest factor of a 64-byte integer) is 33.9 MB, twice [72]; a validator
+link refuses to frame it, the block-file side frames it, and it arrives intact through a socket, read in
+the three steps of a receiver.
+
+Memory: a block-file client allocates a frame's body only after its header passed, and only from a peer
+it chose (a server reads nothing from its clients but BLOCKS_REQUEST and STATUS_REQUEST, refused from the
+header otherwise). A faulty chosen peer could still send a frame of up to the derived limit that decodes
+to several times its size (the open question above, now for B as well as V).
 
 ## Tests
 
@@ -184,3 +236,6 @@ value's lists, and in `next_wire_alloc` the block caps: 87,381 minimal transfers
 
 A3.2 N3 adds ACCOUNT_REQUEST and ACCOUNT (21 types; samples include an ACCOUNT of 1,000 holdings at the
 largest field sizes, which fits its fixed limit) and the two frontiers in STATUS.
+
+A3.2 N4 replaces a chunk's certificates with the seal of its height (samples: a chunk of two heights, the
+second with a ring batch and a seal) and derives the block-file limit of BLOCKS_CHUNK (above).

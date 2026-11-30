@@ -20,7 +20,7 @@ economy: ring bonds, banks with reserves held by the validators, and a rule-base
 | Part | Status |
 |---|---|
 | Main chain: one block per prime, atomic composite ranges, Pratt-checked closing primes, replay | engine built and tested (`next/`) |
-| Consensus: two-phase rounds, certificates, equivocation evidence, restart | core built and tested in simulation; networking (A3.2) in progress: wire format, validator links and the public port built for review |
+| Consensus: two-phase rounds, certificates, equivocation evidence, restart | core built and tested in simulation; networking (A3.2) in progress: wire format, validator links, the public port and catch-up from block files (with a follower mode for miners and wallets) built for review |
 | Reference miner and wallet (`primechain-next-miner`, `primechain-next-wallet`) | minimal versions built for review (A3.2 N3): main-chain mining, balances, transfers |
 | Protocol parameters: every number in one voted, versioned table | built (B3.1) |
 | Rings: certificates, ring math, segments, encodings (quadratic) | built (B3.2), checked against PARI/GP vectors |

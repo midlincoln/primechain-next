@@ -128,6 +128,11 @@ so far. The rest is designed or planned.
 | 63 | value of overdue notes over time | open | monetary-layer |
 | 64 | steps of enforcement (thresholds for limits, freeze, wind-down) | open | monetary-layer |
 
+From A3.2 N4, [74] and [76]–[79] also limit the clients of the block-file port (9341), counted apart from
+the public port's: requests per second, connections, connections per address, violations and back-off.
+N4 adds no parameter: catch-up sizes and timeouts are local settings (`validator-program.md`), and the
+block-file limit of BLOCKS_CHUNK is derived from [3], [4], [15], [35], [72] and [73] (`wire-format.md`).
+
 The value of a ring prime (17) is a number of its own and does not follow the main
 reward (1) when either is changed. A value of 0 stops ring issuance for new primes.
 

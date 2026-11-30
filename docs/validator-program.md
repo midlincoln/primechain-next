@@ -1,6 +1,7 @@
 # The validator program (A3.2 N2, 2026-11-29)
 
-**Status: built for review** (branch `a3.2-n2`; the public port, N3, on branch `a3.2-n3`, below). Code: `next/validator/` (`main.cpp`, `config.cpp`,
+**Status: built for review** (branch `a3.2-n2`; the public port, N3, on branch `a3.2-n3`; block files,
+catch-up and follower mode, N4, on branch `a3.2-n4`, below). Code: `next/validator/` (`main.cpp`, `config.cpp`,
 `daemon.cpp`), the durable state in `next/src/durable_file.cpp`; tests `next/tests/net_tests.cpp`
 (`ctest -R next_net`). It follows small rules 2, 3, 4, 5 and 7 of `a3.2-plan.md`, and the wire format
 of `wire-format.md`.
@@ -16,11 +17,13 @@ deadlines (`tick`, at `nextDeadline()`), and, on test networks, an in-process mi
 | `init --data-dir DIR --network ID` | creates DIR (mode 0700) with three new ML-DSA keys, `consensus.key`, `payout.key`, `miner.key` (mode 0600), and `record.txt`, the validator record binding the consensus key to the payout address, signed by both (D10, D18). Prints the key ID. Refuses a directory that already holds keys. |
 | `genesis --network ID --out FILE RECORD...` | the genesis file from the validators' record files; prints the genesis hash |
 | `run --config FILE` | runs the validator until `stop`, SIGTERM or SIGINT |
+| `follow --config FILE` | (N4) runs a follower: no consensus key; it syncs and follows the chain by block files and serves a local public port ("Block files and catch-up" below) |
 | `status --config FILE` | the status, over the operator socket |
 | `stop --config FILE` | stops it cleanly, over the operator socket (state saved, links closed) |
 | `version` | the build commit |
 
-Catch-up from block files (N4) and store tools will be further subcommands.
+Catch-up from block files (N4) is part of `run` (a validator that is behind catches up by itself) and of
+`follow`; store tools will be further subcommands.
 
 ## Files
 
@@ -105,7 +108,8 @@ Validator-side types only (`wire.cpp` sides): a frame of a type not allowed on v
 refused from its header. After the handshake: PROPOSAL, VOTE, DECISION, SYNC_REQUEST and the
 submissions go to the `Node` (from = the peer's index in the active set, looked up again for every
 frame; a peer whose key has left the set is closed); STATUS_REQUEST is answered with STATUS;
-BLOCKS_REQUEST and BLOCKS_CHUNK are accepted and ignored until N4. Frames are checked against the
+BLOCKS_REQUEST is answered with a BLOCKS_CHUNK within [72] (N4; the catch-up client itself uses the
+block-file port), and BLOCKS_CHUNK is ignored. Frames are checked against the
 limits in force at the node's tip, or, for one block after a vote changed a limit, the larger of
 the old and new value (`wire::transitionValues`).
 
@@ -332,6 +336,198 @@ flood. Three runs gave medians of 164 → 302 ms, 166 → 302 ms (before the yie
 199 → 267 ms (with it); on this host the timings move with the load of v1 (load average 2–3 on one
 core), so they are indications, not benchmarks. Memory stayed under 21 MB per validator (cap 150 MB).
 
+
+## Block files and catch-up (A3.2 N4)
+
+**Status: built for review** (branch `a3.2-n4`). Code: `next/validator/blocks.cpp` (the chunk builder
+and the catch-up client), the block-file port, the modes and the follower in `daemon.cpp`, the seal in
+`consensus_messages.hpp`, the seal file and the catch-up marker in `durable_file.cpp`,
+`Engine::applyFetchedHeight` and `Engine::storedHeight`, `Node::join`; tests `next_net_catchup*` and
+`next_net_follow` in `net_tests.cpp`. It follows the N4 row of `a3.2-plan.md` (F6, F7, F18) and A3-4.
+
+### The block-file port
+
+`blocks_listen` (9341 on the real hosts, rule 5; 19600 and up in tests). Anyone may connect (block files
+are public data). A client may send only BLOCKS_REQUEST and STATUS_REQUEST, one at a time: the next
+request is read only once the reply is sent, so a client cannot queue work; any other type is refused
+from its header and closes the connection. The public port's limits apply here too, counted separately:
+[76] connections, [77] per address, [74] requests per second, [78] violations then [79] seconds of
+back-off. No new parameter: what a block-file server sends is bounded by what it is asked, one chunk at a
+time, and by two local settings below. Chunks are built from the Store's canonical bytes (no decoding),
+round-robin over the waiting clients, at most `blocks_serve_bytes` per loop turn, after consensus
+deadlines and validator links, yielding as soon as a validator link has bytes waiting (as the public port
+does, F13). A chunk holds at most 1,000 heights and about `blocks_chunk_bytes`, but always at least one
+height: on this side the frame limit is derived so the largest valid height fits (`wire-format.md`,
+"Block files"). BLOCKS_REQUEST is also answered on validator links, within [72].
+
+Each height is its block, its ring batch if any, and its **seal** when the node keeps the certificates of
+that height (A3-3: every height of the last W, every K-th, both sides of a set change): the certificate
+of the prime decision, the signed closing prime and the certificate the value embedded
+(`wire-format.md`). Validators write a seal for every block they seal (`chain/seals.dat`, append-only,
+checksummed frames, the last incomplete frame cut away, anything else refuses to start; compacted to the
+kept heights once it holds more than twice as many plus 1,000) and serve the ones whose certificates are
+kept.
+
+### Catch-up
+
+A validator has two modes. In **consensus** (a `Node`) it asks its `block_peer`s for STATUS every
+`catchup_poll_ms`; when one is `catchup_gap` (3) or more blocks ahead for 5 s, or at once after a start
+before anything was decided, it **catches up**: it saves its state, writes the catch-up marker
+(`chain/catchup.dat`), drops the Node (the open block's decisions stay in `consensus.dat`), reopens the
+engine on its Store and fetches blocks. A node only a block or two behind is left to the decision window
+(SYNC_REQUEST, A3.1), as before.
+
+The client talks to one peer at a time over a non-blocking connection in the one event loop (rule 3):
+STATUS (a peer with another genesis is dropped), then BLOCKS_REQUEST from the local tip + 1,
+`catchup_batch` heights at a time. **Every height is verified before it is applied:**
+
+1. **Hash chain:** the first block must name the local tip, each next one the previous block.
+2. **Certificate:** heights are staged on disk (`staging.dat`, never in the Store) until one arrives with
+   a seal. The seal is checked against the validator set active at the segment's start, from the local
+   state (`checkSeal`): the header must name that set, the rebuilt value must hash to what the
+   certificate signed, and a quorum of the set must have signed it. Through the hash chain it vouches for
+   the whole segment. A set change always has seals on both sides (A3-3), so a segment never spans one;
+   following changes along the way is applying the blocks, whose state holds the next set.
+3. **Mathematics:** each height of the verified segment is checked as in a replay (`applyFetchedHeight`:
+   the ring batch as a certified batch, `applyCertifiedRingBatch`, then every range and divisor, key,
+   transfer, reward, distribution and the header with its state root) in a dry run, and only then applied
+   and persisted. At most `catchup_apply_ms` (50 ms) of applying per loop turn.
+
+**Retry, drop, back-off.** A peer that times out (no progress for `catchup_timeout_ms`), fails or closes is
+retried with back-off (1 s, doubling to 30 s) and the next peer is used. A peer that serves a bad block (a
+chunk that does not decode, a broken hash chain, a seal that does not verify, a block whose contents do
+not match its certified header) is **dropped** for `catchup_ban_s` (600 s) and logged
+(`catch-up: dropped peer … it served a bad block: <why>`); what it staged is discarded and the next peer
+continues from the local tip. Heights already applied are kept: they were verified.
+
+**Progress kept, restart resumes.** The Store is the progress: a node killed during a catch-up restarts
+from its tip (the marker says it was catching up; `start … catching-up (resumed from the store)`), and the
+staging file it left is discarded (it was unverified).
+
+**Joining consensus.** Once every block peer has answered since the last height applied and none is
+ahead, the validator joins at its tip (`Node::join`): the next instance (tip + 1, 0), the certificate of
+the tip's prime decision from its verified seal and the set that signed it, the certificates kept (those
+of `consensus.dat` up to the height it left at, and those of the seals received). The state is rewritten
+and the marker removed (`catch-up: joined consensus at height …`). The open block's decisions then come by
+the decision window as before. **Proposer-skip counters start at zero after a catch-up** (a choice, see
+below).
+
+**Rollback (F6).** If a peer's chain does not continue the local tip (its next block names another parent,
+or its tip differs from the local block at that height), the client compares blocks from the top down,
+64 heights per request, to find the highest common height f. It then fetches the peer's chain from f + 1
+and verifies it as above, with the local validator set; only when a seal verifies does it roll back:
+`chain/` is renamed `chain.rolledback-<time>` (kept for the operator, nothing deleted, D19) and a new
+`chain/` is rebuilt to height f from the old blocks, each checked again as it is applied, with the seals
+up to f; then the verified heights are applied. A local ring batch of the open block that differs from the
+certified one is rolled back the same way. A validator in consensus is never rolled back directly: it
+first falls behind (it cannot decide on a fork), catches up, and the conflict is found there.
+
+### Follower mode: `primechain-next-validator follow --config FILE`
+
+A non-voting node with no consensus key, for miners and wallets that want their own verified copy of the
+chain (as in v1, where miners kept a local copy). It syncs from genesis by block files exactly as a
+validator catches up, keeps following new certified blocks (it asks its block peers every
+`catchup_poll_ms`, and at once when its upstream reports a new block), verifies everything itself and
+serves a **local public port** (`public_listen`, 127.0.0.1:9339 unless set; same per-client limits):
+STATUS and ACCOUNT from its verified copy; submissions are forwarded to `upstream`, a validator's public
+port, and the validator's SUBMISSION_RESULT is passed back (busy when the upstream is unreachable or
+silent for 30 s). The open block is not certified data a follower can check, so its STATUS reports the
+upstream's accepted frontier and instance when the upstream is at the follower's own tip (advice for the
+miner; validators check every range anyway). It keeps no seals and serves no block files. Miners and
+wallets stay free of engine code (rule 3): they talk to the follower's public port as to a validator's
+(`miner-and-wallet.md`).
+
+| File (follower) | |
+|---|---|
+| `DIR/LOCK`, `DIR/control.sock` | as for a validator (`status`, `stop`) |
+| `DIR/chain/` | the Store (D19), the only state |
+| `DIR/staging.dat` | unverified heights of the segment being fetched (discarded at start) |
+
+A follower's config takes `network`, `data_dir`, `genesis`, at least one `block_peer`, optionally
+`public_listen`, `upstream` and the catch-up keys below; `listen`, `peer` and `dev_miner` are refused.
+
+### Config keys (N4)
+
+| Key | |
+|---|---|
+| `blocks_listen` | `address:port` of the block-file port (off when absent); must differ from `listen` and `public_listen` |
+| `block_peer` | `address:port` of a block-file port to fetch from, one line per peer (validators: the others' ports) |
+| `upstream` | (follower) a validator's public port, where submissions are forwarded |
+| `blocks_chunk_bytes` | a chunk served holds about this much, at least one height (default 4 MB; 64 KB – 64 MB) |
+| `blocks_serve_bytes` | chunks served per loop turn, at most (default 8 MB; 64 KB – 1 GB) |
+| `blocks_idle_ms` | a silent block-file connection is closed (default 120 s) |
+| `catchup_gap` | blocks behind a block peer before catching up by block files (default 3; 1 – 10⁶) |
+| `catchup_batch` | heights asked per request (default 128; 1 – 1,000) |
+| `catchup_timeout_ms` | a session without progress fails (default 15 s; 1 s – 10 min) |
+| `catchup_ban_s` | a peer that served a bad block is not used (default 600 s; 1 s – 1 day) |
+| `catchup_poll_ms` | the block peers' heights are asked this often (default 1 s; 50 ms – 10 min) |
+| `catchup_apply_ms` | verified heights applied per loop turn, at most this long (default 50 ms; 1 ms – 10 s) |
+
+All local settings (D20 "not parameters"): they change nothing anyone may send. `status` adds `mode`
+(consensus, catching-up, follow), `state_root`, the catch-up counters (applied, seals verified, chunks,
+bytes, sessions, failures, bad peers, rollbacks, one `catchup_peer` line per peer with its state), the
+block-file counters and, for a follower, its upstream and forwarding counters.
+
+### Files (N4)
+
+| File | Contents |
+|---|---|
+| `DIR/chain/seals.dat` | the seals kept (above) |
+| `DIR/chain/catchup.dat` | while catching up: `PCNXCATC` ‖ length ‖ (the height left at, below which `consensus.dat`'s certificates stay valid; the Store's tip when written; the keys and digest of the set that signed the last verified seal; the set-change heights seen) ‖ SHA3-256; replaced atomically; a bad checksum refuses to start |
+| `DIR/staging.dat` | unverified heights being fetched; discarded at start |
+| `DIR/chain.rolledback-<time>/` | a rolled-back chain directory, kept (F6) |
+
+With the marker present, a store ahead of `consensus.dat` is expected and the validator starts catching
+up instead of restoring; without it, the N2 refusals hold.
+
+### Tests (N4)
+
+| Test | What |
+|---|---|
+| `next_net_catchup` | F18: 300 blocks built in process, the three validators go on mining; a fresh follower syncs from genesis from the three; at the end its tip and state root equal each validator's |
+| `next_net_catchup_behind` | K = 10, W = 20 ([14]); validator 2's chain removed, 0 and 1 go on past 124; validator 2 starts from genesis, catches up by block files (most heights through the hash chain to every tenth seal) and joins; with validator 0 stopped, 1 and 2 still decide (2 votes); same tip and state root |
+| `next_net_catchup_resume` | a 600-block chain; validator 2 from genesis with small requests is killed (SIGKILL) mid-sync; on restart it resumes from its store (it does not apply the earlier heights again), completes and joins |
+| `next_net_catchup_badpeer` | a proxy in front of validator 0's block-file port corrupts chunks: a header (hash chain), a seal's signature (certificate), a divisor (mathematics); in each case a fresh follower that asks the proxy first drops it and completes from the others with the validators' state root |
+| `next_net_catchup_rollback` | a follower's store gets two blocks sealed locally, certified by nobody; the validators go on; on restart the follower finds the common height, verifies the certified chain, rolls back its blocks (kept in `chain.rolledback-*`) and follows the validators' chain |
+| `next_net_catchup_maximal` | the largest valid height: 1,000 ranges of 1,024 composites with 32-byte divisors (33.9 MB, twice [72]) fits a block-file frame (limit 96 MB), not a validator link; through a socket it arrives intact |
+| `next_net_follow` | a follower syncs, follows, and the reference miner mining only through the follower's public port gets blocks decided by the validators; its submissions were forwarded and accepted; the follower ends on the validators' tip and state root |
+| `next_net_catchup_setchange` | K = 10, W = 20, notice 5; during the chain built in process validators 0 and 1 vote validator 2 out; a follower from genesis syncs across the change (each seal checked against the set active at its height, the new set from the state) and ends with the two-validator set, the validators' tip and state root |
+| `next_net_catchup_speed` | 3,000 blocks built in process; a follower and a validator from genesis; heights per second and RSS (below) |
+
+### Choices made in N4 (proposals, for review)
+
+1. **The seal** replaces the provisional "certificates of the height" in a chunk: a certificate signs a
+   value, not a header, so the closing prime and the embedded previous certificate must travel with it.
+2. **One frame per height on block files,** with a limit derived from the parameters (96 MB at the starting
+   values), rather than a height split over frames: the receiver holds the whole block either way.
+3. **Proposer-skip counters start at zero** after a catch-up (`Node::join`): they are derived from every
+   certificate since genesis, which a catch-up does not carry. Only who proposes is affected; they agree
+   again once each validator has signed or proposed.
+4. **Rollback rebuilds the store** in a new `chain/` from the old one up to the common height (each height
+   checked again) and keeps the old directory, instead of truncating files in place.
+5. **A follower takes the open block's accepted frontier from its upstream** (not certified data); it keeps
+   no seals and serves no block files.
+6. **No new parameter**: [74] and [76]–[79] also limit block-file clients; sizes and timeouts are local.
+
+### Measured: catch-up speed (this host, one core shared with the live v1 validator, load 2.5, 2026-11-30)
+
+`next_net_catchup_speed`: 3,000 blocks (small numbers, about two decisions each), the starting retention
+(W = K = 1,000, so 1,002 heights carry a seal: 1,000 of the window and two checkpoints), three validators
+serving; validator 0's chain directory 70 MB (blocks 1.6 MB, certificates 13.5 MB, seals 56 MB: the seal
+file is compacted only past twice the kept heights plus 1,000, and a seal with a 3-signature certificate,
+the embedded previous certificate and the closing prime with its key is about 19 KB).
+
+| | time | heights/s | applying | transferred | peak RSS |
+|---|---|---|---|---|---|
+| follower from genesis | 45.6 s | 66 | 41.2 s | 24 chunks, 19.9 MB | 21.7 MB |
+| validator from genesis (chain removed, keys kept), to joining consensus | 45.8 s | 65 | 37.1 s | | 47.0 MB |
+
+Per height: the dry run and the apply (with the Store's fsync) about 8–14 ms, a seal check about 2 ms (two
+ML-DSA verifications). Before N4 made dry runs journal the divisor map instead of copying it on the first
+write, the same sync ran at 12 and 17 heights/s, slower with every height (the map grows with the
+frontier). Applying still grows slowly with height (about 3 ms per height at 500, 14 ms at 3,000 in
+`prof` runs on this host); the rest of the growth is in the engine's dry-run savepoint (B3.8), not in
+the catch-up. Followers in the other tests stayed at 10–25 MB.
 
 ## Measured (this host, 2026-11-29)
 
