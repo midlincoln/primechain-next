@@ -11,7 +11,8 @@
 //            compared byte for byte; the queries are checked against the engine
 //   crash    test 3: every way an append can be cut (each file at each height boundary, and inside a
 //            frame) reopens to exactly the index of the last complete height; damage (a flipped byte) is
-//            refused and a rebuild restores the same bytes
+//            refused by a plain open, cut back by a repairing open to the last height before it, and the
+//            heights above are indexed again (extendIndex) to the same bytes; a rebuild restores them too
 //   factor   test 4: for every integer up to the frontier, the factorization from chain records equals
 //            one by trial division; every Pratt certificate the follower sends checks under an independent
 //            verifier written here
@@ -24,6 +25,8 @@
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/query.hpp"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -31,6 +34,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <unistd.h>
@@ -192,7 +196,7 @@ std::array<std::uint64_t, 4> fileSizes(const std::string& dir) {
 void checkSums(World& w, const std::vector<query::Event>& events, bool all) {
     for (const auto& ev : events) {
         const i128 v = static_cast<i128>(ev.amount.raw());
-        w.sums[{ev.asset, ev.address}] += ev.negative ? -v : v;
+        w.sums[std::make_pair(ev.asset, ev.address)] += ev.negative ? -v : v;
     }
     auto check = [&](const query::Asset& a, const Address& who, i128 sum) {
         const Amount owned = w.engine->assets().owned(AssetId{a.ring, a.q, a.index}, who);
@@ -203,7 +207,7 @@ void checkSums(World& w, const std::vector<query::Event>& events, bool all) {
     if (all) {
         for (const auto& [key, sum] : w.sums) check(key.first, key.second, sum);
     } else {
-        for (const auto& ev : events) check(ev.asset, ev.address, w.sums[{ev.asset, ev.address}]);
+        for (const auto& ev : events) check(ev.asset, ev.address, w.sums[std::make_pair(ev.asset, ev.address)]);
     }
 }
 
@@ -441,7 +445,8 @@ void rebuildTest(std::uint64_t blocks) {
     const std::uint64_t tip = w.engine->height();
     const auto latest = ask<query::LatestAnswer>(w, query::LatestRequest{5}, "latest");
     require(latest.blocks.size() == 5 && latest.blocks[0].height == tip && latest.blocks[4].height == tip - 4, "latest 5, newest first");
-    require(latest.blocks[0].hash == w.engine->tip() && latest.blocks[0].time == 1700000000 + tip * 7, "the tip's hash and time");
+    require(latest.blocks[0].hash == w.engine->tip() && latest.blocks[0].local_time == 1700000000 + tip * 7,
+            "the tip's hash and local time");
     const auto by_height = ask<query::BlockAnswer>(w, query::BlockRequest{std::uint64_t{100}, Hash256{}, false}, "block 100");
     const auto by_hash = ask<query::BlockAnswer>(w, query::BlockRequest{std::nullopt, by_height.summary.hash, true}, "block by hash");
     require(by_hash.summary == by_height.summary && by_hash.full && !by_hash.block.empty(), "a block by hash is the block by height");
@@ -571,8 +576,24 @@ void crashTest() {
         Index ix;
         require(!ix.open(work, error), "a flipped byte is damage, refused: " + error);
     }
-    require(rebuildIndex(*w.engine, w.genesis, work, w.root + "/scratch", {}, error), "rebuild: " + error);
-    requireSameFiles(full, work, "the rebuild after damage");
+    // Incremental repair: cut back to the last height before the damaged frame (every height from 3 on has
+    // events, so it is top / 2), then only the heights above are indexed again: the same bytes.
+    const std::string damaged = w.root + "/damaged";
+    copyIndex(work, damaged);
+    {
+        Index ix;
+        require(ix.open(work, error, /*repair=*/true) && !ix.repaired().empty(), "a repairing open cuts the damage off: " + error);
+        require(ix.height() == top / 2, "repaired to the last height before the damage: " + std::to_string(ix.height()));
+        require(prefixOf(work, full, w.sizes[top / 2]), "the repaired files are exactly the index of that height");
+        require(alignIndex(*w.engine, ix, error) && ix.height() == top / 2, "it matches the store: " + error);
+        require(extendIndex(*w.engine, w.genesis, ix, w.root + "/scratch", {}, error) && ix.height() == top,
+                "the missing heights are indexed again: " + error);
+        require(!fs::exists(w.root + "/scratch"), "the scratch directory is removed");
+    }
+    requireSameFiles(full, work, "the repair after damage");
+    // A full rebuild of the damaged copy gives the same bytes too.
+    require(rebuildIndex(*w.engine, w.genesis, damaged, w.root + "/scratch", {}, error), "rebuild: " + error);
+    requireSameFiles(full, damaged, "the rebuild after damage");
     // Truncation (F6 rollback): cut back, then index the same heights again: the same bytes.
     {
         copyIndex(full, work);

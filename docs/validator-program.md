@@ -599,21 +599,29 @@ that frame is. Writes are not fsynced per height (the Store is; the index is der
 `blocks.ix` (consecutive heights, each starting where the previous one ended), cuts off an incomplete last
 frame, and cuts the other files back to the end of the last complete height (an interrupted append);
 anything else that does not check (a bad checksum, a gap, a file shorter than `blocks.ix` says) is
-damage. **A damaged index, or one not at the store's height** (new, or a stop between a block and its
-index entry), **is rebuilt at startup** before the follower starts following; it is never refused, since it
-holds nothing the blocks do not. On a rollback (F6) the index is cut back to the fork height.
+damage. **A damaged index is repaired, not rebuilt, at startup**: every file is cut back to the highest
+height whose `blocks.ix` frame and the `txs.ix`, `events.ix` and `ranges.ix` frames it points to are complete
+and check (a height is complete once its `blocks.ix` frame, written last, is). The index is then aligned
+with the store (cut to the store's height, and below the first height whose block hash differs, which only
+an interrupted rollback leaves) and **the missing heights are indexed again**: those after the store's
+latest snapshot from the replay the store does on opening anyway (no extra replay), and a gap below the
+snapshot (a new index, a large repair) by a replay from genesis on a scratch engine that indexes only the
+missing heights, since the engine keeps no state of earlier heights to start from. A failure there stops
+indexing, never the follower. On a rollback (F6) the index is cut back to the fork height.
 
 **Blocks carry no time** (D9), so the time of a height is the follower's own clock when it applied it,
-kept in `times.ix` outside the derived files; a rebuild keeps it, and heights applied by a rebuild (or
-before the index existed) have no time. A follower that synced from genesis has its sync times, not the
-mining times.
+kept in `times.ix` outside the derived files: **local and approximate**, never chain data, different on
+every follower. The query messages name it so (`local_time`, `from_local_time`, `to_local_time`,
+`local_day`). A rebuild and a repair keep it (a height indexed again keeps its time); heights applied by a
+rebuild or before the index existed have none (0). A follower that synced from genesis has its sync times,
+not the mining times.
 
 **Memory** (`index_memory_bytes` in `status`): per address the `events.ix` offsets of its events (8 bytes
 each, plus the address), per item an 8-byte hash prefix and its offset, per range an offset, and the
 `blocks.ix` offset of every 64th height. A block by hash is found by a scan of `blocks.ix`. The sorted
 on-disk address index waits for the trigger in `t1-plan.md` (50 MB of offsets).
 
-**Rebuild** (`reindex`, and at startup): every stored height is replayed from genesis on a scratch engine
+**Rebuild** (`reindex`; at startup only the missing heights, as above): every stored height is replayed from genesis on a scratch engine
 in `DIR/index.rebuild/` (its own store, removed afterwards; the disk holds a second copy of the chain
 meanwhile) and indexed exactly as the follower indexes; the four derived files are then renamed into
 place. `reindex` takes the data directory's lock, so the follower must be stopped.
@@ -634,9 +642,9 @@ request that cannot be answered gets QUERY_REFUSED with the reason.
 |---|---|
 | HISTORY (address, asset or all, from height, cursor, page) | events newest first, each with the balance in its asset just after it and, for a transfer's events, its memo (T1-0); `more` and the cursor of the next page (an `events.ix` offset, stable while blocks arrive). Balances start from the ledger at the tip (when the index is at the engine's height; else from the sum of the events) |
 | ITEM (hash) | kind, height, position, the item's canonical encoding, a transfer's memo, and the events it caused; a pending transfer is unknown here |
-| BLOCK (height or hash, full) | the summary (with its time), and with `full` the stored block and ring batch |
+| BLOCK (height or hash, full) | the summary (with its local time), and with `full` the stored block and ring batch |
 | LATEST (count) | the last N summaries, newest first |
-| REWARDS (address, from time, to time) | range-reward, prime-reward, distribution and ring-award totals per day (unix day) and kind, and per kind; amounts summed over assets (each main-chain prime is its own asset) |
+| REWARDS (address, from local time, to local time) | range-reward, prime-reward, distribution and ring-award totals per local day (unix day of the follower's apply time: approximate) and kind, and per kind; amounts summed over assets (each main-chain prime is its own asset) |
 | POOL | the fee pool per asset, the epoch length in force, the last height that ended an epoch with its distribution events, the next one |
 | FACTOR (n) | the factorization of n from chain records: the recorded divisor chain (n, d, height of the range), then the primes with exponents; refused below 2 and above the closing prime of the last indexed block |
 | PRATT (p) | the full Pratt certificate of p from chain records: per prime, the witness from its block (2 is the base, 3 takes 2, the genesis seeds, D7) and the factorization of p − 1, recursively; **checked (`query::verifyPratt`) before it is sent**; refused for a composite |
@@ -644,7 +652,8 @@ request that cannot be answered gets QUERY_REFUSED with the reason.
 | QUERY_STATUS | the public STATUS body, plus index height, bytes, memory and why indexing stopped |
 
 `status` adds `index_height`, `index_bytes`, `index_events`, `index_memory_bytes`, `index_ms` (time spent
-indexing, for the catch-up slowdown), `index_rebuilds`, `index_stopped` and the query counters.
+indexing, for the catch-up slowdown), `index_rebuilds` (scratch replays), `index_replayed` (heights indexed
+from the store's replay on opening), `index_stopped` and the query counters.
 
 ### Config key (T1a)
 
@@ -658,7 +667,7 @@ indexing, for the catch-up slowdown), `index_rebuilds`, `index_stopped` and the 
 |---|---|
 | `next_index_codec` | the query messages round-trip; trailing bytes are refused; every type 53–64 is local only and refused from its header as the wrong side on validator links, the public port and block files (test 5, codec); a Pratt certificate checks, a wrong witness or a missing node does not |
 | `next_index_rebuild` | tests 1 and 2: 2,000 blocks (bulk sends every 10 blocks, half with memos; a receiver paying back; epoch distributions to two validators every 50) indexed block by block; at every height the touched (asset, address) pairs, every 100 heights all of them, sum to the ledger; the rebuild equals the incremental files byte for byte; the queries against the engine (items with their memos and events, history pages with running balances, block by hash, latest, rewards, pool, validators, status, page limits) |
-| `next_index_crash` | test 3: an append cut after each file and inside a frame, at many heights, reopens to exactly the files of the last complete height; a flipped byte is damage and a rebuild restores the same bytes; a truncated index is the index of that height |
+| `next_index_crash` | test 3: an append cut after each file and inside a frame, at many heights, reopens to exactly the files of the last complete height; a flipped byte is damage, a repairing open cuts it back to the height before it and indexing the heights above again gives the same bytes, as does a rebuild; a truncated index is the index of that height |
 | `next_index_factor` | test 4: 400 blocks; every integer up to the frontier factors from chain records as by trial division; every Pratt certificate the follower builds checks under an independent verifier in the test; composites and integers above the frontier are refused |
 | `next_net_index` | tests 1, 3 and 5 with processes: a validator refuses `index = true`; a follower indexes 40 blocks and follows the reference miner's; `query.sock` is 0660 and answers; a query type on the public port is refused and counted as a violation, on a validator link it closes the link; killed with SIGKILL while blocks arrive, restarted, its index comes back at its store's height; stopped, `reindex` gives the same bytes |
 
@@ -678,8 +687,10 @@ those tests do.
 4. **Times are local** (`times.ix`), since blocks have none; `REWARDS` per day uses them.
 5. **A rebuild replays on a scratch engine with its own store** (the follower's engine cannot be replayed
    from genesis in place), so it needs the disk of a second copy of the chain while it runs.
-6. **An index behind its store is rebuilt from genesis at startup** (after a kill between a block and its
-   entry): simple and exact; a resumable rebuild can come later if rebuilds get long.
+6. **An index behind its store, or damaged, is repaired incrementally at startup**: cut back to its last
+   consistent height, then the heights above the store's snapshot come from the store's own replay on
+   opening; only a gap below the snapshot needs a replay from genesis on a scratch engine (the engine keeps
+   no state of earlier heights: that replay is the price, the index writes are only the missing heights).
 
 ## Measured (this host, 2026-11-29)
 

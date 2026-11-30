@@ -267,7 +267,7 @@ They are not `wire::Message` alternatives: `query.hpp` encodes and decodes their
 | 54 | ITEM_REQUEST | item hash |
 | 55 | BLOCK_REQUEST | flag (1: by height, then the height; 0: the block hash), full (0/1) |
 | 56 | LATEST_REQUEST | count (0: 100; at most 1,000) |
-| 57 | REWARDS_REQUEST | address, from time, to time (unix seconds; 0: open) |
+| 57 | REWARDS_REQUEST | address, from local time, to local time (unix seconds of the follower's apply times, local and approximate; 0: open) |
 | 58 | POOL_REQUEST | empty |
 | 59 | FACTOR_REQUEST | n (integer ≤ 64 bytes) |
 | 60 | PRATT_REQUEST | p (integer ≤ 64 bytes) |
@@ -282,7 +282,7 @@ QUERY_ANSWER (63) is the request's type (one byte), then:
 | 54 | hash, kind (1 transfer, 2 governance, 3 ring commit, 4 ring payee, 5 ring reveal), height, position, the item (bytes), memo (bytes), events |
 | 55 | block summary, full (0/1), then if full: the block (bytes), ring batch flag and bytes |
 | 56 | count, block summaries |
-| 57 | days, then totals: count, per line: day, kind, total (amount), count |
+| 57 | days, then totals: count, per line: local day, kind, total (amount), count |
 | 58 | count, per asset: asset, amount; epoch length, last distribution height, its events, next distribution height |
 | 59 | n, prime (0/1), factors (count, per prime: prime, exponent), steps (count, per step: m, d, height) |
 | 60 | p, count, per node: prime, witness, factors of p − 1, height of its block |
@@ -292,7 +292,7 @@ QUERY_ANSWER (63) is the request's type (one byte), then:
 An **event** is: height, address, asset (ring, q, index), sign (0/1), amount, kind (1 sent, 2 received,
 3 fee, 4 range-reward, 5 prime-reward, 6 distribution, 7 ring-deposit, 8 ring-refund, 9 ring-award),
 reference kind (0 none, 1 item, 2 range, 3 prime), then the item hash, the range's start and end, or the
-prime. A **block summary** is: height, hash, time (unix seconds the follower applied it; 0 unknown), prime,
+prime. A **block summary** is: height, hash, local time (unix seconds the follower applied it, by its own clock: local and approximate, not chain data; 0 unknown), prime,
 provider, counts of ranges, transfers, governance items, ring commits, ring payees, ring reveals, ring
 blocks, span flag, span start and end. `events.ix` and `blocks.ix` hold these encodings
 (`validator-program.md`). Every list count is bounded by the bytes left, as everywhere in N1.

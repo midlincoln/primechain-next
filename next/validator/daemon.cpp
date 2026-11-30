@@ -366,7 +366,9 @@ private:
     void expireForwarded(std::uint64_t now);
     const char* modeName() const;
     // T1a: the index and the query socket (followers with index = true).
-    bool openIndex(std::string& error);
+    bool prepareIndex(std::string& error);  // before the store opens: the index files, repaired if damaged
+    bool indexReplayed(const Engine& engine, const Block& block, const std::optional<RingBatch>& batch);
+    bool finishIndex(std::string& error);   // after: aligned with the store, the missing heights indexed
     void onApplied(const Block& block, const std::optional<RingBatch>& batch);
     void stopIndexing(const std::string& why);
     QueryEnv queryEnv() const;
@@ -439,7 +441,10 @@ private:
     std::unique_ptr<Index> index_;
     std::string index_stopped_;  // why indexing stopped (empty: it runs)
     double index_s_{0};          // time spent indexing (measurement: the catch-up slowdown)
-    std::uint64_t index_rebuilds_{0};
+    std::uint64_t index_rebuilds_{0};  // scratch replays (a gap below the store's snapshot, or a rebuild)
+    std::uint64_t index_replayed_{0};  // heights indexed from the store's own replay on opening
+    bool index_replay_checked_{false}; // the first such height follows the index's last hash
+    bool index_replay_off_{false};     // it did not: the gap is left to finishIndex
     QuerySocket query_;
 };
 
@@ -604,11 +609,20 @@ bool Daemon::startup(std::string& error) {
 
     if (!seals_.open(chain, error)) return false;  // validators and followers: the seals of certified heights
     if (config_.follow) {
-        auto engine = Engine::open(chain, policy_, genesis_.genesis, error);
+        // T1a: the index files first, so the heights the store replays on opening (those after its latest
+        // snapshot) are indexed from that replay when the index lacks them; finishIndex does the rest.
+        Engine::ReplayObserver replayed;
+        if (config_.index) {
+            if (!prepareIndex(error)) return false;
+            replayed = [this](const Engine& e, const Block& b, const std::optional<RingBatch>& batch, std::string&) {
+                return indexReplayed(e, b, batch);
+            };
+        }
+        auto engine = Engine::open(chain, policy_, genesis_.genesis, error, replayed);
         if (!engine) { error = "cannot open the chain store: " + error; return false; }
         engine_.emplace(std::move(*engine));
         mode_ = Mode::Follow;
-        if (config_.index && !openIndex(error)) return false;
+        if (config_.index && !finishIndex(error)) return false;
         refreshContext();
         catchup_->setFetching(true, nowMs());
         logLine(std::string("start follow build=") + buildCommit() + " network=" + config_.network_id + " genesis=" + hex(genesis_hash_) +
@@ -2409,6 +2423,7 @@ std::string Daemon::statusText() const {
           << "index_memory_bytes: " << index_->memoryBytes() << "\n"
           << "index_ms: " << static_cast<std::uint64_t>(index_s_ * 1000) << "\n"
           << "index_rebuilds: " << index_rebuilds_ << "\n"
+          << "index_replayed: " << index_replayed_ << "\n"
           << "index_stopped: " << (index_stopped_.empty() ? std::string("no") : index_stopped_) << "\n"
           << "query_clients: " << query_.clients() << "\n"
           << "query_connections_total: " << q.connections << "\n"
@@ -2424,30 +2439,91 @@ std::string Daemon::statusText() const {
 
 // ---------------------------------------------------------------- T1a: the index and the query socket
 
-// Opens the index; one that is damaged, or not at the store's height (a new index, or a stop between a
-// block and its index entry), is rebuilt from the store first (it holds nothing the blocks do not).
-bool Daemon::openIndex(std::string& error) {
+// Opens the index files before the store. A damaged index is cut back to its last height that is complete
+// and checks in every file (Index::open with repair); one that not even that opens is started again empty.
+// No height is lost for good: finishIndex indexes whatever is missing.
+bool Daemon::prepareIndex(std::string& error) {
     const std::string dir = config_.data_dir + "/index";
     index_ = std::make_unique<Index>();
     std::string why;
-    const bool opened = index_->open(dir, why);
-    if (!opened || index_->height() != engine_->height()) {
-        logLine(opened ? "index: at height " + std::to_string(index_->height()) + ", the store at " + std::to_string(engine_->height()) +
-                             "; rebuilding it from the store"
-                       : "index: damaged (" + why + "); rebuilding it from the store");
+    if (index_->open(dir, why)) return true;
+    logLine("index: damaged (" + why + "); cutting it back to its last complete height");
+    if (index_->open(dir, why, /*repair=*/true)) {
+        logLine("index: repaired: " + index_->repaired());
+        return true;
+    }
+    logLine("index: cannot be repaired (" + why + "); starting it again");
+    std::error_code ec;
+    for (const char* name : {"blocks.ix", "txs.ix", "events.ix", "ranges.ix"}) fs::remove(dir + "/" + name, ec);
+    if (!index_->open(dir, error)) {
+        error = "index: " + error;
+        return false;
+    }
+    return true;
+}
+
+// Engine::open replays the heights after the store's latest snapshot; each one the index lacks next is indexed
+// here, from that replay (no extra work but the index's own). Time 0: a height indexed again keeps the local
+// time times.ix has for it. Never fails the opening: indexing problems stop indexing only.
+bool Daemon::indexReplayed(const Engine& e, const Block& b, const std::optional<RingBatch>& batch) {
+    if (!index_ || !index_stopped_.empty() || index_replay_off_) return true;
+    const std::uint64_t h = b.header.height;
+    std::string why;
+    if (index_->height() == 0 && h == 3) {  // a new index on a store without a snapshot: the seeds first
+        for (const auto& seed : e.blocks())
+            if (seed.header.height <= 2 && seed.header.height == index_->height() + 1 &&
+                !index_->add(e, seed, std::nullopt, 0, why)) {
+                stopIndexing(why);
+                return true;
+            }
+        index_replay_checked_ = true;  // the seeds are the genesis: nothing to compare
+    }
+    if (index_->height() + 1 != h) return true;  // held already (finishIndex checks it), or a gap below the snapshot
+    if (!index_replay_checked_) {
+        // The first height added here must follow the index's last one (an index left from another chain
+        // above a fork would otherwise get new heights on top of old ones).
+        Index::BlockEntry last;
+        if (!index_->entry(index_->height(), last, why) || last.summary.hash != b.header.previous_hash) {
+            index_replay_off_ = true;
+            return true;
+        }
+        index_replay_checked_ = true;
+    }
+    if (!index_->add(e, b, batch, 0, why)) stopIndexing(why);
+    else ++index_replayed_;
+    return true;
+}
+
+// After the store opened: the index is cut back to what the store holds (alignIndex), and the heights it
+// still lacks (a gap below the store's snapshot, a new index) are indexed by a scratch replay from genesis
+// (extendIndex: the engine keeps no state of earlier heights). A failure there stops indexing, not the
+// follower. Then the query socket opens.
+bool Daemon::finishIndex(std::string& error) {
+    if (index_replayed_ > 0)
+        logLine("index: " + std::to_string(index_replayed_) + " heights indexed from the store's replay on opening");
+    if (index_stopped_.empty()) {
+        std::string why;
+        const std::uint64_t before = index_->height();
+        if (!alignIndex(*engine_, *index_, why)) {
+            logLine("index: cannot check it against the store (" + why + "); indexing it again from height 0");
+            if (!index_->truncate(0, why)) stopIndexing("cannot cut the index back: " + why);
+        } else if (index_->height() != before) {
+            logLine("index: cut back from height " + std::to_string(before) + " to " + std::to_string(index_->height()) +
+                    " (the store is lower, or holds other blocks above it)");
+        }
+    }
+    if (index_stopped_.empty() && index_->height() < engine_->height()) {
+        logLine("index: at height " + std::to_string(index_->height()) + ", the store at " + std::to_string(engine_->height()) +
+                "; indexing the missing heights (a replay from genesis on a scratch engine)");
         const double t0 = static_cast<double>(nowMs());
-        if (!rebuildIndex(*engine_, genesis_.genesis, dir, config_.data_dir + "/index.rebuild", [](const std::string& t) { logLine(t); },
-                          error)) {
-            error = "cannot rebuild the index: " + error;
-            return false;
-        }
+        std::string why;
         ++index_rebuilds_;
-        if (!index_->open(dir, error)) {
-            error = "the rebuilt index does not open: " + error;
-            return false;
-        }
-        logLine("index: rebuilt up to height " + std::to_string(index_->height()) + " in " +
-                std::to_string(static_cast<std::uint64_t>(static_cast<double>(nowMs()) - t0)) + " ms");
+        if (!extendIndex(*engine_, genesis_.genesis, *index_, config_.data_dir + "/index.rebuild",
+                         [](const std::string& t) { logLine(t); }, why))
+            stopIndexing("cannot index the missing heights: " + why);
+        else
+            logLine("index: at height " + std::to_string(index_->height()) + " in " +
+                    std::to_string(static_cast<std::uint64_t>(static_cast<double>(nowMs()) - t0)) + " ms");
     }
     if (!query_.open(config_.data_dir + "/query.sock", config_.network_id, error)) return false;
     return true;

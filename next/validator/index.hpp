@@ -7,19 +7,23 @@
 //
 //   length (4 bytes, little-endian) | payload | check (the first 8 bytes of SHA3-256(magic || payload))
 //
-//   blocks.ix  PCNXIXBL  one frame per height: query::BlockSummary (time 0), then the [start, end) offsets
+//   blocks.ix  PCNXIXBL  one frame per height: query::BlockSummary (local_time 0), then the [start, end) offsets
 //                        of the height's entries in txs.ix, events.ix and ranges.ix
 //   txs.ix     PCNXIXTX  one per included item: hash, height, kind (query::ItemKind), position
 //   events.ix  PCNXIXEV  one per balance change: query::Event
 //   ranges.ix  PCNXIXRG  one per accepted range: start, end, height, provider
-//   times.ix   PCNXIXTM  not derived: 16-byte records at 16 + 16 (h - 1): the unix time at which this
+//   times.ix   PCNXIXTM  not derived, local, approximate: 16-byte records at 16 + 16 (h - 1): the unix time at which this
 //                        follower applied height h, and a check (all zero: unknown)
 //
 // A height is written in that order (txs, events, ranges, then its blocks.ix frame), so it is complete
 // once its blocks.ix frame is. Opening cuts off an incomplete last frame and the entries written after
-// the last complete height; anything else that does not check (a bad checksum, a gap) is damage, and the
-// index is rebuilt (it holds nothing the blocks do not). The four derived files are equal byte for byte
-// to a rebuild (`validator reindex`); times.ix is kept by a rebuild.
+// the last complete height; anything else that does not check (a bad checksum, a gap) is damage: a plain
+// open refuses it, and an open with `repair` cuts every file back to the highest height that is complete
+// and checks in all four (blocks.ix frames, and the txs/events/ranges frames they point to). The heights
+// above are then indexed again (alignIndex, extendIndex; the follower takes them from the replay its store
+// does on opening when it can, see Daemon::prepareIndex). The four derived files are equal byte for byte
+// to a rebuild (`validator reindex`); times.ix is kept by a rebuild and by a repair (a height indexed
+// again keeps its local time; only truncate(), a rollback, drops the times above the cut).
 #include "config.hpp"
 
 #include "primechain_next/engine.hpp"
@@ -63,15 +67,19 @@ public:
     Index(const Index&) = delete;
     Index& operator=(const Index&) = delete;
 
-    // Opens (or creates) the index in `dir`; false: damaged (the caller rebuilds it).
-    bool open(const std::string& dir, std::string& error);
+    // Opens (or creates) the index in `dir`; false: damaged. With `repair`, damage is cut off instead (back to
+    // the highest height complete and checking in every file; repaired() says what was found); false then
+    // only for what no prefix can fix (a file of another version, an I/O error).
+    bool open(const std::string& dir, std::string& error, bool repair = false);
+    const std::string& repaired() const { return repaired_; }  // empty: nothing was cut for damage
     const std::string& dir() const { return dir_; }
     std::uint64_t height() const { return height_; }
 
     // Indexes `block` (height() + 1), which `engine` has just applied with Policy::report_changes (so
     // engine.height() is the block's height); `batch` is the ring batch applied before it, if any. Before
     // anything is written, the events of each (asset, address) must sum to the change of its balance in
-    // the ledger; a mismatch is a bug: false, nothing written. `time`: unix seconds for times.ix (0: none).
+    // the ledger; a mismatch is a bug: false, nothing written. `time`: the local apply time (unix seconds, this
+    // follower's clock: local and approximate) for times.ix; 0 writes nothing (a record already there is kept).
     bool add(const Engine& engine, const Block& block, const std::optional<RingBatch>& batch, std::uint64_t time,
              std::string& error);
     // Cuts the index back to `height` (F6: the blocks above it were rolled back).
@@ -98,6 +106,7 @@ private:
     void close();
 
     std::string dir_;
+    std::string repaired_;
     std::unique_ptr<IndexFile> blocks_, txs_, events_, ranges_;
     int times_fd_{-1};
     std::uint64_t height_{0};
@@ -109,10 +118,21 @@ private:
     std::uint64_t event_count_{0};
 };
 
-// Rebuilds the index of the chain `source` holds (read from its Store, Engine::storedHeight) into `dir`:
-// every height is replayed on a scratch engine in `scratch_dir` (created empty, removed afterwards), and
-// indexed as the follower indexes it. The four derived files are replaced; times.ix is kept (cut to the
-// rebuilt height). `log` gets progress lines.
+// Cuts `index` back to what `source`'s store holds: to source.height(), then to the highest height whose
+// block hash is the store's (heights above a fork, left by a rollback interrupted before the index was cut,
+// differ; a matching hash vouches for every height below it through the hash chain).
+bool alignIndex(const Engine& source, Index& index, std::string& error);
+
+// Indexes the heights of `source` above index.height() (index at most source.height(), aligned). An engine
+// has no state of an earlier height to start from, so every height from genesis is replayed from source's
+// Store (Engine::storedHeight) on a scratch engine in `scratch_dir` (created empty, removed afterwards); only
+// the heights above index.height() are indexed (time 0: times.ix keeps what it has). `log` gets progress.
+bool extendIndex(const Engine& source, const Genesis& genesis, Index& index, const std::string& scratch_dir,
+                 const std::function<void(const std::string&)>& log, std::string& error);
+
+// Rebuilds the index of the chain `source` holds into `dir`: extendIndex into an empty index in
+// `scratch_dir` (created empty, removed afterwards). The four derived files are replaced; times.ix is kept
+// (cut to the rebuilt height). `log` gets progress lines.
 bool rebuildIndex(const Engine& source, const Genesis& genesis, const std::string& dir, const std::string& scratch_dir,
                   const std::function<void(const std::string&)>& log, std::string& error);
 

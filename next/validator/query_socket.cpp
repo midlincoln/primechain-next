@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <map>
+#include <optional>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -157,6 +158,9 @@ bool answerHistory(const QueryEnv& env, Heights& heights, const query::HistoryRe
     if (!ok) return false;
     query::HistoryAnswer a;
     a.index_height = index.height();
+    // T1a cost note: every page walks the address's events from the newest (one pread and decode each, and
+    // with the index behind the engine one more pass over all of them for the running balances), so a page
+    // deep in a long history costs O(events of the address), not O(page).
     const std::vector<std::uint64_t>* offsets = index.eventsOf(q.address);
     if (!offsets) {
         out = std::move(a);
@@ -286,24 +290,33 @@ bool answerLatest(const QueryEnv& env, const query::LatestRequest& q, Answer& ou
 bool answerRewards(const QueryEnv& env, const query::RewardsRequest& q, Answer& out, std::string& reason) {
     const Index& index = *env.index;
     query::RewardsAnswer a;
-    std::map<std::pair<std::uint64_t, std::uint8_t>, query::RewardLine> days;
+    // Days are of the follower's local apply times (local, approximate: blocks carry no time).
+    using DayKey = std::pair<std::uint64_t, std::uint8_t>;
+    std::map<DayKey, query::RewardLine> days;
     std::map<std::uint8_t, query::RewardLine> totals;
+    // T1a cost note: this reads every event of the address (one pread and decode each) to keep the reward
+    // events; an address with many transfers pays for all of them on every request.
     if (const auto* offsets = index.eventsOf(q.address)) {
-        std::uint64_t time_height = 0, time = 0;
+        std::uint64_t time_height = 0, local_time = 0;
         for (const std::uint64_t offset : *offsets) {
             query::Event e;
             if (!index.event(offset, e, reason)) return false;
             if (!query::isReward(e.kind) || e.negative) continue;
             if (e.height != time_height) {
                 time_height = e.height;
-                time = index.timeOf(e.height);
+                local_time = index.timeOf(e.height);
             }
-            if ((q.from_time != 0 && (time == 0 || time < q.from_time)) || (q.to_time != 0 && (time == 0 || time > q.to_time)))
+            if ((q.from_local_time != 0 && (local_time == 0 || local_time < q.from_local_time)) ||
+                (q.to_local_time != 0 && (local_time == 0 || local_time > q.to_local_time)))
                 continue;
-            const std::uint64_t day = time / kSecondsPerDay;
-            const auto kind = static_cast<std::uint8_t>(e.kind);
-            for (query::RewardLine* line : {&days[{day, kind}], &totals[kind]}) {
-                const auto sum = line->total.add(e.amount);
+            const std::uint64_t day = local_time / kSecondsPerDay;
+            const std::uint8_t kind = static_cast<std::uint8_t>(e.kind);
+            const DayKey key(day, kind);
+            query::RewardLine& by_day = days[key];
+            query::RewardLine& total = totals[kind];
+            by_day.local_day = day;
+            for (query::RewardLine* line : {&by_day, &total}) {
+                const std::optional<Amount> sum = line->total.add(e.amount);
                 if (!sum) {
                     reason = "reward totals overflow";
                     return false;
@@ -312,7 +325,6 @@ bool answerRewards(const QueryEnv& env, const query::RewardsRequest& q, Answer& 
                 line->kind = e.kind;
                 ++line->count;
             }
-            days[{day, kind}].day = day;
         }
     }
     for (auto& [key, line] : days) a.days.push_back(line);
@@ -389,7 +401,7 @@ bool answerPratt(const QueryEnv& env, Heights& heights, const query::PrattReques
         } else if (x == 3) {
             node.witness = 2;
             node.height = 2;
-            node.factors = {{Integer(2), 1}};
+            node.factors.emplace_back(Integer(2), std::uint64_t{1});
             todo.push_back(Integer(2));
         } else {
             std::uint64_t h = 0;
@@ -622,6 +634,9 @@ bool QuerySocket::complete(const Client& c) const {
     if (c.in.size() < wire::kHeaderBytes) return false;
     wire::Header header;
     if (wire::checkHeader(c.in.data(), context_, header) != wire::Refusal::None) return true;  // to be refused
+    // An answer type (QUERY_ANSWER may announce 4 MB) is refused from its header too: its body would never
+    // fit kInCap, and the client would wait forever.
+    if (!query::isRequestType(header.type)) return true;
     return c.in.size() >= wire::kHeaderBytes + header.body_bytes;
 }
 

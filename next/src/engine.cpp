@@ -1177,7 +1177,7 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
 }
 
 std::optional<Engine> Engine::open(const std::string& directory, const Policy& policy, const Genesis& genesis,
-                                   std::string& error) {
+                                   std::string& error, const ReplayObserver& replayed) {
     auto store = std::make_shared<Store>();
     if (!store->open(directory, error)) return std::nullopt;
     Engine e(policy, genesis);
@@ -1243,7 +1243,9 @@ std::optional<Engine> Engine::open(const std::string& directory, const Policy& p
         error = "rings file does not reach the snapshot";  // the snapshot's last ring batch must be in the file
         return std::nullopt;
     }
+    std::optional<RingBatch> replayed_batch;  // T1a: the batch ringBatchFor applied for the next height, if any
     auto ringBatchFor = [&](std::uint64_t h) {
+        replayed_batch.reset();
         if (ring_next >= rings.count() || rings.height(ring_next) != h) return true;
         Bytes raw;
         RingBatch batch;
@@ -1257,12 +1259,14 @@ std::optional<Engine> Engine::open(const std::string& directory, const Policy& p
             error = "ring batch at open height " + std::to_string(h) + ": " + error;
             return false;
         }
+        if (replayed) replayed_batch = std::move(batch);
         ++ring_next;
         return true;
     };
     for (std::uint64_t i = next; i < store->blockCount(); ++i) {
         Block b;
         if (!ringBatchFor(e.height_ + 1) || !readBlock(i, b) || !e.applyBlock(b, error)) return std::nullopt;
+        if (replayed && !replayed(e, b, replayed_batch, error)) return std::nullopt;  // T1a
     }
     if (!ringBatchFor(e.height_ + 1)) return std::nullopt;
     if (ring_next != rings.count()) {

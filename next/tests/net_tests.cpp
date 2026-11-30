@@ -2598,11 +2598,10 @@ void indexTest(const std::string& binary, std::uint16_t base) {
             "the follower indexes new blocks as it follows them");
     // Queries.
     {
-        const auto s = control(f.dir, "status");
         const auto latest = askOk<query::LatestAnswer>(f, net.network, query::LatestRequest{3}, "latest");
         require(latest.blocks.size() == 3 && latest.blocks[0].height + 1 == latest.blocks[1].height + 2 &&
-                    latest.blocks[0].time > 0,
-                "the latest blocks, newest first, with the time they were applied");
+                    latest.blocks[0].local_time > 0,
+                "the latest blocks, newest first, with the local time they were applied");
         const auto status = askOk<query::StatusAnswer>(f, net.network, query::StatusRequest{}, "status");
         require(status.index_height >= 60 && status.stopped.empty() && status.index_bytes > 0, "the index status");
         const auto factor = askOk<query::FactorAnswer>(f, net.network, query::FactorRequest{Integer(91)}, "factor 91");

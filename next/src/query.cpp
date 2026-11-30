@@ -67,7 +67,7 @@ bool readEvents(Reader& r, std::vector<Event>& events) {
 }
 
 void writeLine(Writer& w, const RewardLine& l) {
-    w.varint(l.day);
+    w.varint(l.local_day);
     w.u8(static_cast<std::uint8_t>(l.kind));
     w.amount(l.total);
     w.varint(l.count);
@@ -86,7 +86,7 @@ bool readLines(Reader& r, std::vector<RewardLine>& lines) {
     lines.clear();
     for (std::uint64_t i = 0; i < n; ++i) {
         RewardLine l;
-        if (!r.varint(l.day) || !readKind(r, l.kind) || !r.amount(l.total) || !r.varint(l.count)) return false;
+        if (!r.varint(l.local_day) || !readKind(r, l.kind) || !r.amount(l.total) || !r.varint(l.count)) return false;
         lines.push_back(std::move(l));
     }
     return true;
@@ -119,8 +119,8 @@ struct RequestWriter {
     void operator()(const LatestRequest& q) const { w.varint(q.count); }
     void operator()(const RewardsRequest& q) const {
         w.text(q.address);
-        w.varint(q.from_time);
-        w.varint(q.to_time);
+        w.varint(q.from_local_time);
+        w.varint(q.to_local_time);
     }
     void operator()(const PoolRequest&) const {}
     void operator()(const FactorRequest& q) const { w.integer(q.n); }
@@ -458,7 +458,7 @@ bool decode(Reader& r, Event& e) {
 void encode(Writer& w, const BlockSummary& b) {
     w.varint(b.height);
     w.hash(b.hash);
-    w.varint(b.time);
+    w.varint(b.local_time);
     w.integer(b.prime);
     w.text(b.provider);
     for (std::uint64_t n : {b.ranges, b.transfers, b.governance, b.ring_commits, b.ring_payees, b.ring_reveals, b.ring_blocks})
@@ -472,7 +472,7 @@ void encode(Writer& w, const BlockSummary& b) {
 
 bool decode(Reader& r, BlockSummary& b) {
     b = BlockSummary{};
-    if (!r.varint(b.height) || !r.hash(b.hash) || !r.varint(b.time) || !r.integer(b.prime) || !r.text(b.provider, kMaxText) ||
+    if (!r.varint(b.height) || !r.hash(b.hash) || !r.varint(b.local_time) || !r.integer(b.prime) || !r.text(b.provider, kMaxText) ||
         !r.varint(b.ranges) || !r.varint(b.transfers) || !r.varint(b.governance) || !r.varint(b.ring_commits) ||
         !r.varint(b.ring_payees) || !r.varint(b.ring_reveals) || !r.varint(b.ring_blocks) || !readFlag(r, b.has_span))
         return false;
@@ -545,7 +545,7 @@ bool decodeRequest(wire::Type type, const Bytes& body, Request& out, std::string
     }
     case 4: {
         RewardsRequest q;
-        ok = r.text(q.address, kMaxText) && r.varint(q.from_time) && r.varint(q.to_time);
+        ok = r.text(q.address, kMaxText) && r.varint(q.from_local_time) && r.varint(q.to_local_time);
         if (ok) out = std::move(q);
         break;
     }

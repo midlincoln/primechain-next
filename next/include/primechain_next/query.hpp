@@ -12,6 +12,13 @@
 //
 // Part of the shared library (rule 3): the follower answers with it, the wallet and explorer (T1b) ask
 // with it. The answers are not proven (A4): they are trusted because the follower is the asker's own.
+//
+// Times are LOCAL and APPROXIMATE. Blocks carry no time (D9) and nothing here is consensus data: every
+// time in these messages (the `local_time` of a block summary, the `from_local_time` / `to_local_time` of a
+// REWARDS request and the `local_day` of its lines) is the unix time at which this follower applied the
+// height, by its own clock. A follower that synced late has its sync times, not the mining times; two
+// followers give different times for the same height; 0 is unknown (heights indexed by a rebuild or a
+// repair that were never applied live). Never use them for anything but display and rough grouping.
 #include "primechain_next/wire.hpp"
 
 #include <optional>
@@ -77,11 +84,13 @@ bool decode(Reader& r, Event& e);
 enum class ItemKind : std::uint8_t { Transfer = 1, Governance = 2, RingCommit = 3, RingPayee = 4, RingReveal = 5 };
 const char* itemKindName(ItemKind kind);
 
-// A block's summary, as blocks.ix keeps it (plus the time, which is not derived: see BlockSummary::time).
+// A block's summary, as blocks.ix keeps it (plus the local time, which is not derived: see local_time).
 struct BlockSummary {
     std::uint64_t height{0};
     Hash256 hash{};
-    std::uint64_t time{0};  // unix seconds when this follower applied the block (0: unknown); blocks carry no time
+    // LOCAL, APPROXIMATE: unix seconds at which this follower applied the block, by its own clock (0: unknown).
+    // Blocks carry no time; this is not chain data and differs between followers (see the top of this file).
+    std::uint64_t local_time{0};
     Integer prime{0};
     Address provider;       // empty for the genesis seeds
     std::uint64_t ranges{0}, transfers{0}, governance{0}, ring_commits{0}, ring_payees{0}, ring_reveals{0}, ring_blocks{0};
@@ -118,7 +127,9 @@ struct LatestRequest {
 };
 struct RewardsRequest {
     Address address;
-    std::uint64_t from_time{0}, to_time{0};  // unix seconds, inclusive; 0: open
+    // LOCAL, APPROXIMATE: bounds on the follower's local apply times (unix seconds, inclusive; 0: open). A
+    // bounded request leaves out heights without a local time.
+    std::uint64_t from_local_time{0}, to_local_time{0};
     bool operator==(const RewardsRequest&) const = default;
 };
 struct PoolRequest {
@@ -183,14 +194,16 @@ struct LatestAnswer {
     bool operator==(const LatestAnswer&) const = default;
 };
 struct RewardLine {
-    std::uint64_t day{0};  // unix day (time / 86,400); in totals 0; days of blocks without a time are 0
+    // LOCAL, APPROXIMATE: the unix day (local_time / 86,400) of the follower's apply time; in totals 0; heights
+    // without a local time are in day 0.
+    std::uint64_t local_day{0};
     EventKind kind{EventKind::RangeReward};
     Amount total;          // micro-units, summed over assets (each main-chain prime is its own asset)
     std::uint64_t count{0};
     bool operator==(const RewardLine&) const = default;
 };
 struct RewardsAnswer {
-    std::vector<RewardLine> days;    // by day, then kind
+    std::vector<RewardLine> days;    // by local day, then kind (local, approximate: see RewardLine::local_day)
     std::vector<RewardLine> totals;  // by kind
     bool operator==(const RewardsAnswer&) const = default;
 };

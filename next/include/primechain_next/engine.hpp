@@ -273,10 +273,17 @@ public:
     static std::optional<Engine> replay(const Policy& policy, const Genesis& genesis, const std::vector<Block>& blocks,
                                         const std::vector<RingBatch>& batches, std::string& error);
 
+    // T1a: called after each height open() replays from the store (the ring batch applied before the block,
+    // if any, then the block), with the engine at that height, so a follower's index can take the heights it
+    // lacks from the replay the opening does anyway. Local: it sees the engine, changes nothing; false stops
+    // the opening with `error`.
+    using ReplayObserver = std::function<bool(const Engine& engine, const Block& block, const std::optional<RingBatch>& batch,
+                                              std::string& error)>;
     // D19: open (or create) a persistent chain in `directory`: load the latest snapshot and
     // replay the blocks after it. Refuses to open on corruption or a policy/genesis mismatch.
+    // `replayed` (T1a, optional): see ReplayObserver.
     static std::optional<Engine> open(const std::string& directory, const Policy& policy, const Genesis& genesis,
-                                      std::string& error);
+                                      std::string& error, const ReplayObserver& replayed = {});
 
 private:
     struct Pending {

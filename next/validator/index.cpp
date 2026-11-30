@@ -223,6 +223,47 @@ public:
         return true;
     }
 
+    // T1a repair: the end of the leading frames that are complete, check and pass `valid` (the first
+    // incomplete, damaged or invalid frame stops it). Never fails: kFileHeader at worst.
+    std::uint64_t goodPrefix(const std::function<bool(const Bytes&)>& valid) const {
+        std::uint64_t good = kFileHeader, end = 0;
+        std::string ignored;
+        scan(
+            UINT64_MAX,
+            [&](std::uint64_t offset, const Bytes& payload, std::string&) {
+                if (!valid(payload)) return false;
+                good = offset + kFrameOverhead + payload.size();
+                return true;
+            },
+            end, ignored);
+        return good;
+    }
+
+    // Appends frames with one write (a height's entries of one file: one syscall per file and height, not one
+    // per event, which a bulk send of 1,000 outputs would make 2,001). `offsets`: where each frame starts.
+    bool appendAll(const std::vector<Bytes>& payloads, std::vector<std::uint64_t>& offsets, std::string& error) {
+        offsets.clear();
+        if (payloads.empty()) return true;
+        Bytes out;
+        std::uint64_t at = size_;
+        for (const auto& payload : payloads) {
+            offsets.push_back(at);
+            const std::size_t base = out.size();
+            out.resize(base + static_cast<std::size_t>(kFrameOverhead) + payload.size());
+            putLe(out.data() + base, payload.size(), 4);
+            std::copy(payload.begin(), payload.end(), out.begin() + static_cast<std::ptrdiff_t>(base + 4));
+            const Hash256 c = check(payload);
+            std::copy(c.begin(), c.begin() + kCheckBytes, out.begin() + static_cast<std::ptrdiff_t>(base + 4 + payload.size()));
+            at += kFrameOverhead + payload.size();
+        }
+        if (!pwriteAll(fd_, out.data(), out.size(), size_, error)) {
+            error = path_ + ": " + error;
+            return false;
+        }
+        size_ = at;
+        return true;
+    }
+
     bool append(const Bytes& payload, std::uint64_t& offset, std::string& error) {
         Bytes frame(kFrameOverhead + payload.size());
         putLe(frame.data(), payload.size(), 4);
@@ -318,8 +359,9 @@ void Index::close() {
     event_count_ = 0;
 }
 
-bool Index::open(const std::string& dir, std::string& error) {
+bool Index::open(const std::string& dir, std::string& error, bool repair) {
     close();
+    repaired_.clear();
     dir_ = dir;
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -355,8 +397,18 @@ bool Index::open(const std::string& dir, std::string& error) {
             }
         }
     }
+    // Repair: how far each of the other files holds frames that are complete, check and decode. A height
+    // counts only if its entries lie inside these prefixes (a plain open needs no such pass: any damage
+    // fails it below).
+    std::uint64_t txs_good = UINT64_MAX, events_good = UINT64_MAX, ranges_good = UINT64_MAX;
+    if (repair) {
+        txs_good = txs_->goodPrefix([](const Bytes& p) { TxEntry t; return decodeTx(p, t); });
+        events_good = events_->goodPrefix([](const Bytes& p) { query::Event e; return decodeEvent(p, e); });
+        ranges_good = ranges_->goodPrefix([](const Bytes& p) { RangeEntry r; return decodeRange(p, r); });
+    }
     // blocks.ix: consecutive heights from 1, each starting where the previous one ended in the other files.
-    std::uint64_t txs = kFileHeader, events = kFileHeader, ranges = kFileHeader, end = 0;
+    std::uint64_t txs = kFileHeader, events = kFileHeader, ranges = kFileHeader, end = 0, blocks_good = kFileHeader;
+    std::string damage;
     const bool ok = blocks_->scan(
         UINT64_MAX,
         [&](std::uint64_t offset, const Bytes& payload, std::string& why) {
@@ -365,7 +417,7 @@ bool Index::open(const std::string& dir, std::string& error) {
                 why = "blocks.ix: bad entry at offset " + std::to_string(offset);
                 return false;
             }
-            if (e.summary.height != height_ + 1 || e.summary.time != 0) {
+            if (e.summary.height != height_ + 1 || e.summary.local_time != 0) {
                 why = "blocks.ix: height " + std::to_string(e.summary.height) + " after " + std::to_string(height_);
                 return false;
             }
@@ -374,16 +426,28 @@ bool Index::open(const std::string& dir, std::string& error) {
                 why = "blocks.ix: the offsets of height " + std::to_string(e.summary.height) + " do not follow";
                 return false;
             }
+            if (e.txs_end > txs_good || e.events_end > events_good || e.ranges_end > ranges_good) {  // repair only
+                why = "the entries of height " + std::to_string(e.summary.height) + " are damaged or missing";
+                return false;
+            }
             if ((e.summary.height - 1) % kBlockStride == 0) block_marks_.push_back(offset);
             height_ = e.summary.height;
             txs = e.txs_end;
             events = e.events_end;
             ranges = e.ranges_end;
+            blocks_good = offset + kFrameOverhead + payload.size();
             return true;
         },
-        end, error);
-    if (!ok) return false;
-    if (end < blocks_->size() && !blocks_->truncate(end, error)) return false;  // an incomplete last frame
+        end, damage);
+    if (!ok) {
+        if (!repair) {
+            error = damage;
+            return false;
+        }
+        end = blocks_good;  // the last height that is complete and checks everywhere
+        repaired_ = damage + "; cut back to height " + std::to_string(height_);
+    }
+    if (end < blocks_->size() && !blocks_->truncate(end, error)) return false;  // an incomplete last frame (or damage)
     // The other files hold exactly the entries of the complete heights; what follows is an interrupted height.
     auto load = [&](IndexFile& file, std::uint64_t until, const std::string& name, const IndexFile::Visit& visit) {
         if (file.size() < until) {
@@ -432,16 +496,9 @@ bool Index::open(const std::string& dir, std::string& error) {
     txs_end_ = txs;
     events_end_ = events;
     ranges_end_ = ranges;
-    // times.ix: records past the index height belong to heights that are not indexed.
-    {
-        struct stat st {};
-        const std::uint64_t keep = kFileHeader + height_ * kTimeRecord;
-        if (::fstat(times_fd_, &st) == 0 && static_cast<std::uint64_t>(st.st_size) > keep &&
-            ::ftruncate(times_fd_, static_cast<off_t>(keep)) != 0) {
-            error = "truncate " + times + ": " + std::strerror(errno);
-            return false;
-        }
-    }
+    // times.ix: records past the index height are kept. They are of heights this follower applied (the same
+    // chain: a rollback cuts them with truncate()), so a height indexed again after an interrupted append or
+    // a repair keeps its local time; they are read only for indexed heights.
     return true;
 }
 
@@ -465,9 +522,9 @@ bool Index::add(const Engine& engine, const Block& block, const std::optional<Ri
         return false;
     }
     // Items, in a fixed order: transfers, governance, ring commits, ring payees, then the ring batch's reveals.
-    std::vector<TxEntry> items;
+    std::vector<TxEntry> tx_entries;
     auto item = [&](const Bytes& encoded, query::ItemKind kind, std::size_t position) {
-        items.push_back(TxEntry{sha3(encoded), h, kind, position});
+        tx_entries.push_back(TxEntry{sha3(encoded), h, kind, static_cast<std::uint64_t>(position)});
     };
     for (std::size_t i = 0; i < block.transfers.size(); ++i) item(encode(block.transfers[i]), query::ItemKind::Transfer, i);
     for (std::size_t i = 0; i < block.governance.size(); ++i) item(encode(block.governance[i]), query::ItemKind::Governance, i);
@@ -540,25 +597,23 @@ bool Index::add(const Engine& engine, const Block& block, const std::optional<Ri
         s.span_end = block.ranges.back().end;
     }
     // Write: txs, events, ranges, then the blocks.ix frame that completes the height.
+    // One write per file (the frames are the same as one append each).
     std::vector<std::uint64_t> item_offsets, event_offsets, range_offsets;
+    std::vector<Bytes> payloads;
     std::uint64_t offset = 0;
     entry.txs_start = txs_->size();
-    for (const auto& t : items) {
-        if (!txs_->append(encodeTx(t), offset, error)) return false;
-        item_offsets.push_back(offset);
-    }
+    for (const auto& t : tx_entries) payloads.push_back(encodeTx(t));
+    if (!txs_->appendAll(payloads, item_offsets, error)) return false;
     entry.txs_end = txs_->size();
     entry.events_start = events_->size();
-    for (const auto& e : events) {
-        if (!events_->append(encodeEvent(e), offset, error)) return false;
-        event_offsets.push_back(offset);
-    }
+    payloads.clear();
+    for (const auto& e : events) payloads.push_back(encodeEvent(e));
+    if (!events_->appendAll(payloads, event_offsets, error)) return false;
     entry.events_end = events_->size();
     entry.ranges_start = ranges_->size();
-    for (const auto& r : ranges) {
-        if (!ranges_->append(encodeRange(r), offset, error)) return false;
-        range_offsets.push_back(offset);
-    }
+    payloads.clear();
+    for (const auto& r : ranges) payloads.push_back(encodeRange(r));
+    if (!ranges_->appendAll(payloads, range_offsets, error)) return false;
     entry.ranges_end = ranges_->size();
     if (!blocks_->append(encodeEntry(entry), offset, error)) return false;
     // The height is complete: memory follows.
@@ -567,7 +622,7 @@ bool Index::add(const Engine& engine, const Block& block, const std::optional<Ri
     txs_end_ = entry.txs_end;
     events_end_ = entry.events_end;
     ranges_end_ = entry.ranges_end;
-    for (std::size_t i = 0; i < items.size(); ++i) items_.emplace(prefix64(items[i].hash), item_offsets[i]);
+    for (std::size_t i = 0; i < tx_entries.size(); ++i) items_.emplace(prefix64(tx_entries[i].hash), item_offsets[i]);
     for (std::size_t i = 0; i < events.size(); ++i) by_address_[events[i].address].push_back(event_offsets[i]);
     event_count_ += events.size();
     range_offsets_.insert(range_offsets_.end(), range_offsets.begin(), range_offsets.end());
@@ -651,7 +706,7 @@ bool Index::entry(std::uint64_t height, BlockEntry& out, std::string& error) con
         error = "blocks.ix: height " + std::to_string(out.summary.height) + " where " + std::to_string(height) + " was expected";
         return false;
     }
-    out.summary.time = timeOf(height);
+    out.summary.local_time = timeOf(height);  // local, approximate (not derived)
     return true;
 }
 
@@ -795,58 +850,127 @@ std::uint64_t Index::memoryBytes() const {
     return event_count_ * 8 + by_address_.size() * 48 + items_.size() * 48 + range_offsets_.size() * 8 + block_marks_.size() * 8;
 }
 
-// ---------------------------------------------------------------- rebuild
+// ---------------------------------------------------------------- align, extend, rebuild
 
-bool rebuildIndex(const Engine& source, const Genesis& genesis, const std::string& dir, const std::string& scratch_dir,
-                  const std::function<void(const std::string&)>& log, std::string& error) {
+namespace {
+
+bool storedBlock(const Engine& source, std::uint64_t h, Block& block, std::optional<RingBatch>& batch, std::string& error) {
+    Bytes raw;
+    std::optional<Bytes> raw_batch;
+    if (!source.storedHeight(h, raw, raw_batch, error)) return false;
+    const Limits& limits = source.policy().limits;
+    std::string inner;
+    if (!decode(raw, block, limits, inner)) {
+        error = "the stored block at height " + std::to_string(h) + ": " + inner;
+        return false;
+    }
+    batch.reset();
+    if (raw_batch) {
+        RingBatch b;
+        if (!decode(*raw_batch, b, limits.max_text, inner)) {
+            error = "the stored ring batch at height " + std::to_string(h) + ": " + inner;
+            return false;
+        }
+        batch = std::move(b);
+    }
+    return true;
+}
+
+}  // namespace
+
+bool alignIndex(const Engine& source, Index& index, std::string& error) {
+    if (index.height() > source.height() && !index.truncate(source.height(), error)) return false;
+    // The highest indexed height whose hash is the store's: matching is a prefix property (hash chain), so a
+    // binary search over [0, index.height()] finds it.
+    auto matches = [&](std::uint64_t h, bool& same) {
+        Index::BlockEntry e;
+        Block block;
+        std::optional<RingBatch> batch;
+        if (!index.entry(h, e, error) || !storedBlock(source, h, block, batch, error)) return false;
+        same = blockHash(block.header) == e.summary.hash;
+        return true;
+    };
+    std::uint64_t lo = 0, hi = index.height();  // lo matches (height 0: nothing), the answer is in [lo, hi]
+    bool same = false;
+    if (hi == 0) return true;
+    if (!matches(hi, same)) return false;
+    if (same) return true;
+    --hi;  // hi does not match
+    while (lo < hi) {
+        const std::uint64_t mid = lo + (hi - lo + 1) / 2;
+        if (!matches(mid, same)) return false;
+        if (same) lo = mid;
+        else hi = mid - 1;
+    }
+    return index.truncate(lo, error);
+}
+
+bool extendIndex(const Engine& source, const Genesis& genesis, Index& index, const std::string& scratch_dir,
+                 const std::function<void(const std::string&)>& log, std::string& error) {
+    const std::uint64_t top = source.height();
+    if (index.height() > top) {
+        error = "extend: the index (height " + std::to_string(index.height()) + ") is above the store (" + std::to_string(top) + ")";
+        return false;
+    }
+    if (index.height() == top) return true;
     std::error_code ec;
     fs::remove_all(scratch_dir, ec);
-    fs::create_directories(scratch_dir + "/chain", ec);
+    fs::create_directories(scratch_dir, ec);
     if (ec) {
         error = "create " + scratch_dir + ": " + ec.message();
         return false;
     }
     Policy policy = source.policy();
     policy.report_changes = true;
-    auto engine = Engine::open(scratch_dir + "/chain", policy, genesis, error);
-    if (!engine) {
-        error = "rebuild: the scratch engine: " + error;
+    bool ok = false;
+    {
+        auto engine = Engine::open(scratch_dir, policy, genesis, error);
+        if (!engine) {
+            error = "the scratch engine: " + error;
+        } else {
+            ok = true;
+            for (const auto& b : engine->blocks())  // the genesis seeds (heights 1 and 2)
+                if (ok && b.header.height <= 2 && b.header.height == index.height() + 1)
+                    ok = index.add(*engine, b, std::nullopt, 0, error);
+            const std::uint64_t from = index.height();
+            for (std::uint64_t h = 3; ok && h <= top; ++h) {
+                Block block;
+                std::optional<RingBatch> batch;
+                if (!storedBlock(source, h, block, batch, error)) {
+                    ok = false;
+                } else if (!engine->applyFetchedHeight(batch, block, error)) {
+                    error = "height " + std::to_string(h) + " does not replay: " + error;
+                    ok = false;
+                } else if (h > from) {
+                    ok = index.add(*engine, block, batch, 0, error);
+                }
+                if (log && h % 10000 == 0)
+                    log("index: replayed height " + std::to_string(h) + " of " + std::to_string(top) + " (indexing from " +
+                        std::to_string(from + 1) + ")");
+            }
+            if (ok) ok = index.sync(error);
+        }
+    }  // the scratch engine is closed before its directory goes
+    fs::remove_all(scratch_dir, ec);
+    return ok;
+}
+
+bool rebuildIndex(const Engine& source, const Genesis& genesis, const std::string& dir, const std::string& scratch_dir,
+                  const std::function<void(const std::string&)>& log, std::string& error) {
+    std::error_code ec;
+    fs::remove_all(scratch_dir, ec);
+    fs::create_directories(scratch_dir, ec);
+    if (ec) {
+        error = "create " + scratch_dir + ": " + ec.message();
         return false;
     }
     {
         Index index;
         if (!index.open(scratch_dir + "/index", error)) return false;
-        for (const auto& b : engine->blocks())  // the genesis seeds (heights 1 and 2)
-            if (b.header.height <= 2 && !index.add(*engine, b, std::nullopt, 0, error)) return false;
-        const std::uint64_t top = source.height();
-        const Limits& limits = source.policy().limits;
-        for (std::uint64_t h = 3; h <= top; ++h) {
-            Bytes raw;
-            std::optional<Bytes> raw_batch;
-            if (!source.storedHeight(h, raw, raw_batch, error)) return false;
-            Block block;
-            std::optional<RingBatch> batch;
-            std::string inner;
-            if (!decode(raw, block, limits, inner)) {
-                error = "rebuild: the stored block at height " + std::to_string(h) + ": " + inner;
-                return false;
-            }
-            if (raw_batch) {
-                RingBatch b;
-                if (!decode(*raw_batch, b, limits.max_text, inner)) {
-                    error = "rebuild: the stored ring batch at height " + std::to_string(h) + ": " + inner;
-                    return false;
-                }
-                batch = std::move(b);
-            }
-            if (!engine->applyFetchedHeight(batch, block, error)) {
-                error = "rebuild: height " + std::to_string(h) + " does not replay: " + error;
-                return false;
-            }
-            if (!index.add(*engine, block, batch, 0, error)) return false;
-            if (log && h % 10000 == 0) log("reindex: at height " + std::to_string(h) + " of " + std::to_string(top));
+        if (!extendIndex(source, genesis, index, scratch_dir + "/chain", log, error)) {
+            error = "rebuild: " + error;
+            return false;
         }
-        if (!index.sync(error)) return false;
     }
     fs::create_directories(dir, ec);
     for (const char* name : {"blocks.ix", "txs.ix", "events.ix", "ranges.ix"}) {
