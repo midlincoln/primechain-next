@@ -124,6 +124,65 @@ policy the policy that pays validators best, and limit the damage when they stra
 Items 1–3 suffice while the founder runs the validators. Items 4 and one form of 5 are needed before
 outside validators join (with T2 and validator admission).
 
+**Direction (the founder, 2026-11-30, to discuss):** model the whole validator system on the
+Fed, but with no president appointing the board. Who takes the president's place is open.
+
+## Observers and recovery (agreed 2026-11-30)
+
+**Observers:** like the Fed's examiners, they do not run payments; they check and report.
+- **What they are:** followers (N4) run by known, independent parties, with the index on (T1a).
+- **What they do:**
+  - check every block and keep a full copy of the chain file;
+  - publish a **signed checkpoint** every N blocks (height, block hash, state root);
+  - raise alarms on conflicting signatures, transfers left waiting while blocks arrive, validators
+    offline or on an old version, and announced rule changes;
+  - serve the explorer, history and status file (T1).
+- **What they don't do:** they never vote or sign blocks, so they cost consensus nothing.
+- **The path to validator:** someone runs an observer first, shows uptime, then may become a validator
+  (the "observer uptime" criterion of `validator-economy-v0.md`).
+- **First candidates:** Kaito and the Discord applicant, on testnet.
+
+**Signed checkpoints:** a small addition to T1b. The follower signs its status file with its own
+observer key. No protocol change.
+
+**Recovery: when validators are captured, the observers start new validators and the chain goes on.**
+- **When:** only for these four reasons:
+  1. a halt (no blocks for T hours);
+  2. provable cheating (conflicting signatures or an invalid block);
+  3. proven blocking of transactions over a long window;
+  4. stolen keys.
+
+  A policy disagreement within the rules is **not** a reason. It goes through objections and the
+  mandate.
+- **Steps:**
+  1. **Last good block:** from the signed checkpoints, the last height h* that all observers agree on
+     before the capture.
+  2. **Recovery statement:** signed by at least 2/3 of the registered observers. It holds h* and its
+     hash, the evidence, and the new validator set (keys and operators).
+  3. **New validators start from the state at h*.** Every balance, address and nonce stays as it was.
+  4. **Valid user transfers after h* are carried over.** The owners signed them, and nonces prevent
+     double spending.
+  5. **Switching:** followers, wallets and miners set to trust the registered observers switch
+     automatically on a valid statement; anyone else switches by hand.
+- **Limits on observers:**
+  - evidence is required;
+  - the 2/3 threshold;
+  - balances are fixed at h*, and anyone can check them;
+  - a short wait before activation, except after a halt;
+  - the new validators are named.
+- **Precedent:** chains have restarted from an agreed last good state, for example Solana's
+  coordinated restarts and Cosmos chains restarting from an exported state. Here the restart is run
+  by independent observers, not by the captured validators.
+- **Capture test:** in the long-run harness:
+  1. capture the test validators (stop them, or make them sign conflicting blocks);
+  2. the observers sign a recovery statement;
+  3. new validators start from h*;
+  4. check that the balances at h* are identical, that the valid transfers are carried over, and
+     that the followers switch.
+- **When it is built:** after T1, alongside validator admission. It needs the recovery statement and a
+  change of validator set without the old validators' signatures. Starting values (N, T, the window,
+  the wait) are proposed then.
+
 ## Alongside
 
 - v3 position paper and a reply on Metzdowd, once A2–A4 have results.
