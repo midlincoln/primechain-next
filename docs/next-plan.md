@@ -60,27 +60,30 @@ main chain.
   activation.
 - **Before public launch:** migration and swap of v1 balances (L1 below).
 
-## L1 v1 carry-over (agreed 2026-11-30; design document after T1)
+## L1 v1 carry-over (agreed 2026-11-30, revised the same day; design document after T1)
 
-v1 awards move to Next **in Next's first block**, not by a premine and sends by hand.
+v1 awards move to Next **as a one-time table in Next's first block**, not by a premine and sends by
+hand. **Next does not build on v1:** it starts from prime 2 with its own rules and records and never
+reads v1 data (revised at the founder's objection: starting from v1's frontier would make early Next
+primes depend on v1's divisor records, and protocol changes would complicate replay).
 
 - **Cutoff:** v1 is frozen at an announced height, and the full list of balances (address, prime,
   amount) is published with its hash.
-- **Genesis:** Next's first block carries that list, so every v1 holder starts with exactly what they
-  had, at the same address. v1 and Next use the same ML-DSA-65 keys and `pcpq1_` addresses, so
-  holders (Kaito and the others) need to do nothing.
-- **Frontier:** Next's main chain continues from v1's frontier. Primes up to it are v1's, already
-  held, so Next never mints a prime twice; mining starts above it.
+- **Genesis table:** Next's first block carries, per address, the sum of its v1 holdings as one
+  separate asset, **"v1"**, apart from Next's prime assets, so nothing collides with what Next mines.
+  Replay only reads the table, like the genesis validator list; later protocol changes do not touch it.
+- **Same keys:** v1 and Next use the same ML-DSA-65 keys and `pcpq1_` addresses, so holders (Kaito and
+  the others) need to do nothing.
 - **Old `pc1_` (Ed25519) addresses, if any hold balances:** claimed by a message signed with the old
   key that names a new address.
-- **Founder or team allocation, if any:** a separate, public line in the same first block, never
-  mixed into the v1 list.
-- **Checkable by anyone:** a tool recomputes the list from a v1 copy and compares its hash with
-  Next's first block.
+- **Founder or team allocation, if any:** a separate, public line in the same table, never mixed into
+  the v1 list.
+- **Checkable by anyone:** a tool recomputes the table from a v1 copy and compares its hash with Next's
+  first block.
 - **Rehearsal:** on the testnet with a copy of v1's real balances, together with Kaito, before the
   public launch.
-- **Open:** if investors arrive first and object to carrying the v1 rewards over as they are, the
-  rule is revisited then; the mechanism stays the same.
+- **Open:** what the "v1" asset is worth or can be exchanged for in Next (left to the design document);
+  and if investors arrive first and object to carrying the v1 rewards over, the rule is revisited then.
 
 ## Alongside
 
