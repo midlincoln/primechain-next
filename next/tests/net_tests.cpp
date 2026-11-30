@@ -17,6 +17,7 @@
 #include "primechain_next/mining.hpp"
 #include "primechain_next/durable_file.hpp"
 #include "primechain_next/merkle.hpp"
+#include "primechain_next/query.hpp"
 #include "primechain_next/wire.hpp"
 
 #include <arpa/inet.h>
@@ -2506,6 +2507,163 @@ void followTest(const std::string& binary, std::uint16_t base) {
     std::cout << "net follow: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
 }
 
+// ---------------------------------------------------------------- T1a: index: the follower's index and query socket
+
+// One request over <dir>/query.sock: true with the answer, false with the refusal's reason.
+bool askQuery(const std::string& dir, const std::string& network, const query::Request& r, query::Answer& out, std::string& refusal) {
+    const std::string path = dir + "/query.sock";
+    sockaddr_un addr{};
+    require(path.size() < sizeof addr.sun_path, "query socket path length");
+    addr.sun_family = AF_UNIX;
+    std::strcpy(addr.sun_path, path.c_str());
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    require(fd >= 0 && ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0, "connect to the query socket");
+    Bytes frame;
+    std::string error;
+    require(query::frame(query::typeOf(r), query::encodeRequest(r), network, frame, error), "frame a query: " + error);
+    sendAll(fd, frame);
+    Bytes in;
+    const double until = seconds() + 30;
+    while (seconds() < until) {
+        if (in.size() >= wire::kHeaderBytes) {
+            const std::uint32_t length = (std::uint32_t(in[0]) << 24) | (std::uint32_t(in[1]) << 16) | (std::uint32_t(in[2]) << 8) | in[3];
+            if (in.size() >= 4 + static_cast<std::size_t>(length)) break;
+        }
+        pollfd p{fd, POLLIN, 0};
+        if (::poll(&p, 1, 100) <= 0) continue;
+        std::uint8_t chunk[65536];
+        const ssize_t n = ::recv(fd, chunk, sizeof chunk, 0);
+        if (n <= 0) break;
+        in.insert(in.end(), chunk, chunk + n);
+    }
+    ::close(fd);
+    wire::Header h;
+    require(in.size() >= wire::kHeaderBytes && wire::checkHeader(in.data(), query::queryContext(network), h) == wire::Refusal::None &&
+                in.size() == wire::kHeaderBytes + h.body_bytes,
+            "one whole reply frame from the query socket");
+    const Bytes body(in.begin() + static_cast<std::ptrdiff_t>(wire::kHeaderBytes), in.end());
+    if (h.type == static_cast<std::uint8_t>(wire::Type::QueryRefused)) {
+        query::Refused rf;
+        require(query::decodeRefused(body, rf, error), "decode a refusal: " + error);
+        refusal = rf.reason;
+        return false;
+    }
+    require(h.type == static_cast<std::uint8_t>(wire::Type::QueryAnswer) && query::decodeAnswer(body, out, error), "decode an answer: " + error);
+    return true;
+}
+
+template <typename A>
+A askOk(const Follower& f, const std::string& network, const query::Request& r, const std::string& what) {
+    query::Answer a;
+    std::string refusal;
+    require(askQuery(f.dir, network, r, a, refusal), what + ": " + refusal);
+    require(std::holds_alternative<A>(a), what + ": the answer's type");
+    return std::get<A>(a);
+}
+
+// Tests 1, 3 and 5 at the process level: a follower with index = true indexes the chain as it follows and
+// answers its query socket; query types are refused on the public port and on validator links (a violation,
+// N3); killed while following, it comes back with its index at its store's height; stopped, `reindex`
+// rebuilds the same bytes. A validator refuses index = true.
+void indexTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n4", 3, catchupNet());
+    buildChain(net, 40);
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    {
+        spit(net.root + "/validator-index.conf", slurp(net.configs[0]) + "index = true\n");
+        Config c;
+        std::string error;
+        require(!readConfig(net.root + "/validator-index.conf", c, error) && error.find("followers only") != std::string::npos,
+                "a validator refuses index = true: " + error);
+    }
+    const auto follower_port = static_cast<std::uint16_t>(base + 105);
+    Follower f = makeFollower(net, "follower", follower_port, {net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)},
+                              net.publicPort(1), "index = true\n");
+    startFollower(net, f);
+    require(waitStatus(f.dir, f.proc, 120, [](const auto& s) { return num(s, "index_height") >= 40; }, f.log), "the follower indexes the chain");
+    require(((fs::status(f.dir + "/query.sock").permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write |
+                                                                                    fs::perms::group_read | fs::perms::group_write)),
+            "query.sock is 0660");
+    const std::string key = newMinerKey(net, "miner");
+    auto startMining = [&](const std::string& name) {
+        return spawn(g_miner, {"mine", "--network", net.network, "--key", key, "--bind", "127.0.0.2", "--period-ms", "100", "--connect",
+                               "127.0.0.1:" + std::to_string(net.publicPort(0))},
+                     net.root + "/" + name + ".log");
+    };
+    Proc miner = startMining("miner");
+    KillOnExit miner_guard{miner};
+    require(net.waitHeight(60, 240, allOf(net)), "blocks are mined");
+    require(waitStatus(f.dir, f.proc, 60, [](const auto& s) { return num(s, "index_height") >= 60; }, f.log),
+            "the follower indexes new blocks as it follows them");
+    // Queries.
+    {
+        const auto s = control(f.dir, "status");
+        const auto latest = askOk<query::LatestAnswer>(f, net.network, query::LatestRequest{3}, "latest");
+        require(latest.blocks.size() == 3 && latest.blocks[0].height + 1 == latest.blocks[1].height + 2 &&
+                    latest.blocks[0].time > 0,
+                "the latest blocks, newest first, with the time they were applied");
+        const auto status = askOk<query::StatusAnswer>(f, net.network, query::StatusRequest{}, "status");
+        require(status.index_height >= 60 && status.stopped.empty() && status.index_bytes > 0, "the index status");
+        const auto factor = askOk<query::FactorAnswer>(f, net.network, query::FactorRequest{Integer(91)}, "factor 91");
+        require(factor.factors.size() == 2 && factor.factors[0].first == 7 && factor.factors[1].first == 13, "91 = 7 * 13 from chain records");
+        const auto pratt = askOk<query::PrattAnswer>(f, net.network, query::PrattRequest{latest.blocks[0].prime}, "pratt");
+        std::string why;
+        require(query::verifyPratt(pratt, why), "the Pratt certificate of the latest prime checks: " + why);
+        query::Answer a;
+        std::string refusal;
+        require(!askQuery(f.dir, net.network, query::LatestRequest{5000}, a, refusal) && refusal.find("1000") != std::string::npos,
+                "a page above 1,000 is refused: " + refusal);
+    }
+    // Test 5: query types on the public port and on a validator link are refused from the header.
+    {
+        const std::uint64_t before = num(net.status(1), "public_violations");
+        const int fd = connectTo(net.publicPort(1));
+        sendAll(fd, rawFrame(net.network, static_cast<std::uint8_t>(wire::Type::LatestRequest), query::encodeRequest(query::LatestRequest{1})));
+        std::vector<wire::Message> got;
+        readUntilClosed(fd, 3, publicContext(net), &got, 1);
+        ::close(fd);
+        require(countResults(got, wire::ResultCode::Refused, "wrong side") == 1, "the public port refuses a query type");
+        require(num(net.status(1), "public_violations") == before + 1, "and counts it as a violation (N3)");
+    }
+    {
+        const std::uint64_t before = num(net.status(1), "refused_frames");
+        const int fd = connectTo(net.port(1));
+        sendAll(fd, rawFrame(net.network, static_cast<std::uint8_t>(wire::Type::HistoryRequest),
+                             query::encodeRequest(query::HistoryRequest{"someone", std::nullopt, 0, 0, 0})));
+        require(readUntilClosed(fd, 10, publicContext(net)), "a validator link closes on a query type");
+        ::close(fd);
+        require(num(net.status(1), "refused_frames") == before + 1, "a refused frame on a validator link");
+    }
+    // Test 3: killed while it follows (blocks keep coming), restarted: its index is at its store's height.
+    sleepMs(1500);
+    killHard(f.proc);
+    startFollower(net, f);
+    require(waitStatus(f.dir, f.proc, 120, [](const auto& s) { return num(s, "index_height") == num(s, "height") && num(s, "height") >= 70; },
+                       f.log),
+            "after a kill, the index comes back at the store's height");
+    stopProc(miner);
+    std::uint64_t h = 0;
+    require(net.agree(allOf(net), 60, h), "the validators agree");
+    require(waitStatus(f.dir, f.proc, 60, [&](const auto& s) { return num(s, "height") == h && num(s, "index_height") == h; }, f.log),
+            "the follower and its index reach the tip");
+    const auto s = control(f.dir, "status");
+    require(field(s, "index_stopped") == "no", "indexing never stopped");
+    // Test 1: stopped, the index is rebuilt by `reindex`; the rebuild equals the incremental index byte for byte.
+    stopFollower(f);
+    const std::string kept = net.root + "/index-incremental";
+    fs::create_directories(kept);
+    for (const char* name : {"blocks.ix", "txs.ix", "events.ix", "ranges.ix"}) fs::copy_file(f.dir + "/index/" + name, kept + "/" + name);
+    require(runTool(binary, {"reindex", "--config", f.config}, net.root + "/reindex.txt", 600) == 0,
+            "reindex: " + slurp(net.root + "/reindex.txt"));
+    for (const char* name : {"blocks.ix", "txs.ix", "events.ix", "ranges.ix"})
+        require(slurp(kept + "/" + name) == slurp(f.dir + "/index/" + name), std::string("rebuilt ") + name + " equals the incremental one");
+    std::cout << "  follower: height " << h << ", index " << num(s, "index_bytes") << " bytes, " << num(s, "index_events") << " events, "
+              << num(s, "index_memory_bytes") << " bytes in memory, indexing " << num(s, "index_ms") << " ms\n";
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net index: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
+}
+
 // ---------------------------------------------------------------- catchup_setchange: across a validator-set change
 
 void catchupSetChangeTest(const std::string& binary, std::uint16_t base) {
@@ -2653,6 +2811,7 @@ int main(int argc, char** argv) {
         else if (mode == "catchup_fault") catchupFaultTest(binary, port);
         else if (mode == "catchup_setchange") catchupSetChangeTest(binary, port);
         else if (mode == "follow") followTest(binary, port);
+        else if (mode == "index") indexTest(binary, port);
         else if (mode == "catchup_speed")
             catchupSpeedTest(binary, port, std::getenv("PCNEXT_SPEED_HEIGHT") ? std::strtoull(std::getenv("PCNEXT_SPEED_HEIGHT"), nullptr, 10) : 3000);
         else throw std::runtime_error("unknown mode " + mode);

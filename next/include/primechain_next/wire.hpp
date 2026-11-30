@@ -60,7 +60,22 @@ enum class Type : std::uint8_t {
     // proof-carrying query API is A4); a wallet should ask more than one validator.
     AccountRequest = 51,
     Account = 52,
+    // T1a: a follower's local query socket (<data_dir>/query.sock, side kLocalQuery only; query.hpp).
+    // Not wire::Message alternatives: query.hpp encodes and decodes their bodies.
+    HistoryRequest = 53,
+    ItemRequest = 54,
+    BlockRequest = 55,
+    LatestRequest = 56,
+    RewardsRequest = 57,
+    PoolRequest = 58,
+    FactorRequest = 59,
+    PrattRequest = 60,
+    ValidatorsRequest = 61,
+    QueryStatusRequest = 62,
+    QueryAnswer = 63,
+    QueryRefused = 64,
 };
+constexpr std::uint8_t kFirstQueryType = 53, kLastQueryType = 64;
 
 // Where a type is accepted (rule 7), as a bit set. A frame of a type not allowed on the side it
 // arrived on is refused from its header.
@@ -68,6 +83,7 @@ enum Side : std::uint8_t {
     kValidatorLink = 1,  // port 9340: authenticated validator links
     kPublicPort = 2,     // port 9339: miners, wallets, anyone
     kBlockFiles = 4,     // port 9341: block files (catch-up by height)
+    kLocalQuery = 8,     // T1a: a follower's query socket, <data_dir>/query.sock (local only, rule 7)
 };
 
 // Where a type's body limit comes from (D20: protocol parameters, by number in

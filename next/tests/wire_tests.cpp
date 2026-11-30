@@ -576,9 +576,13 @@ void unitTest() {
     std::map<std::uint8_t, int> numbers;
     for (const auto& t : typeTable()) {
         require(++numbers[static_cast<std::uint8_t>(t.type)] == 1, std::string("type number unique: ") + t.name);
-        require(t.sides != 0 && (t.sides & ~(kValidatorLink | kPublicPort | kBlockFiles)) == 0, std::string("sides: ") + t.name);
+        require(t.sides != 0 && (t.sides & ~(kValidatorLink | kPublicPort | kBlockFiles | kLocalQuery)) == 0, std::string("sides: ") + t.name);
+        // T1a: the query socket's types (53-64) are local only, and on no other side (index_tests `codec`).
+        const bool local = static_cast<std::uint8_t>(t.type) >= kFirstQueryType && static_cast<std::uint8_t>(t.type) <= kLastQueryType;
+        require(local == ((t.sides & kLocalQuery) != 0) && (!local || t.sides == kLocalQuery), std::string("local only: ") + t.name);
     }
-    require(typeTable().size() == std::variant_size_v<Message>, "one table entry per message type");
+    require(typeTable().size() == std::variant_size_v<Message> + (kLastQueryType - kFirstQueryType + 1),
+            "one table entry per message type (and per query-socket type)");
     // Rule 7: consensus messages only on validator links; submissions on the public port.
     for (Type t : {Type::Proposal, Type::Vote, Type::Decision, Type::SyncRequest})
         require(typeInfo(static_cast<std::uint8_t>(t))->sides == kValidatorLink, "consensus on validator links only");
@@ -657,7 +661,8 @@ void unitTest() {
             },
             o.message);
     }
-    for (const auto& t : typeTable()) require(seen[t.type] > 0, std::string("a sample of every type: ") + t.name);
+    for (const auto& t : typeTable())
+        if (t.sides != kLocalQuery) require(seen[t.type] > 0, std::string("a sample of every type: ") + t.name);
 
     // Big but legal: a RING_WORK just under parameter 34 passes on the public port; one over it is
     // refused by its sender and, from the header alone, by its receiver.

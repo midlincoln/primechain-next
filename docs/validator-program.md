@@ -18,6 +18,7 @@ deadlines (`tick`, at `nextDeadline()`), and, on test networks, an in-process mi
 | `genesis --network ID --out FILE RECORD...` | the genesis file from the validators' record files; prints the genesis hash |
 | `run --config FILE` | runs the validator until `stop`, SIGTERM or SIGINT |
 | `follow --config FILE` | (N4) runs a follower: no consensus key; it syncs and follows the chain by block files and serves a local public port ("Block files and catch-up" below) |
+| `reindex --config FILE` | (T1a) rebuilds a stopped follower's index from its store (`index = true`; "Index and query socket" below) |
 | `status --config FILE` | the status, over the operator socket |
 | `stop --config FILE` | stops it cleanly, over the operator socket (state saved, links closed) |
 | `version` | the build commit |
@@ -542,6 +543,143 @@ write, the same sync ran at 12 and 17 heights/s, slower with every height (the m
 frontier). Applying still grows slowly with height (about 3 ms per height at 500, 14 ms at 3,000 in
 `prof` runs on this host); the rest of the growth is in the engine's dry-run savepoint (B3.8), not in
 the catch-up. Followers in the other tests stayed at 10–25 MB.
+
+## Index and query socket (T1a)
+
+**Status: written, not yet built** (branch `t1a-index`; the code was written during the N5 24-hour run,
+when nothing could be compiled, and is built and tested after it). Plan: `t1-plan.md`. Code:
+`next/validator/index.hpp`, `index.cpp`, `query_socket.cpp`; the query messages in
+`next/include/primechain_next/query.hpp` and `next/src/query.cpp` (shared library, rule 3); the engine's
+report in `engine.hpp` (`BalanceChange`, `lastChanges`). Tests: `next/tests/index_tests.cpp`
+(`ctest -R next_index`) and `next_net_index`.
+
+A follower with `index = true` keeps an **index** of the chain it follows and answers a **local query
+socket**. A validator refuses `index = true` at startup (rule 7, F13: validators stay lean). The index is
+derived, never state: it is rebuilt from the store, and a rebuild equals the incremental index byte for byte.
+
+### Where the events come from
+
+With `index = true` the follower's engine runs with `Policy::report_changes` (a local setting, not in the
+policy digest; no state, root or encoding changes). For the height it has just applied (its ring batch,
+then its block) the engine reports every balance change, in the order applied, as `lastRingOutcomes` does
+for ring outcomes:
+
+| Kind | Where | Reference |
+|---|---|---|
+| `ring-award` | each new ring prime of a row, to each address with a due (`AssetLedger::dues`: miner, payee, validators, holders below; R11, R13) | none (the asset is the ring prime) |
+| `ring-refund` | a valid reveal returns the deposit | the reveal (sha3 of its encoding) |
+| `sent`, `received` | one each per output of a transfer | the transfer |
+| `fee` | a transfer's fee, and a ring commit's fee (MinFee), on the sender | the transfer or commit |
+| `ring-deposit` | a ring commit's deposit | the commit |
+| `range-reward`, `prime-reward` | D8 | the accepted range `[start, end]`, the prime |
+| `distribution` | D17, per validator payout (`AssetLedger::poolPayouts`, what `distributePool` then pays) | none |
+
+Deposits forfeited or expired go to the fee pool, which is no address: no event. With each change the
+engine records the balance of its (asset, address) before the first change of the height. Before the index
+writes a height, the events of each (asset, address) plus that balance must equal the ledger's balance
+after the height (`owned`, awards included); **a mismatch is a bug and stops indexing loudly** (`INDEX
+STOPPED` in the log, `index_stopped` in `status`): the follower keeps following and serving, and
+`reindex` rebuilds the index once the bug is fixed.
+
+### Files (`DIR/index/`)
+
+Each file: a 16-byte header (8-byte magic, version 1 as 8 bytes little-endian), then frames:
+`length (4 bytes LE) ‖ payload ‖ the first 8 bytes of SHA3-256(magic ‖ payload)`.
+
+| File | Magic | One frame per | Payload |
+|---|---|---|---|
+| `blocks.ix` | `PCNXIXBL` | height, from 1 (the genesis seeds included) | height, block hash, time (always 0 here), closing prime, provider (empty for the seeds), counts of ranges, transfers, governance items, ring commits, ring payees, ring reveals and ring blocks, the range span (flag, start, end), then the `[start, end)` offsets of the height's frames in `txs.ix`, `events.ix` and `ranges.ix` |
+| `txs.ix` | `PCNXIXTX` | included item: transfers, governance items, ring commits, ring payees (block order), then the reveals of the height's ring batch | item hash (sha3 of its canonical encoding, as SUBMISSION_RESULT names it), height, kind (1 transfer, 2 governance, 3 ring commit, 4 ring payee, 5 ring reveal), position in its list |
+| `events.ix` | `PCNXIXEV` | balance change | height, address, asset (ring, q, index), sign and amount, kind (1 sent, 2 received, 3 fee, 4 range-reward, 5 prime-reward, 6 distribution, 7 ring-deposit, 8 ring-refund, 9 ring-award), reference (0 none, 1 item hash, 2 range start and end, 3 prime) |
+| `ranges.ix` | `PCNXIXRG` | accepted range | accepted start, end, height, provider |
+| `times.ix` | `PCNXIXTM` | (not derived) 16-byte records at 16 + 16 (h − 1): the unix time at which this follower applied height h, and the first 8 bytes of SHA3-256(magic ‖ h ‖ time); zero: unknown |
+
+A height is written in the order txs, events, ranges, then its `blocks.ix` frame, so it is complete once
+that frame is. Writes are not fsynced per height (the Store is; the index is derived). **Opening** checks
+`blocks.ix` (consecutive heights, each starting where the previous one ended), cuts off an incomplete last
+frame, and cuts the other files back to the end of the last complete height (an interrupted append);
+anything else that does not check (a bad checksum, a gap, a file shorter than `blocks.ix` says) is
+damage. **A damaged index, or one not at the store's height** (new, or a stop between a block and its
+index entry), **is rebuilt at startup** before the follower starts following; it is never refused, since it
+holds nothing the blocks do not. On a rollback (F6) the index is cut back to the fork height.
+
+**Blocks carry no time** (D9), so the time of a height is the follower's own clock when it applied it,
+kept in `times.ix` outside the derived files; a rebuild keeps it, and heights applied by a rebuild (or
+before the index existed) have no time. A follower that synced from genesis has its sync times, not the
+mining times.
+
+**Memory** (`index_memory_bytes` in `status`): per address the `events.ix` offsets of its events (8 bytes
+each, plus the address), per item an 8-byte hash prefix and its offset, per range an offset, and the
+`blocks.ix` offset of every 64th height. A block by hash is found by a scan of `blocks.ix`. The sorted
+on-disk address index waits for the trigger in `t1-plan.md` (50 MB of offsets).
+
+**Rebuild** (`reindex`, and at startup): every stored height is replayed from genesis on a scratch engine
+in `DIR/index.rebuild/` (its own store, removed afterwards; the disk holds a second copy of the chain
+meanwhile) and indexed exactly as the follower indexes; the four derived files are then renamed into
+place. `reindex` takes the data directory's lock, so the follower must be stopped.
+
+### The query socket
+
+`DIR/query.sock`, mode 0660 (the follower's user and group), next to `control.sock`. N1 frames
+(`wire-format.md`) of types 53–64, which every other side refuses from the header (rule 7): on the public
+port that is a refused frame and a violation (N3), on a validator link the link is closed. Up to 16
+clients; one request at a time per client (the next is answered once the previous answer is sent); a page
+is 100 entries by default and at most 1,000; an answer above 4 MB is refused. Requests are answered in the
+event loop after catch-up has applied the turn's heights, at most 8 per turn, so queries run between
+block applications and catch-up keeps its `catchup_apply_ms` per turn. A frame that is not a request of
+this socket (another network or version, an answer type, over 1,024 bytes) closes the connection; a
+request that cannot be answered gets QUERY_REFUSED with the reason.
+
+| Request | Answer |
+|---|---|
+| HISTORY (address, asset or all, from height, cursor, page) | events newest first, each with the balance in its asset just after it and, for a transfer's events, its memo (T1-0); `more` and the cursor of the next page (an `events.ix` offset, stable while blocks arrive). Balances start from the ledger at the tip (when the index is at the engine's height; else from the sum of the events) |
+| ITEM (hash) | kind, height, position, the item's canonical encoding, a transfer's memo, and the events it caused; a pending transfer is unknown here |
+| BLOCK (height or hash, full) | the summary (with its time), and with `full` the stored block and ring batch |
+| LATEST (count) | the last N summaries, newest first |
+| REWARDS (address, from time, to time) | range-reward, prime-reward, distribution and ring-award totals per day (unix day) and kind, and per kind; amounts summed over assets (each main-chain prime is its own asset) |
+| POOL | the fee pool per asset, the epoch length in force, the last height that ended an epoch with its distribution events, the next one |
+| FACTOR (n) | the factorization of n from chain records: the recorded divisor chain (n, d, height of the range), then the primes with exponents; refused below 2 and above the closing prime of the last indexed block |
+| PRATT (p) | the full Pratt certificate of p from chain records: per prime, the witness from its block (2 is the base, 3 takes 2, the genesis seeds, D7) and the factorization of p − 1, recursively; **checked (`query::verifyPratt`) before it is sent**; refused for a composite |
+| VALIDATORS | the active set (key ID, payout address), its digest, the epoch length and number, the proposals with votes on chain (votes, quorum) and the changes scheduled |
+| QUERY_STATUS | the public STATUS body, plus index height, bytes, memory and why indexing stopped |
+
+`status` adds `index_height`, `index_bytes`, `index_events`, `index_memory_bytes`, `index_ms` (time spent
+indexing, for the catch-up slowdown), `index_rebuilds`, `index_stopped` and the query counters.
+
+### Config key (T1a)
+
+| Key | |
+|---|---|
+| `index` | `true` or `false` (default): keep the index and serve `query.sock`. Followers only; a validator's config with it is refused |
+
+### Tests (T1a)
+
+| Test | What |
+|---|---|
+| `next_index_codec` | the query messages round-trip; trailing bytes are refused; every type 53–64 is local only and refused from its header as the wrong side on validator links, the public port and block files (test 5, codec); a Pratt certificate checks, a wrong witness or a missing node does not |
+| `next_index_rebuild` | tests 1 and 2: 2,000 blocks (bulk sends every 10 blocks, half with memos; a receiver paying back; epoch distributions to two validators every 50) indexed block by block; at every height the touched (asset, address) pairs, every 100 heights all of them, sum to the ledger; the rebuild equals the incremental files byte for byte; the queries against the engine (items with their memos and events, history pages with running balances, block by hash, latest, rewards, pool, validators, status, page limits) |
+| `next_index_crash` | test 3: an append cut after each file and inside a frame, at many heights, reopens to exactly the files of the last complete height; a flipped byte is damage and a rebuild restores the same bytes; a truncated index is the index of that height |
+| `next_index_factor` | test 4: 400 blocks; every integer up to the frontier factors from chain records as by trial division; every Pratt certificate the follower builds checks under an independent verifier in the test; composites and integers above the frontier are refused |
+| `next_net_index` | tests 1, 3 and 5 with processes: a validator refuses `index = true`; a follower indexes 40 blocks and follows the reference miner's; `query.sock` is 0660 and answers; a query type on the public port is refused and counted as a violation, on a validator link it closes the link; killed with SIGKILL while blocks arrive, restarted, its index comes back at its store's height; stopped, `reindex` gives the same bytes |
+
+Test 2 over the chain and fuzz tests with rings (ring deposits, refunds, awards) needs a val1 pause, as
+those tests do.
+
+### Choices made in T1a (proposals, for review)
+
+1. **Twelve type numbers for ten queries:** 53–62 are the requests, 63 QUERY_ANSWER carries the request's
+   type and its answer, 64 QUERY_REFUSED the request's type and a reason. They are not `wire::Message`
+   alternatives (no validator code sees them); a new side bit, `kLocalQuery`, puts them in the type table.
+2. **Ring awards are reported when the row is recorded,** one event per address with a due, so an
+   address's events sum to its balance with awards; ring awards are computed, never written (R13).
+3. **The check is per height, on the pairs the height touches** (their balance before, from the engine,
+   plus the events, against the ledger after). Keeping every address's running balance in memory would grow
+   with every (prime, provider) pair.
+4. **Times are local** (`times.ix`), since blocks have none; `REWARDS` per day uses them.
+5. **A rebuild replays on a scratch engine with its own store** (the follower's engine cannot be replayed
+   from genesis in place), so it needs the disk of a second copy of the chain while it runs.
+6. **An index behind its store is rebuilt from genesis at startup** (after a kill between a block and its
+   entry): simple and exact; a resumable rebuild can come later if rebuilds get long.
 
 ## Measured (this host, 2026-11-29)
 

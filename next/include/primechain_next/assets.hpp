@@ -127,6 +127,9 @@ public:
     Amount owned(const AssetId& x, const Address& a) const;
     Amount ownedAt(const AssetId& x, const Address& a, std::uint64_t t) const;
     Amount due(const AssetId& x, const Address& a) const;  // award from the row (0 for main primes)
+    // T1a: every address with a nonzero due(x, a): the row's miner, payee and validators, and the holders
+    // of the primes below at the end of the block before the row (for a follower's index).
+    std::map<Address, Amount> dues(const AssetId& x) const;
     Amount pool(const AssetId& x) const;                    // validator fee pool, held by nobody
     // Every address with a nonzero balance of x, awards included (for wallets and the awards file).
     std::map<Address, Amount> holders(const AssetId& x) const;
@@ -147,6 +150,8 @@ public:
     // D17: the pool of every asset to `payouts` in equal shares, the remainder one unit each to
     // the first ones. Returns the assets touched. No payouts: the pool keeps accumulating.
     std::vector<AssetId> distributePool(const std::vector<Address>& payouts, std::uint64_t height);
+    // T1a: what distributePool(payouts, ...) would credit now, changing nothing (for a follower's index).
+    std::vector<Credit> poolPayouts(const std::vector<Address>& payouts) const;
 
     // --- rows on disk (B3.5)
     // Attach the on-disk row index. Rows already in the index count only up to rowsHeight() (later

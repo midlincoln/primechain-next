@@ -386,6 +386,31 @@ std::map<Address, Amount> AssetLedger::holders(const AssetId& x) const {
     return out;
 }
 
+std::map<Address, Amount> AssetLedger::dues(const AssetId& x) const {
+    std::map<Address, Amount> out;
+    if (!split(x)) return out;
+    std::set<Address> candidates;
+    std::vector<AssetId> todo{x};
+    std::set<AssetId> seen;
+    while (!todo.empty()) {  // as holders(): whoever can own x or a prime below it (without filtering by balance)
+        const AssetId y = todo.back();
+        todo.pop_back();
+        if (!seen.insert(y).second) continue;
+        if (const auto it = history_.find(y); it != history_.end())
+            for (const auto& [a, h] : it->second) candidates.insert(a);
+        if (const auto s = split(y)) {
+            const Row r = *row(y.ring, y.q);
+            candidates.insert(r.miner);
+            candidates.insert(payeeAt(rings_.at(y.ring), r.height));
+            if (const auto* vals = validatorsAt(r.height)) candidates.insert(vals->begin(), vals->end());
+            for (const auto& [l, amount] : s->below) todo.push_back(l);
+        }
+    }
+    for (const auto& a : candidates)
+        if (const Amount d = due(x, a); d != Amount{}) out.emplace(a, d);
+    return out;
+}
+
 std::vector<AssetId> AssetLedger::assets() const {
     std::set<AssetId> out;
     for (const auto& [x, h] : history_) out.insert(x);
@@ -555,6 +580,18 @@ std::vector<AssetId> AssetLedger::distributePool(const std::vector<Address>& pay
     }
     std::erase_if(pool_, [](const auto& e) { return e.second == Amount{}; });
     return touched;
+}
+
+std::vector<AssetLedger::Credit> AssetLedger::poolPayouts(const std::vector<Address>& payouts) const {
+    std::vector<Credit> out;
+    if (payouts.empty()) return out;
+    for (const auto& [x, amount] : pool_) {  // as distributePool
+        if (amount == Amount{}) continue;
+        for (std::size_t j = 0; j < payouts.size(); ++j)
+            if (const u128 paid = part(amount.raw(), payouts.size(), j); paid != 0)
+                out.push_back(Credit{x, payouts[j], Amount::fromRaw(paid)});
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------- dry runs (B3.8)

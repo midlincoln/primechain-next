@@ -485,6 +485,16 @@ bool Engine::applyRingBatch(const RingBatch& batch, bool append, std::string& er
             if (!ledger_.recordRow(row, error)) throw std::logic_error("ledger refused a checked row: " + error);
         registry_.advance(p.ring, p.frontier, p.tip);
     }
+    // T1a: each new ring prime's issuance, as due to each address (R11, R13: computed from the rows).
+    if (policy_.report_changes)
+        for (const auto& p : plan)
+            for (const auto& row : p.rows)
+                for (std::uint32_t i = 0; i < row.primes.size(); ++i) {
+                    const AssetId x{row.ring, row.q, i};
+                    for (const auto& [a, amount] : ledger_.dues(x))
+                        noteChange(BalanceChange::Kind::RingAward, a, x, false, amount, Hash256{}, Integer(0), Integer(0),
+                                   /*fresh_asset=*/true);
+                }
     // B3.6: then the reveals (refunds, forfeits) and the R5 openings for h.
     ringStep(h);
     for (const auto& r : batch.reveals)

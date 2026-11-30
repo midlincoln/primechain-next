@@ -17,9 +17,13 @@
 // and verifies blocks from its block peers, then joins consensus, Node::join). A follower (`follow`) is
 // always in the third mode: no consensus key, it follows the chain by block files, serves its public
 // port from its verified copy and forwards submissions to an upstream validator.
+//
+// T1a: a follower with `index = true` keeps an index (index.hpp) of every height it applies, and answers
+// its local query socket (<data_dir>/query.sock) between block applications.
 #include "daemon.hpp"
 
 #include "blocks.hpp"
+#include "index.hpp"
 
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/durable_file.hpp"
@@ -73,6 +77,7 @@ constexpr std::uint64_t kBackoffMaxMs = 10000;
 constexpr std::size_t kMaxUnauthenticated = 16;      // inbound links still in their handshake
 constexpr std::size_t kReadChunk = 1u << 16;
 constexpr std::size_t kReadPerWake = 4u << 20;       // per link per loop turn, for fairness
+constexpr std::size_t kQueriesPerTurn = 8;           // T1a: query answers per loop turn, at most
 
 volatile std::sig_atomic_t g_signal = 0;
 void onSignal(int) { g_signal = 1; }
@@ -360,6 +365,11 @@ private:
     void forward(PublicConn& pc, const Queued& q);
     void expireForwarded(std::uint64_t now);
     const char* modeName() const;
+    // T1a: the index and the query socket (followers with index = true).
+    bool openIndex(std::string& error);
+    void onApplied(const Block& block, const std::optional<RingBatch>& batch);
+    void stopIndexing(const std::string& why);
+    QueryEnv queryEnv() const;
 
     Config config_;
     GenesisFile genesis_;
@@ -425,6 +435,12 @@ private:
     };
     std::map<Hash256, std::vector<Forwarded>> forwarded_;
     std::uint64_t forwarded_total_{0}, forward_results_{0}, forward_busy_{0};
+    // T1a
+    std::unique_ptr<Index> index_;
+    std::string index_stopped_;  // why indexing stopped (empty: it runs)
+    double index_s_{0};          // time spent indexing (measurement: the catch-up slowdown)
+    std::uint64_t index_rebuilds_{0};
+    QuerySocket query_;
 };
 
 Daemon::~Daemon() {
@@ -534,6 +550,7 @@ bool Daemon::startup(std::string& error) {
         return false;
     }
     policy_ = policyFor(genesis_);
+    policy_.report_changes = config_.follow && config_.index;  // T1a: local; not in the policy digest
     try {
         genesis_hash_ = genesisHash(policy_, genesis_.genesis);
     } catch (const std::exception& e) {
@@ -582,6 +599,7 @@ bool Daemon::startup(std::string& error) {
     hooks.set_change = [this](std::uint64_t h) { set_changes_.insert(h); };
     hooks.certified_above = [this](std::uint64_t fork, std::uint64_t tip) { return certifiedAbove(fork, tip); };
     hooks.safety_fault = [this](const std::string& summary, const wire::ChainItem& item) { safetyFault(summary, item); };
+    hooks.applied = [this](const Block& block, const std::optional<RingBatch>& batch) { onApplied(block, batch); };
     catchup_ = std::make_unique<Catchup>(cs, hooks);
 
     if (!seals_.open(chain, error)) return false;  // validators and followers: the seals of certified heights
@@ -590,13 +608,15 @@ bool Daemon::startup(std::string& error) {
         if (!engine) { error = "cannot open the chain store: " + error; return false; }
         engine_.emplace(std::move(*engine));
         mode_ = Mode::Follow;
+        if (config_.index && !openIndex(error)) return false;
         refreshContext();
         catchup_->setFetching(true, nowMs());
         logLine(std::string("start follow build=") + buildCommit() + " network=" + config_.network_id + " genesis=" + hex(genesis_hash_) +
                 " public=" + (config_.public_listen ? config_.public_listen->text() : std::string("off")) +
                 " block_peers=" + std::to_string(config_.block_peers.size()) +
                 " upstream=" + (config_.upstream ? config_.upstream->text() : std::string("none")) +
-                " height=" + std::to_string(engine_->height()));
+                " height=" + std::to_string(engine_->height()) +
+                (index_ ? " index=" + std::to_string(index_->height()) : std::string()));
         return true;
     }
 
@@ -881,6 +901,11 @@ bool Daemon::rollback(std::uint64_t fork, std::string& error) {
     }
     logLine("rollback: the store is rebuilt up to height " + std::to_string(engine_->height()) + " in " +
             std::to_string(static_cast<std::uint64_t>(static_cast<double>(nowMs()) - t0)) + " ms; tip " + hex(engine_->tip()).substr(0, 16));
+    if (index_ && index_stopped_.empty()) {  // T1a: the indexed heights above the fork go with their blocks
+        std::string why;
+        if (!index_->truncate(engine_->height(), why)) stopIndexing("cannot cut the index back to the fork: " + why);
+        else logLine("index: cut back to height " + std::to_string(index_->height()));
+    }
     context_height_ = UINT64_MAX;
     refreshContext();
     return true;
@@ -2376,7 +2401,86 @@ std::string Daemon::statusText() const {
           << "public_turns_deferred: " << ps_.turns_deferred << "\n"
           << "public_turns_yielded: " << ps_.turns_yielded << "\n";
     }
+    if (index_) {  // T1a
+        const auto& q = query_.stats();
+        s << "index_height: " << index_->height() << "\n"
+          << "index_bytes: " << index_->bytes() << "\n"
+          << "index_events: " << index_->eventCount() << "\n"
+          << "index_memory_bytes: " << index_->memoryBytes() << "\n"
+          << "index_ms: " << static_cast<std::uint64_t>(index_s_ * 1000) << "\n"
+          << "index_rebuilds: " << index_rebuilds_ << "\n"
+          << "index_stopped: " << (index_stopped_.empty() ? std::string("no") : index_stopped_) << "\n"
+          << "query_clients: " << query_.clients() << "\n"
+          << "query_connections_total: " << q.connections << "\n"
+          << "query_refused_connections: " << q.refused_connections << "\n"
+          << "query_requests: " << q.requests << "\n"
+          << "query_answers: " << q.answers << "\n"
+          << "query_refused: " << q.refused << "\n"
+          << "query_bad_frames: " << q.bad_frames << "\n"
+          << "query_bytes_out: " << q.bytes_out << "\n";
+    }
     return s.str();
+}
+
+// ---------------------------------------------------------------- T1a: the index and the query socket
+
+// Opens the index; one that is damaged, or not at the store's height (a new index, or a stop between a
+// block and its index entry), is rebuilt from the store first (it holds nothing the blocks do not).
+bool Daemon::openIndex(std::string& error) {
+    const std::string dir = config_.data_dir + "/index";
+    index_ = std::make_unique<Index>();
+    std::string why;
+    const bool opened = index_->open(dir, why);
+    if (!opened || index_->height() != engine_->height()) {
+        logLine(opened ? "index: at height " + std::to_string(index_->height()) + ", the store at " + std::to_string(engine_->height()) +
+                             "; rebuilding it from the store"
+                       : "index: damaged (" + why + "); rebuilding it from the store");
+        const double t0 = static_cast<double>(nowMs());
+        if (!rebuildIndex(*engine_, genesis_.genesis, dir, config_.data_dir + "/index.rebuild", [](const std::string& t) { logLine(t); },
+                          error)) {
+            error = "cannot rebuild the index: " + error;
+            return false;
+        }
+        ++index_rebuilds_;
+        if (!index_->open(dir, error)) {
+            error = "the rebuilt index does not open: " + error;
+            return false;
+        }
+        logLine("index: rebuilt up to height " + std::to_string(index_->height()) + " in " +
+                std::to_string(static_cast<std::uint64_t>(static_cast<double>(nowMs()) - t0)) + " ms");
+    }
+    if (!query_.open(config_.data_dir + "/query.sock", config_.network_id, error)) return false;
+    return true;
+}
+
+// A height was applied (catch-up, follow): it is indexed before the next one is applied.
+void Daemon::onApplied(const Block& block, const std::optional<RingBatch>& batch) {
+    if (!index_ || !index_stopped_.empty()) return;
+    timespec t0{}, t1{};
+    ::clock_gettime(CLOCK_MONOTONIC, &t0);
+    timespec wall{};
+    ::clock_gettime(CLOCK_REALTIME, &wall);
+    std::string error;
+    if (!index_->add(engine(), block, batch, static_cast<std::uint64_t>(wall.tv_sec), error)) stopIndexing(error);
+    ::clock_gettime(CLOCK_MONOTONIC, &t1);
+    index_s_ += static_cast<double>(t1.tv_sec - t0.tv_sec) + static_cast<double>(t1.tv_nsec - t0.tv_nsec) / 1e9;
+}
+
+// A mismatch between the events and the ledger is a bug: indexing stops, loudly, and the follower goes on
+// following (its verified copy is not affected); queries are still answered, from the index as it is.
+void Daemon::stopIndexing(const std::string& why) {
+    index_stopped_ = why;
+    logLine("INDEX STOPPED at height " + std::to_string(index_ ? index_->height() : 0) + ": " + why +
+            " (a bug: the follower keeps following; `primechain-next-validator reindex` rebuilds the index once fixed)");
+}
+
+QueryEnv Daemon::queryEnv() const {
+    QueryEnv env;
+    env.index = index_.get();
+    env.engine = &engine();
+    env.status = [this]() { return statusMessage(); };
+    env.stopped = index_stopped_;
+    return env;
 }
 
 void Daemon::serveControl(ControlClient& c) {
@@ -2481,6 +2585,7 @@ void Daemon::loop() {
         for (const auto& [id, bc] : blocks_)
             if (!bc->dead && bc->request && bc->out.empty()) wake = now;  // requests wait to be served
         if (mode_ == Mode::Follow && config_.upstream) wake = std::min(wake, up_.fd < 0 ? up_.next_attempt : now + 250);
+        if (index_ && query_.waiting()) wake = now;  // T1a: requests wait for their answer
         fds.clear();
         polled.clear();
         fds.push_back({listen_fd_, POLLIN, 0});  // -1 for a follower: poll ignores it
@@ -2511,6 +2616,9 @@ void Daemon::loop() {
                 blocks_polled.push_back(bc.get());
             }
         }
+        // T1a: the query socket (local; answered after catch-up has applied this turn's heights).
+        const std::size_t first_query = fds.size();
+        if (index_) query_.poll(fds);
         // The public port after everything else (F13): its listener, then its connections. A client
         // whose byte bucket is empty is not polled for input until it refills.
         const std::size_t first_public = fds.size();
@@ -2593,6 +2701,7 @@ void Daemon::loop() {
                 if (up_.fd >= 0 && (re & (POLLIN | POLLHUP | POLLERR))) readUpstream(now);
             }
         }
+        if (index_) query_.serve(fds, first_query, queryEnv(), kQueriesPerTurn);
         if (blocks_fd_ >= 0) {
             if (rc > 0) {
                 for (std::size_t i = 0; i < blocks_polled.size(); ++i) {
@@ -2654,6 +2763,10 @@ int Daemon::run() {
         }
         loop();
         if (node_) saveState();
+        if (index_) {
+            std::string why;
+            if (!index_->sync(why)) logLine("index: " + why);
+        }
     } catch (const std::exception& e) {
         logLine(std::string("fatal: ") + e.what());
         return 2;

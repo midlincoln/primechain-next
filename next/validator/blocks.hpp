@@ -74,6 +74,9 @@ public:
         std::function<void(std::uint64_t height, const consensus::Seal& seal, const Anchor& anchor)> anchored;
         // Block `height` was the last of its validator set (its successor is signed by the next set).
         std::function<void(std::uint64_t height)> set_change;
+        // T1a: a height was applied (its block, and the ring batch applied before it, if any); a follower
+        // with an index indexes it here, before the next height is applied.
+        std::function<void(const Block& block, const std::optional<RingBatch>& batch)> applied;
         // F6: a description of a certificate this node holds for a local height in (fork, tip], if any
         // (a certified block is final, D15; it vouches for its ancestors through the hash chain).
         std::function<std::optional<std::string>(std::uint64_t fork, std::uint64_t tip)> certified_above;

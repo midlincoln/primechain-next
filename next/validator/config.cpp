@@ -140,6 +140,9 @@ bool readConfig(const std::string& path, Config& out, std::string& error, bool f
             Endpoint e;
             if (!parseEndpoint(value, e, error)) return bad(error);
             out.upstream = e;
+        } else if (key == "index") {
+            if (value != "true" && value != "false") return bad("index is true or false");
+            out.index = value == "true";
         } else if (key == "blocks_chunk_bytes") {
             if (!parseU64(value, n) || n < (64u << 10) || n > (64u << 20)) return bad("bad blocks_chunk_bytes (64 KB - 64 MB)");
             out.blocks_chunk_bytes = n;
@@ -185,6 +188,9 @@ bool readConfig(const std::string& path, Config& out, std::string& error, bool f
         return false;
     } else if (out.upstream) {
         error = path + ": upstream is for followers only";
+        return false;
+    } else if (out.index) {
+        error = path + ": index is for followers only (a validator keeps no index: rule 7, F13)";
         return false;
     }
     // Rule 5: never v1's ports, whatever the config says.

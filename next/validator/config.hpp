@@ -63,6 +63,9 @@ struct Config {
     // `upstream`, a validator's public port.
     bool follow{false};
     std::optional<Endpoint> upstream;
+    // T1a: a follower keeps an index (<data_dir>/index/) and serves its local query socket
+    // (<data_dir>/query.sock). Followers only: a validator refuses it (rule 7, F13: validators stay lean).
+    bool index{false};
 };
 // Lines "key = value"; '#' starts a comment. Unknown keys are refused. `follow`: the config of a follower
 // (no `listen`, `peer` or dev miner; at least one `block_peer`).

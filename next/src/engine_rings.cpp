@@ -30,6 +30,7 @@
 #include "primechain_next/engine.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/merkle.hpp"
 
 #include <set>
 #include <stdexcept>
@@ -110,6 +111,11 @@ bool Engine::applyRingCommit(const RingCommit& c, std::uint64_t index, std::stri
     if (ledger_.owned(asset, c.discoverer) < *cost) { error = "insufficient balance for the deposit and fee"; return false; }
     if (!c.public_key.empty() && !registerKey(c.discoverer, c.public_key, error)) return false;
     // The deposit is held by nobody (ring-records section 2); the fee goes to the pool.
+    if (policy_.report_changes) {  // T1a: the deposit and the fee
+        const Hash256 item = sha3(encode(c));
+        noteChange(BalanceChange::Kind::RingDeposit, c.discoverer, asset, true, c.deposit, item);
+        noteChange(BalanceChange::Kind::Fee, c.discoverer, asset, true, fee, item);
+    }
     if (const SpendRefusal refused = ledger_.debit(asset, c.discoverer, *cost, h); refused != SpendRefusal::None)
         throw std::logic_error(std::string("ledger refused a checked deposit: ") + refusalText(refused));
     if (fee != Amount{}) ledger_.creditPool(asset, fee);
@@ -245,6 +251,7 @@ bool Engine::applyRingReveal(const RingReveal& v, std::string& error) {
         return true;
     }
     // Valid: the deposit is returned now, also if an earlier commit gets the ring.
+    if (policy_.report_changes) noteChange(BalanceChange::Kind::RingRefund, c.discoverer, asset, false, c.deposit, sha3(encode(v)));
     ledger_.credit(asset, c.discoverer, c.deposit, h);
     refreshAssetHash(c.deposit_asset);
     c.revealed = true;

@@ -664,6 +664,7 @@ void Catchup::applyStaged(std::uint64_t now) {
             return;
         }
         ++stats_.applied;
+        if (hooks_.applied) hooks_.applied(block, batch);
         if (engine().validatorSetDigest() != digest && hooks_.set_change) hooks_.set_change(s.height);
         ++apply_next_;
         progress();

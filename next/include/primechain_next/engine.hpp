@@ -33,8 +33,35 @@ struct Policy {
     std::uint64_t proposer_skip_after{3};       // A3-3: skip a proposer after M consecutive missed turns
     ParameterValues parameters;                 // overrides of other starting values, by parameter id
     std::uint64_t snapshot_interval{1000};      // D19: local setting, not a protocol parameter
+    // T1a: report the balance changes of every height applied (Engine::lastChanges), for a follower's
+    // index. A local setting, not a protocol parameter: not in the digest, and it changes no state.
+    bool report_changes{false};
     ParameterValues genesisParameters() const;
     Hash256 digest() const;                     // genesis configuration: network, limits, starting table
+};
+
+// T1a (docs/t1-plan.md): one balance change of an address in the height being applied (its ring batch,
+// then its block), for a follower's index. Not state: never encoded, and no root covers it.
+struct BalanceChange {
+    enum class Kind : std::uint8_t {
+        Sent = 1,          // one per output, on the sender
+        Received = 2,      // one per output, on the receiver
+        Fee = 3,           // a transfer's or a ring commit's fee, on its sender
+        RangeReward = 4,   // D8
+        PrimeReward = 5,   // D8
+        Distribution = 6,  // D17: a payout from the fee pool
+        RingDeposit = 7,   // B3.4
+        RingRefund = 8,    // B3.4
+        RingAward = 9      // R11: a new ring prime's issuance due to an address
+    };
+    Kind kind{Kind::Sent};
+    Address address;
+    AssetId asset;
+    bool negative{false};
+    Amount amount;     // never zero
+    Hash256 item{};    // sent, received, fee, ring-deposit, ring-refund: the item (sha3 of its canonical encoding)
+    Integer start{0};  // range-reward: the accepted range [start, end]; prime-reward: start = end = the prime
+    Integer end{0};
 };
 
 // D18: the genesis validator set (a trusted configuration, like v1's validators.txt).
@@ -83,6 +110,10 @@ public:
     std::size_t scheduledChanges() const { return scheduled_.size(); }
     std::size_t readyCount() const { return ready_.size(); }  // recorded "ready" messages
     std::size_t votesFor(const Hash256& proposal_id) const;
+    // T1a: the proposals with votes on chain that have not lapsed (each with its number of votes), and the
+    // changes scheduled (effective height, proposal).
+    std::vector<std::pair<GovernanceProposal, std::size_t>> proposalTallies() const;
+    const std::vector<std::pair<std::uint64_t, GovernanceProposal>>& scheduledProposals() const { return scheduled_; }
 
     // Hooks for consensus (A3-1): the proposer builds a value from its queues; every validator
     // checks a proposed value objectively against its own state, and applies a decided value
@@ -127,6 +158,13 @@ public:
     // What happened to commits at the latest open height: its ring batch (reveals, openings) and its
     // main block (expiry, openings). Not state.
     const std::vector<RingOutcome>& lastRingOutcomes() const { return ring_outcomes_; }
+    // T1a: with Policy::report_changes, every balance change of the latest height that had one (its ring
+    // batch, then its block, in the order applied), and the balance (owned) of each (asset, address) they
+    // touch before the first of them. They describe height lastChangesHeight(); a later height without
+    // changes leaves them as they were. Not state.
+    const std::vector<BalanceChange>& lastChanges() const { return changes_; }
+    std::uint64_t lastChangesHeight() const { return changes_height_; }
+    const std::map<std::pair<AssetId, Address>, Amount>& lastBalancesBefore() const { return changes_before_; }
     std::size_t pendingRingCount() const {
         return pending_ring_commits_.size() + pending_ring_payees_.size() + pending_ring_reveals_.size();
     }
@@ -319,6 +357,12 @@ private:
     // when f throws); with useCopyDryRunsForTesting, on scratch() instead.
     bool dryRun(const std::function<bool(Engine&)>& f) const;
     void addChainPrime(const Integer& p);
+    // T1a: records a balance change of the height being applied (only with Policy::report_changes; a zero
+    // amount is not recorded). Called before the ledger moves the balance; `fresh_asset`: the asset did
+    // not exist before (a ring award), so the balance before is zero.
+    void noteChange(BalanceChange::Kind kind, const Address& address, const AssetId& asset, bool negative,
+                    const Amount& amount, const Hash256& item = Hash256{}, const Integer& start = Integer(0),
+                    const Integer& end = Integer(0), bool fresh_asset = false);
     void setNonce(const Address& address, std::uint64_t n);
     static AcceptedPrime acceptedFrom(const PrimeSubmission& prime);
     bool applyBlock(const Block& block, std::string& error);  // one verified replay step
@@ -383,6 +427,9 @@ private:
     std::vector<RingReveal> pending_ring_reveals_;
     Hash256 open_batch_hash_{};                               // B3.6: the ring batch of the open block (zero: none)
     std::uint64_t outcomes_height_{0};                        // the block lastRingOutcomes() describes
+    std::vector<BalanceChange> changes_;                      // T1a: of height changes_height_ (not state)
+    std::uint64_t changes_height_{0};
+    std::map<std::pair<AssetId, Address>, Amount> changes_before_;
     std::map<Integer, Hash256> asset_hashes_;
     std::map<AssetId, Hash256> ring_asset_hashes_;            // B3.5: ring primes moved by transfers
     std::map<Address, Bytes> keys_;                           // address -> public key (registered once)

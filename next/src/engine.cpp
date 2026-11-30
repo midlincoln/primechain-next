@@ -198,6 +198,36 @@ void Engine::addChainPrime(const Integer& p) {
     primes_.insert(p);
 }
 
+void Engine::noteChange(BalanceChange::Kind kind, const Address& address, const AssetId& asset, bool negative,
+                        const Amount& amount, const Hash256& item, const Integer& start, const Integer& end, bool fresh_asset) {
+    if (!policy_.report_changes || amount == Amount{}) return;
+    const std::uint64_t h = height_ + 1;
+    if (changes_height_ != h) {
+        changes_.clear();
+        changes_before_.clear();
+        changes_height_ = h;
+    }
+    const std::pair<AssetId, Address> key{asset, address};
+    if (changes_before_.find(key) == changes_before_.end())
+        changes_before_.emplace(key, fresh_asset ? Amount{} : ledger_.owned(asset, address));
+    BalanceChange c;
+    c.kind = kind;
+    c.address = address;
+    c.asset = asset;
+    c.negative = negative;
+    c.amount = amount;
+    c.item = item;
+    c.start = start;
+    c.end = end;
+    changes_.push_back(std::move(c));
+}
+
+std::vector<std::pair<GovernanceProposal, std::size_t>> Engine::proposalTallies() const {
+    std::vector<std::pair<GovernanceProposal, std::size_t>> out;
+    for (const auto& [id, t] : tallies_) out.emplace_back(t.proposal, t.voters.size());
+    return out;
+}
+
 void Engine::setNonce(const Address& address, std::uint64_t n) {
     undo_.nonces.note(nonces_, address);
     nonces_[address] = n;
@@ -412,6 +442,14 @@ bool Engine::applyTransfer(const Transfer& t, std::string& error) {
     for (const auto& in : t.inputs) debits.emplace_back(AssetId{in.ring, in.asset, in.index}, in.amount);
     std::vector<AssetLedger::Credit> credits;
     for (const auto& out : t.outputs) credits.push_back({AssetId{out.ring, out.asset, out.index}, out.receiver, out.amount});
+    if (policy_.report_changes) {  // T1a: one sent and one received per output, then the fee
+        const Hash256 item = sha3(encode(t));
+        for (const auto& c : credits) {
+            noteChange(BalanceChange::Kind::Sent, t.sender, c.asset, true, c.amount, item);
+            noteChange(BalanceChange::Kind::Received, c.receiver, c.asset, false, c.amount, item);
+        }
+        noteChange(BalanceChange::Kind::Fee, t.sender, AssetId{t.fee_ring, t.fee_asset, t.fee_index}, true, t.fee, item);
+    }
     const SpendRefusal refused =
         ledger_.spend(t.sender, debits, credits, AssetId{t.fee_ring, t.fee_asset, t.fee_index}, t.fee, height_ + 1);
     if (refused != SpendRefusal::None)
@@ -635,6 +673,9 @@ bool Engine::registerKey(const Address& address, const Bytes& key, std::string& 
 void Engine::distributePools() {
     std::vector<Address> payouts;  // none configured: the pool keeps accumulating
     for (const auto& v : validators_) payouts.push_back(v.payout_address);
+    if (policy_.report_changes)  // T1a
+        for (const auto& c : ledger_.poolPayouts(payouts))
+            noteChange(BalanceChange::Kind::Distribution, c.receiver, c.asset, false, c.amount);
     for (const auto& asset : ledger_.distributePool(payouts, height_ + 1)) refreshAsset(asset);
 }
 
@@ -782,9 +823,12 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     for (const auto& range : open_ranges_) {
         const auto amount = Amount(share).mul(Integer(range.end - range.accepted_start + 1).get_ui());
         if (!amount) throw std::overflow_error("reward overflow");
+        noteChange(BalanceChange::Kind::RangeReward, range.provider, asset, false, *amount, Hash256{}, range.accepted_start, range.end);
         ledger_.credit(asset, range.provider, *amount, height_ + 1);
     }
-    ledger_.credit(asset, accepted.provider, Amount(finder + composites_total % count), height_ + 1);
+    const Amount prime_reward(finder + composites_total % count);
+    noteChange(BalanceChange::Kind::PrimeReward, accepted.provider, asset, false, prime_reward, Hash256{}, p, p);
+    ledger_.credit(asset, accepted.provider, prime_reward, height_ + 1);
     if (!ledger_.addMainPrime(p, height_ + 1, Amount(total), error)) return std::nullopt;  // issued(p), for ring awards
     refreshAssetHash(p);
 

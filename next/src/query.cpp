@@ -1,0 +1,662 @@
+// T1a: the messages of a follower's local query socket. See query.hpp and docs/wire-format.md.
+#include "primechain_next/query.hpp"
+
+#include <map>
+#include <type_traits>
+
+namespace primechain::next::query {
+
+namespace {
+
+constexpr std::size_t kMaxInteger = 64;   // main-chain integers (Limits::max_integer_bytes)
+constexpr std::size_t kMaxText = 256;     // addresses, key IDs (Limits::max_text)
+
+bool readFlag(Reader& r, bool& v) {
+    std::uint8_t b = 0;
+    if (!r.u8(b) || b > 1) return false;
+    v = b == 1;
+    return true;
+}
+
+bool readU32(Reader& r, std::uint32_t& v) {
+    std::uint64_t x = 0;
+    if (!r.varint(x) || x > UINT32_MAX) return false;
+    v = static_cast<std::uint32_t>(x);
+    return true;
+}
+
+// A list count: refused above the bytes left (each element takes at least one byte).
+bool readCount(Reader& r, std::uint64_t& n) { return r.varint(n) && n <= r.remaining(); }
+
+void writeFactors(Writer& w, const std::vector<std::pair<Integer, std::uint64_t>>& f) {
+    w.varint(f.size());
+    for (const auto& [q, e] : f) {
+        w.integer(q);
+        w.varint(e);
+    }
+}
+
+bool readFactors(Reader& r, std::vector<std::pair<Integer, std::uint64_t>>& f) {
+    std::uint64_t n = 0;
+    if (!readCount(r, n)) return false;
+    f.clear();
+    for (std::uint64_t i = 0; i < n; ++i) {
+        Integer q;
+        std::uint64_t e = 0;
+        if (!r.integer(q) || !r.varint(e)) return false;
+        f.emplace_back(std::move(q), e);
+    }
+    return true;
+}
+
+void writeEvents(Writer& w, const std::vector<Event>& events) {
+    w.varint(events.size());
+    for (const auto& e : events) encode(w, e);
+}
+
+bool readEvents(Reader& r, std::vector<Event>& events) {
+    std::uint64_t n = 0;
+    if (!readCount(r, n)) return false;
+    events.clear();
+    for (std::uint64_t i = 0; i < n; ++i) {
+        Event e;
+        if (!decode(r, e)) return false;
+        events.push_back(std::move(e));
+    }
+    return true;
+}
+
+void writeLine(Writer& w, const RewardLine& l) {
+    w.varint(l.day);
+    w.u8(static_cast<std::uint8_t>(l.kind));
+    w.amount(l.total);
+    w.varint(l.count);
+}
+
+bool readKind(Reader& r, EventKind& k) {
+    std::uint8_t b = 0;
+    if (!r.u8(b) || b < 1 || b > 9) return false;
+    k = static_cast<EventKind>(b);
+    return true;
+}
+
+bool readLines(Reader& r, std::vector<RewardLine>& lines) {
+    std::uint64_t n = 0;
+    if (!readCount(r, n)) return false;
+    lines.clear();
+    for (std::uint64_t i = 0; i < n; ++i) {
+        RewardLine l;
+        if (!r.varint(l.day) || !readKind(r, l.kind) || !r.amount(l.total) || !r.varint(l.count)) return false;
+        lines.push_back(std::move(l));
+    }
+    return true;
+}
+
+void writeLines(Writer& w, const std::vector<RewardLine>& lines) {
+    w.varint(lines.size());
+    for (const auto& l : lines) writeLine(w, l);
+}
+
+// ---------------------------------------------------------------- requests
+
+struct RequestWriter {
+    Writer& w;
+    void operator()(const HistoryRequest& q) const {
+        w.text(q.address);
+        w.u8(q.asset ? 1 : 0);
+        if (q.asset) encode(w, *q.asset);
+        w.varint(q.from_height);
+        w.varint(q.before);
+        w.varint(q.page);
+    }
+    void operator()(const ItemRequest& q) const { w.hash(q.hash); }
+    void operator()(const BlockRequest& q) const {
+        w.u8(q.height ? 1 : 0);
+        if (q.height) w.varint(*q.height);
+        else w.hash(q.hash);
+        w.u8(q.full ? 1 : 0);
+    }
+    void operator()(const LatestRequest& q) const { w.varint(q.count); }
+    void operator()(const RewardsRequest& q) const {
+        w.text(q.address);
+        w.varint(q.from_time);
+        w.varint(q.to_time);
+    }
+    void operator()(const PoolRequest&) const {}
+    void operator()(const FactorRequest& q) const { w.integer(q.n); }
+    void operator()(const PrattRequest& q) const { w.integer(q.p); }
+    void operator()(const ValidatorsRequest&) const {}
+    void operator()(const StatusRequest&) const {}
+};
+
+// ---------------------------------------------------------------- answers
+
+struct AnswerWriter {
+    Writer& w;
+    void operator()(const HistoryAnswer& a) const {
+        w.varint(a.index_height);
+        w.varint(a.entries.size());
+        for (const auto& e : a.entries) {
+            encode(w, e.event);
+            w.amount(e.balance);
+            w.bytes(e.memo);
+        }
+        w.u8(a.more ? 1 : 0);
+        w.varint(a.next_before);
+    }
+    void operator()(const ItemAnswer& a) const {
+        w.hash(a.hash);
+        w.u8(static_cast<std::uint8_t>(a.kind));
+        w.varint(a.height);
+        w.varint(a.position);
+        w.bytes(a.item);
+        w.bytes(a.memo);
+        writeEvents(w, a.events);
+    }
+    void operator()(const BlockAnswer& a) const {
+        encode(w, a.summary);
+        w.u8(a.full ? 1 : 0);
+        if (!a.full) return;
+        w.bytes(a.block);
+        w.u8(a.ring_batch ? 1 : 0);
+        if (a.ring_batch) w.bytes(*a.ring_batch);
+    }
+    void operator()(const LatestAnswer& a) const {
+        w.varint(a.blocks.size());
+        for (const auto& b : a.blocks) encode(w, b);
+    }
+    void operator()(const RewardsAnswer& a) const {
+        writeLines(w, a.days);
+        writeLines(w, a.totals);
+    }
+    void operator()(const PoolAnswer& a) const {
+        w.varint(a.pool.size());
+        for (const auto& p : a.pool) {
+            encode(w, p.asset);
+            w.amount(p.amount);
+        }
+        w.varint(a.epoch_length);
+        w.varint(a.last_distribution);
+        writeEvents(w, a.last_payouts);
+        w.varint(a.next_distribution);
+    }
+    void operator()(const FactorAnswer& a) const {
+        w.integer(a.n);
+        w.u8(a.prime ? 1 : 0);
+        writeFactors(w, a.factors);
+        w.varint(a.steps.size());
+        for (const auto& s : a.steps) {
+            w.integer(s.m);
+            w.integer(s.d);
+            w.varint(s.height);
+        }
+    }
+    void operator()(const PrattAnswer& a) const {
+        w.integer(a.p);
+        w.varint(a.nodes.size());
+        for (const auto& n : a.nodes) {
+            w.integer(n.p);
+            w.integer(n.witness);
+            writeFactors(w, n.factors);
+            w.varint(n.height);
+        }
+    }
+    void operator()(const ValidatorsAnswer& a) const {
+        w.varint(a.validators.size());
+        for (const auto& v : a.validators) {
+            w.text(v.key_id);
+            w.text(v.payout);
+        }
+        w.hash(a.set_digest);
+        w.varint(a.epoch_length);
+        w.varint(a.epoch);
+        w.varint(a.proposals.size());
+        for (const auto& p : a.proposals) {
+            w.hash(p.id);
+            w.u8(p.kind);
+            w.varint(p.effective_height);
+            w.varint(p.expiry_height);
+            w.varint(p.votes);
+            w.varint(p.quorum);
+            w.u8(p.scheduled ? 1 : 0);
+        }
+    }
+    void operator()(const StatusAnswer& a) const {
+        w.bytes(a.status);
+        w.varint(a.index_height);
+        w.varint(a.index_bytes);
+        w.varint(a.memory_bytes);
+        w.text(a.stopped);
+    }
+};
+
+bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& out) {
+    switch (index) {
+    case 0: {
+        HistoryAnswer a;
+        std::uint64_t n = 0;
+        if (!r.varint(a.index_height) || !readCount(r, n)) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            HistoryEntry e;
+            if (!decode(r, e.event) || !r.amount(e.balance) || !r.bytes(e.memo, kMaxMemoBytes)) return false;
+            a.entries.push_back(std::move(e));
+        }
+        if (!readFlag(r, a.more) || !r.varint(a.next_before)) return false;
+        out = std::move(a);
+        return true;
+    }
+    case 1: {
+        ItemAnswer a;
+        std::uint8_t kind = 0;
+        if (!r.hash(a.hash) || !r.u8(kind) || kind < 1 || kind > 5 || !r.varint(a.height) || !r.varint(a.position) ||
+            !r.bytes(a.item, body.size()) || !r.bytes(a.memo, kMaxMemoBytes) || !readEvents(r, a.events))
+            return false;
+        a.kind = static_cast<ItemKind>(kind);
+        out = std::move(a);
+        return true;
+    }
+    case 2: {
+        BlockAnswer a;
+        if (!decode(r, a.summary) || !readFlag(r, a.full)) return false;
+        if (a.full) {
+            bool has_batch = false;
+            if (!r.bytes(a.block, body.size()) || !readFlag(r, has_batch)) return false;
+            if (has_batch) {
+                Bytes b;
+                if (!r.bytes(b, body.size())) return false;
+                a.ring_batch = std::move(b);
+            }
+        }
+        out = std::move(a);
+        return true;
+    }
+    case 3: {
+        LatestAnswer a;
+        std::uint64_t n = 0;
+        if (!readCount(r, n)) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            BlockSummary b;
+            if (!decode(r, b)) return false;
+            a.blocks.push_back(std::move(b));
+        }
+        out = std::move(a);
+        return true;
+    }
+    case 4: {
+        RewardsAnswer a;
+        if (!readLines(r, a.days) || !readLines(r, a.totals)) return false;
+        out = std::move(a);
+        return true;
+    }
+    case 5: {
+        PoolAnswer a;
+        std::uint64_t n = 0;
+        if (!readCount(r, n)) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            PoolEntry p;
+            if (!decode(r, p.asset) || !r.amount(p.amount)) return false;
+            a.pool.push_back(std::move(p));
+        }
+        if (!r.varint(a.epoch_length) || !r.varint(a.last_distribution) || !readEvents(r, a.last_payouts) ||
+            !r.varint(a.next_distribution))
+            return false;
+        out = std::move(a);
+        return true;
+    }
+    case 6: {
+        FactorAnswer a;
+        std::uint64_t n = 0;
+        if (!r.integer(a.n) || !readFlag(r, a.prime) || !readFactors(r, a.factors) || !readCount(r, n)) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            FactorStep s;
+            if (!r.integer(s.m) || !r.integer(s.d) || !r.varint(s.height)) return false;
+            a.steps.push_back(std::move(s));
+        }
+        out = std::move(a);
+        return true;
+    }
+    case 7: {
+        PrattAnswer a;
+        std::uint64_t n = 0;
+        if (!r.integer(a.p) || !readCount(r, n)) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            PrattNode node;
+            if (!r.integer(node.p) || !r.integer(node.witness) || !readFactors(r, node.factors) || !r.varint(node.height))
+                return false;
+            a.nodes.push_back(std::move(node));
+        }
+        out = std::move(a);
+        return true;
+    }
+    case 8: {
+        ValidatorsAnswer a;
+        std::uint64_t n = 0;
+        if (!readCount(r, n)) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            ValidatorEntry v;
+            if (!r.text(v.key_id, kMaxText) || !r.text(v.payout, kMaxText)) return false;
+            a.validators.push_back(std::move(v));
+        }
+        if (!r.hash(a.set_digest) || !r.varint(a.epoch_length) || !r.varint(a.epoch) || !readCount(r, n)) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            ProposalEntry p;
+            if (!r.hash(p.id) || !r.u8(p.kind) || !r.varint(p.effective_height) || !r.varint(p.expiry_height) ||
+                !r.varint(p.votes) || !r.varint(p.quorum) || !readFlag(r, p.scheduled))
+                return false;
+            a.proposals.push_back(std::move(p));
+        }
+        out = std::move(a);
+        return true;
+    }
+    case 9: {
+        StatusAnswer a;
+        if (!r.bytes(a.status, body.size()) || !r.varint(a.index_height) || !r.varint(a.index_bytes) ||
+            !r.varint(a.memory_bytes) || !r.text(a.stopped, kMaxReasonBytes))
+            return false;
+        out = std::move(a);
+        return true;
+    }
+    }
+    return false;
+}
+
+Integer powMod(const Integer& base, const Integer& exponent, const Integer& modulus) {
+    Integer out;
+    mpz_powm(out.get_mpz_t(), base.get_mpz_t(), exponent.get_mpz_t(), modulus.get_mpz_t());
+    return out;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- small records
+
+bool operator<(const Asset& a, const Asset& b) {
+    if (a.ring != b.ring) return a.ring < b.ring;
+    if (a.q != b.q) return a.q < b.q;
+    return a.index < b.index;
+}
+
+void encode(Writer& w, const Asset& a) {
+    w.varint(a.ring);
+    w.integer(a.q);
+    w.varint(a.index);
+}
+
+bool decode(Reader& r, Asset& a) { return r.varint(a.ring) && r.integer(a.q) && readU32(r, a.index); }
+
+std::string assetText(const Asset& a) {
+    if (a.ring == 0 && a.index == 0) return a.q.get_str();
+    return "(" + std::to_string(a.ring) + ", " + a.q.get_str() + ", " + std::to_string(a.index) + ")";
+}
+
+const char* eventKindName(EventKind kind) {
+    switch (kind) {
+    case EventKind::Sent: return "sent";
+    case EventKind::Received: return "received";
+    case EventKind::Fee: return "fee";
+    case EventKind::RangeReward: return "range-reward";
+    case EventKind::PrimeReward: return "prime-reward";
+    case EventKind::Distribution: return "distribution";
+    case EventKind::RingDeposit: return "ring-deposit";
+    case EventKind::RingRefund: return "ring-refund";
+    case EventKind::RingAward: return "ring-award";
+    }
+    return "?";
+}
+
+bool isReward(EventKind kind) {
+    return kind == EventKind::RangeReward || kind == EventKind::PrimeReward || kind == EventKind::Distribution ||
+           kind == EventKind::RingAward;
+}
+
+const char* itemKindName(ItemKind kind) {
+    switch (kind) {
+    case ItemKind::Transfer: return "transfer";
+    case ItemKind::Governance: return "governance";
+    case ItemKind::RingCommit: return "ring-commit";
+    case ItemKind::RingPayee: return "ring-payee";
+    case ItemKind::RingReveal: return "ring-reveal";
+    }
+    return "?";
+}
+
+void encode(Writer& w, const Event& e) {
+    w.varint(e.height);
+    w.text(e.address);
+    encode(w, e.asset);
+    w.u8(e.negative ? 1 : 0);
+    w.amount(e.amount);
+    w.u8(static_cast<std::uint8_t>(e.kind));
+    w.u8(static_cast<std::uint8_t>(e.ref));
+    switch (e.ref) {
+    case RefKind::None: break;
+    case RefKind::Item: w.hash(e.item); break;
+    case RefKind::Range:
+        w.integer(e.start);
+        w.integer(e.end);
+        break;
+    case RefKind::Prime: w.integer(e.end); break;
+    }
+}
+
+bool decode(Reader& r, Event& e) {
+    e = Event{};
+    std::uint8_t ref = 0;
+    if (!r.varint(e.height) || !r.text(e.address, kMaxText) || !decode(r, e.asset) || !readFlag(r, e.negative) ||
+        !r.amount(e.amount) || !readKind(r, e.kind) || !r.u8(ref) || ref > 3)
+        return false;
+    e.ref = static_cast<RefKind>(ref);
+    switch (e.ref) {
+    case RefKind::None: return true;
+    case RefKind::Item: return r.hash(e.item);
+    case RefKind::Range: return r.integer(e.start) && r.integer(e.end);
+    case RefKind::Prime: return r.integer(e.end);
+    }
+    return false;
+}
+
+void encode(Writer& w, const BlockSummary& b) {
+    w.varint(b.height);
+    w.hash(b.hash);
+    w.varint(b.time);
+    w.integer(b.prime);
+    w.text(b.provider);
+    for (std::uint64_t n : {b.ranges, b.transfers, b.governance, b.ring_commits, b.ring_payees, b.ring_reveals, b.ring_blocks})
+        w.varint(n);
+    w.u8(b.has_span ? 1 : 0);
+    if (b.has_span) {
+        w.integer(b.span_start);
+        w.integer(b.span_end);
+    }
+}
+
+bool decode(Reader& r, BlockSummary& b) {
+    b = BlockSummary{};
+    if (!r.varint(b.height) || !r.hash(b.hash) || !r.varint(b.time) || !r.integer(b.prime) || !r.text(b.provider, kMaxText) ||
+        !r.varint(b.ranges) || !r.varint(b.transfers) || !r.varint(b.governance) || !r.varint(b.ring_commits) ||
+        !r.varint(b.ring_payees) || !r.varint(b.ring_reveals) || !r.varint(b.ring_blocks) || !readFlag(r, b.has_span))
+        return false;
+    if (b.has_span && (!r.integer(b.span_start) || !r.integer(b.span_end))) return false;
+    return true;
+}
+
+// ---------------------------------------------------------------- requests
+
+wire::Type typeOf(const Request& request) {
+    return static_cast<wire::Type>(wire::kFirstQueryType + request.index());
+}
+
+bool isRequestType(std::uint8_t type) {
+    return type >= wire::kFirstQueryType &&
+           static_cast<std::size_t>(type) < static_cast<std::size_t>(wire::kFirstQueryType) + std::variant_size_v<Request>;
+}
+
+Bytes encodeRequest(const Request& request) {
+    Writer w;
+    std::visit(RequestWriter{w}, request);
+    return w.data();
+}
+
+bool decodeRequest(wire::Type type, const Bytes& body, Request& out, std::string& error) {
+    const auto t = static_cast<std::uint8_t>(type);
+    if (!isRequestType(t)) { error = "not a query request type"; return false; }
+    Reader r(body, kMaxInteger);
+    bool ok = false;
+    switch (static_cast<int>(t) - static_cast<int>(wire::kFirstQueryType)) {
+    case 0: {
+        HistoryRequest q;
+        bool has_asset = false;
+        ok = r.text(q.address, kMaxText) && readFlag(r, has_asset);
+        if (ok && has_asset) {
+            Asset a;
+            ok = decode(r, a);
+            q.asset = std::move(a);
+        }
+        ok = ok && r.varint(q.from_height) && r.varint(q.before) && r.varint(q.page);
+        if (ok) out = std::move(q);
+        break;
+    }
+    case 1: {
+        ItemRequest q;
+        ok = r.hash(q.hash);
+        if (ok) out = q;
+        break;
+    }
+    case 2: {
+        BlockRequest q;
+        bool by_height = false;
+        ok = readFlag(r, by_height);
+        if (ok && by_height) {
+            std::uint64_t h = 0;
+            ok = r.varint(h);
+            q.height = h;
+        } else if (ok) {
+            ok = r.hash(q.hash);
+        }
+        ok = ok && readFlag(r, q.full);
+        if (ok) out = q;
+        break;
+    }
+    case 3: {
+        LatestRequest q;
+        ok = r.varint(q.count);
+        if (ok) out = q;
+        break;
+    }
+    case 4: {
+        RewardsRequest q;
+        ok = r.text(q.address, kMaxText) && r.varint(q.from_time) && r.varint(q.to_time);
+        if (ok) out = std::move(q);
+        break;
+    }
+    case 5: ok = true; out = PoolRequest{}; break;
+    case 6: {
+        FactorRequest q;
+        ok = r.integer(q.n);
+        if (ok) out = std::move(q);
+        break;
+    }
+    case 7: {
+        PrattRequest q;
+        ok = r.integer(q.p);
+        if (ok) out = std::move(q);
+        break;
+    }
+    case 8: ok = true; out = ValidatorsRequest{}; break;
+    case 9: ok = true; out = StatusRequest{}; break;
+    default: break;
+    }
+    if (!ok) {
+        error = "bad query request" + (r.error().empty() ? std::string() : ": " + r.error());
+        return false;
+    }
+    if (!r.done()) {
+        error = "trailing bytes in a query request";
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- answers
+
+wire::Type requestTypeOf(const Answer& answer) {
+    return static_cast<wire::Type>(wire::kFirstQueryType + answer.index());
+}
+
+Bytes encodeAnswer(const Answer& answer) {
+    Writer w;
+    w.u8(static_cast<std::uint8_t>(requestTypeOf(answer)));
+    std::visit(AnswerWriter{w}, answer);
+    return w.data();
+}
+
+bool decodeAnswer(const Bytes& body, Answer& out, std::string& error) {
+    Reader r(body, kMaxInteger);
+    std::uint8_t type = 0;
+    if (!r.u8(type) || !isRequestType(type)) { error = "bad query answer: unknown request type"; return false; }
+    if (!decodeAnswerBody(type - wire::kFirstQueryType, r, body, out)) {
+        error = "bad query answer" + (r.error().empty() ? std::string() : ": " + r.error());
+        return false;
+    }
+    if (!r.done()) { error = "trailing bytes in a query answer"; return false; }
+    return true;
+}
+
+Bytes encodeRefused(const Refused& refused) {
+    Writer w;
+    w.u8(refused.request);
+    w.text(refused.reason.size() > kMaxReasonBytes ? refused.reason.substr(0, kMaxReasonBytes) : refused.reason);
+    return w.data();
+}
+
+bool decodeRefused(const Bytes& body, Refused& out, std::string& error) {
+    Reader r(body, kMaxInteger);
+    out = Refused{};
+    if (!r.u8(out.request) || !r.text(out.reason, kMaxReasonBytes) || !r.done()) {
+        error = "bad query refusal";
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- Pratt certificates
+
+bool verifyPratt(const PrattAnswer& answer, std::string& error) {
+    if (answer.nodes.empty() || answer.nodes.back().p != answer.p) { error = "the certificate does not end with p"; return false; }
+    std::map<Integer, const PrattNode*> nodes;
+    for (const auto& n : answer.nodes)
+        if (!nodes.emplace(n.p, &n).second) { error = "a prime appears twice: " + n.p.get_str(); return false; }
+    for (const auto& n : answer.nodes) {
+        const std::string at = "node " + n.p.get_str() + ": ";
+        if (n.p < 2) { error = at + "below 2"; return false; }
+        if (n.p == 2) {
+            if (!n.factors.empty()) { error = at + "2 takes no factors"; return false; }
+            continue;
+        }
+        const Integer m = n.p - 1;
+        Integer product = 1;
+        for (const auto& [q, e] : n.factors) {
+            if (e == 0 || e > 4096) { error = at + "bad exponent"; return false; }
+            if (q >= n.p || !nodes.count(q)) { error = at + "factor " + q.get_str() + " has no node below p"; return false; }
+            Integer power;
+            mpz_pow_ui(power.get_mpz_t(), q.get_mpz_t(), static_cast<unsigned long>(e));
+            product *= power;
+            if (powMod(n.witness, m / q, n.p) == 1) { error = at + "the witness fails for q = " + q.get_str(); return false; }
+        }
+        if (product != m) { error = at + "the factors do not multiply to p - 1"; return false; }
+        if (n.witness < 2 || n.witness >= n.p || powMod(n.witness, m, n.p) != 1) { error = at + "the witness fails"; return false; }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- framing
+
+wire::Context queryContext(const std::string& network_id) {
+    return wire::makeContext(network_id, wire::kLocalQuery, defaultParameters());
+}
+
+bool frame(wire::Type type, const Bytes& body, const std::string& network_id, Bytes& out, std::string& error) {
+    return wire::frameBody(type, body, queryContext(network_id), out, error);
+}
+
+}  // namespace primechain::next::query

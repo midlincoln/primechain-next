@@ -38,6 +38,10 @@ constexpr std::uint32_t kAccountRequestBytes = 2 + kMaxNetworkId;
 constexpr std::uint32_t kHoldingBytes = kVarint + (kVarint + kMaxMainInteger) + kVarint + 19;  // amount: 128-bit varint
 constexpr std::uint32_t kAccountBytes = (2 + kMaxNetworkId) + kVarint + 32 + kVarint + 1 + 1 + kVarint +
                                         static_cast<std::uint32_t>(kMaxHoldings) * kHoldingBytes;
+// T1a: the query socket (query.hpp: kMaxRequestBytes, kMaxAnswerBytes and kMaxReasonBytes).
+constexpr std::uint32_t kQueryRequestBytes = 1024;
+constexpr std::uint32_t kQueryAnswerBytes = (4u << 20) + 1;  // the request's type, then up to 4 MB
+constexpr std::uint32_t kQueryRefusedBytes = 1 + 2 + kMaxReason;
 
 const std::vector<TypeInfo> kTypes = {
     {Type::Proposal, "PROPOSAL", kValidatorLink, LimitSource::ValidatorMessageBytes, 0},
@@ -61,6 +65,19 @@ const std::vector<TypeInfo> kTypes = {
     {Type::SubmissionResult, "SUBMISSION_RESULT", kSubmission, LimitSource::Fixed, kResultBytes},
     {Type::AccountRequest, "ACCOUNT_REQUEST", kPublicPort, LimitSource::Fixed, kAccountRequestBytes},
     {Type::Account, "ACCOUNT", kPublicPort, LimitSource::Fixed, kAccountBytes},
+    // T1a: the local query socket only (query.hpp); every other side refuses them from the header.
+    {Type::HistoryRequest, "HISTORY_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::ItemRequest, "ITEM_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::BlockRequest, "BLOCK_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::LatestRequest, "LATEST_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::RewardsRequest, "REWARDS_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::PoolRequest, "POOL_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::FactorRequest, "FACTOR_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::PrattRequest, "PRATT_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::ValidatorsRequest, "VALIDATORS_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::QueryStatusRequest, "QUERY_STATUS_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::QueryAnswer, "QUERY_ANSWER", kLocalQuery, LimitSource::Fixed, kQueryAnswerBytes},
+    {Type::QueryRefused, "QUERY_REFUSED", kLocalQuery, LimitSource::Fixed, kQueryRefusedBytes},
 };
 
 std::uint32_t clamp32(u128 v) { return v > 0xffffffffu ? 0xffffffffu : static_cast<std::uint32_t>(v); }
@@ -422,6 +439,10 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
         out = std::move(work);
         return true;
     }
+    case Type::HistoryRequest: case Type::ItemRequest: case Type::BlockRequest: case Type::LatestRequest:
+    case Type::RewardsRequest: case Type::PoolRequest: case Type::FactorRequest: case Type::PrattRequest:
+    case Type::ValidatorsRequest: case Type::QueryStatusRequest: case Type::QueryAnswer: case Type::QueryRefused:
+        return fail("a local query message (decoded by query.hpp)");  // T1a: never a wire::Message
     }
     return fail("unknown type");
 }
@@ -451,7 +472,7 @@ const TypeInfo* typeInfo(std::uint8_t type) {
 }
 
 Context makeContext(const std::string& network_id, std::uint8_t side, const ParameterValues& values) {
-    if (side != kValidatorLink && side != kPublicPort && side != kBlockFiles)
+    if (side != kValidatorLink && side != kPublicPort && side != kBlockFiles && side != kLocalQuery)
         throw std::invalid_argument("wire: a context is for exactly one side");
     Context c;
     c.network_id = network_id;

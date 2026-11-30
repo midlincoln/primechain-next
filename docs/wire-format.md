@@ -36,7 +36,8 @@ traffic; the handshake compares the full network ID and genesis hash (F12).
 ## Types
 
 Sides (rule 7): **V** = validator links (port 9340), **P** = public port (9339), **B** = block
-files (9341). A type not marked for a side is refused there from its header.
+files (9341), **Q** = a follower's local query socket (`DIR/query.sock`, T1a). A type not marked for a
+side is refused there from its header.
 
 | # | Type | Sides | Body | Limit |
 |---|---|---|---|---|
@@ -61,6 +62,9 @@ files (9341). A type not marked for a side is refused there from its header.
 | 50 | SUBMISSION_RESULT | V, P | sha3 of the submission's body, code (1 accepted, 2 refused, 3 busy), reason (≤ 256 bytes); all zero for a refusal made from a frame's header (the body was not read) | fixed: 299 |
 | 51 | ACCOUNT_REQUEST | P | an address (≤ 256 bytes); proposed in N3 (`miner-and-wallet.md`) | fixed: 258 |
 | 52 | ACCOUNT | P | address, height, tip, last nonce, key registered (0/1), truncated (0/1), count ≤ 1,000, then per holding: ring, asset, index, amount; the validator's answer, not a proof (A4) | fixed: 113,322 |
+| 53–62 | HISTORY_REQUEST … QUERY_STATUS_REQUEST | Q | a follower's query requests (T1a, below) | fixed: 1,024 |
+| 63 | QUERY_ANSWER | Q | the request's type, then its answer (T1a, below) | fixed: 4 MB + 1 |
+| 64 | QUERY_REFUSED | Q | the request's type, a reason (≤ 256 bytes) | fixed: 259 |
 
 Numbers in brackets are rows of `protocol-parameters.md`; every limit is the value in force
 (D20). Fixed limits belong to small fixed-shape messages and are encoding bounds, not parameters.
@@ -248,6 +252,50 @@ nonce, public key (bytes), signature (bytes)
 
 This changes the encoding of every transfer (one more byte when empty) before launch; there is no
 transfer without the field.
+
+## The query socket (T1a)
+
+**Status: written, not yet built** (branch `t1a-index`). Code: `next/include/primechain_next/query.hpp`,
+`next/src/query.cpp`; the socket in `validator-program.md` ("Index and query socket"). Types 53–64 are
+accepted only on side Q (`wire::kLocalQuery`); V, P and B refuse them from the header as the wrong side.
+They are not `wire::Message` alternatives: `query.hpp` encodes and decodes their bodies, and
+`wire::frameBody` frames them with the query socket's context.
+
+| # | Type | Request body |
+|---|---|---|
+| 53 | HISTORY_REQUEST | address (text), asset flag (0/1) and asset (ring, q, index), from height (0: tip), cursor (0: newest), page (0: 100; at most 1,000) |
+| 54 | ITEM_REQUEST | item hash |
+| 55 | BLOCK_REQUEST | flag (1: by height, then the height; 0: the block hash), full (0/1) |
+| 56 | LATEST_REQUEST | count (0: 100; at most 1,000) |
+| 57 | REWARDS_REQUEST | address, from time, to time (unix seconds; 0: open) |
+| 58 | POOL_REQUEST | empty |
+| 59 | FACTOR_REQUEST | n (integer ≤ 64 bytes) |
+| 60 | PRATT_REQUEST | p (integer ≤ 64 bytes) |
+| 61 | VALIDATORS_REQUEST | empty |
+| 62 | QUERY_STATUS_REQUEST | empty |
+
+QUERY_ANSWER (63) is the request's type (one byte), then:
+
+| For | Answer |
+|---|---|
+| 53 | index height, count, per entry: event, balance after it (amount), memo (bytes); more (0/1), next cursor |
+| 54 | hash, kind (1 transfer, 2 governance, 3 ring commit, 4 ring payee, 5 ring reveal), height, position, the item (bytes), memo (bytes), events |
+| 55 | block summary, full (0/1), then if full: the block (bytes), ring batch flag and bytes |
+| 56 | count, block summaries |
+| 57 | days, then totals: count, per line: day, kind, total (amount), count |
+| 58 | count, per asset: asset, amount; epoch length, last distribution height, its events, next distribution height |
+| 59 | n, prime (0/1), factors (count, per prime: prime, exponent), steps (count, per step: m, d, height) |
+| 60 | p, count, per node: prime, witness, factors of p − 1, height of its block |
+| 61 | count, per validator: key ID (text), payout address; set digest, epoch length, epoch; proposals: count, per proposal: id, kind, effective height, expiry height, votes, quorum, scheduled (0/1) |
+| 62 | STATUS body (bytes), index height, index bytes, memory bytes, stopped (text, ≤ 256 bytes) |
+
+An **event** is: height, address, asset (ring, q, index), sign (0/1), amount, kind (1 sent, 2 received,
+3 fee, 4 range-reward, 5 prime-reward, 6 distribution, 7 ring-deposit, 8 ring-refund, 9 ring-award),
+reference kind (0 none, 1 item, 2 range, 3 prime), then the item hash, the range's start and end, or the
+prime. A **block summary** is: height, hash, time (unix seconds the follower applied it; 0 unknown), prime,
+provider, counts of ranges, transfers, governance items, ring commits, ring payees, ring reveals, ring
+blocks, span flag, span start and end. `events.ix` and `blocks.ix` hold these encodings
+(`validator-program.md`). Every list count is bounded by the bytes left, as everywhere in N1.
 
 ## Tests
 

@@ -1,7 +1,9 @@
 # T1 work plan: wallet and explorer basics (agreed 2026-11-30)
 
 **Status: agreed by the founder, 2026-11-30, with the memo added now (T1-0).** T1-0 is built for
-review (branch `t1-0-memo`); the chain and fuzz tests wait for a val1 pause. Nothing else is built yet.
+review (branch `t1-0-memo`); the chain and fuzz tests wait for a val1 pause. T1a is **written, not yet
+built** (branch `t1a-index`): written during the N5 24-hour run, when nothing could be compiled; it is
+built and its tests run after the run (`validator-program.md`, "Index and query socket").
 
 T1 is the first step of the T-track, the everyday tools around the chain:
 - **T1:** wallet and explorer basics;
@@ -184,7 +186,7 @@ exchange can use one deposit address for everyone and tell deposits apart by mem
 | Step | What | Done when |
 |---|---|---|
 | **T1-0 Memo** (built for review, branch `t1-0-memo`) | the field, parameter 80, signature, codec, wallet `--memo`; `main-chain-design.md` D16 and `wire-format.md` updated | the memo tests pass, and the chain and fuzz tests pass in a val1 pause |
-| **T1a Index and query socket** | the engine reports block credits and debits; the four index files; `reindex`; the query socket and the queries above | tests 1–5 pass; a follower indexes the N5 chain at catch-up speed with at most a 20% slowdown |
+| **T1a Index and query socket** (written, not yet built: branch `t1a-index`) | the engine reports block credits and debits; the four index files; `reindex`; the query socket and the queries above | tests 1–5 pass; a follower indexes the N5 chain at catch-up speed with at most a 20% slowdown |
 | **T1b Tools and status file** | wallet `history`, `tx`, `pending`, `rewards`, `send-many`; `primechain-next-explorer`; the status file; docs (`miner-and-wallet.md`, a new `explorer.md`) | tests 6–8 pass; the founder can follow their own test wallet end to end |
 
 Each step is built by one worker, reviewed, shown to the founder, run past the val1-pause tests,

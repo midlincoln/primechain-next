@@ -2,6 +2,7 @@
 // See docs/validator-program.md.
 #include "config.hpp"
 #include "daemon.hpp"
+#include "index.hpp"
 
 #include "primechain/crypto/signature.hpp"
 
@@ -25,6 +26,7 @@ int usage() {
                  "  run --config FILE                      run the validator\n"
                  "  follow --config FILE                   run a follower: no consensus key; it syncs and follows the\n"
                  "                                         chain by block files and serves a local public port\n"
+                 "  reindex --config FILE                  rebuild a stopped follower's index (index = true) from its store\n"
                  "  status --config FILE                   status, over the local operator socket\n"
                  "  stop --config FILE                     stop it, over the local operator socket\n"
                  "  version                                the build commit\n";
@@ -141,6 +143,16 @@ int main(int argc, char** argv) {
     if (command == "genesis") {
         if (!options.count("network") || !options.count("out") || rest.empty()) return usage();
         return genesis(options["network"], options["out"], rest);
+    }
+    if (command == "reindex") {  // T1a: a follower's config; the follower must be stopped
+        if (!options.count("config")) return usage();
+        Config config;
+        std::string error;
+        if (!readConfig(options["config"], config, error, true)) {
+            std::cerr << "config: " << error << "\n";
+            return 1;
+        }
+        return reindexCommand(config);
     }
     if (command == "run" || command == "follow" || command == "status" || command == "stop") {
         if (!options.count("config")) return usage();

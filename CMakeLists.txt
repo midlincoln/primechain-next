@@ -375,6 +375,7 @@ if(PRIMECHAIN_BUILD_NEXT)
         next/src/rings.cpp
         next/src/consensus_messages.cpp
         next/src/wire.cpp
+        next/src/query.cpp
         next/src/keyfile.cpp
         next/src/mining.cpp
     )
@@ -468,7 +469,7 @@ if(PRIMECHAIN_BUILD_NEXT)
         set(PRIMECHAIN_NEXT_BUILD "unknown")
     endif()
     add_executable(primechain-next-validator next/validator/main.cpp next/validator/config.cpp next/validator/daemon.cpp
-                   next/validator/blocks.cpp)
+                   next/validator/blocks.cpp next/validator/index.cpp next/validator/query_socket.cpp)
     set_target_properties(primechain-next-validator PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(primechain-next-validator PRIVATE primechain_next)
     target_compile_definitions(primechain-next-validator PRIVATE PRIMECHAIN_NEXT_BUILD="${PRIMECHAIN_NEXT_BUILD}")
@@ -523,9 +524,11 @@ if(PRIMECHAIN_BUILD_NEXT)
     add_test(NAME next_net_follow COMMAND primechain-next-net-tests follow ${PCNEXT_PUBLIC_ARGS} 19760)
     add_test(NAME next_net_catchup_setchange COMMAND primechain-next-net-tests catchup_setchange ${PCNEXT_PUBLIC_ARGS} 19770)
     add_test(NAME next_net_catchup_fault COMMAND primechain-next-net-tests catchup_fault ${PCNEXT_PUBLIC_ARGS} 19780)
+    # T1a: a follower's index and query socket (tests 1, 3 and 5 at the process level).
+    add_test(NAME next_net_index COMMAND primechain-next-net-tests index ${PCNEXT_PUBLIC_ARGS} 19790)
     set_tests_properties(next_net_catchup next_net_catchup_behind next_net_catchup_resume next_net_catchup_badpeer
                          next_net_catchup_rollback next_net_catchup_maximal next_net_follow next_net_catchup_setchange next_net_catchup_fault
-                         PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+                         next_net_index PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
     set_tests_properties(next_net_catchup_speed PROPERTIES TIMEOUT 2400 RUN_SERIAL TRUE)
     # The N1 carry-overs: items per block and the builders' size stop (engine), the ring batch's size stop.
     add_test(NAME next_net_caps COMMAND primechain-next-tests caps)
@@ -554,6 +557,18 @@ if(PRIMECHAIN_BUILD_NEXT)
     else()
         message(STATUS "python3 not found: the next_testnet_* tests are not registered")
     endif()
+    # T1a: the follower's index and its query answers, in process (docs/t1-plan.md tests 1-5).
+    add_executable(primechain-next-index-tests next/tests/index_tests.cpp next/validator/index.cpp
+                   next/validator/query_socket.cpp next/validator/config.cpp)
+    set_target_properties(primechain-next-index-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(primechain-next-index-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/next/validator)
+    target_link_libraries(primechain-next-index-tests PRIVATE primechain_next)
+    target_compile_options(primechain-next-index-tests PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME next_index_codec COMMAND primechain-next-index-tests codec)
+    add_test(NAME next_index_rebuild COMMAND primechain-next-index-tests rebuild 2000)
+    add_test(NAME next_index_crash COMMAND primechain-next-index-tests crash)
+    add_test(NAME next_index_factor COMMAND primechain-next-index-tests factor 400)
+    set_tests_properties(next_index_codec next_index_rebuild next_index_crash next_index_factor PROPERTIES TIMEOUT 1200)
     # B3.7 measurement programs: built only on request (not in `all`, no ctest entries).
     # See docs/b3.7-measurements.md.
     add_executable(primechain-next-ring-bench EXCLUDE_FROM_ALL next/bench/ring_bench.cpp)
