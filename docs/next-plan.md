@@ -126,6 +126,14 @@ outside validators join (with T2 and validator admission).
 
 **Direction (the founder, 2026-11-30, to discuss):** model the whole validator system on the
 Fed, but with no president appointing the board. Who takes the president's place is open.
+- **Board terms (agreed 2026-11-30): exactly the Fed's.**
+  - 7 seats, 14-year terms, one seat coming up every 2 years.
+  - No second full term.
+  - A member who leaves early is replaced only for the rest of that seat's term.
+  - The founder appoints the first board with terms of 2, 4, 6, 8, 10, 12 and 14 years (as the Fed did
+    in 1936).
+  - Terms are counted in calendar dates, set in the board's charter.
+  - Seats may stay empty until suitable people are found.
 
 ## Observers and recovery (agreed 2026-11-30)
 
