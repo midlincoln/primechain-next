@@ -112,7 +112,8 @@ is due from a new prime X can be computed and need not be written**:
   them, so histories grow with payouts that matter, not with transfers.
 - issued(L) is the nominal amount, so rounding remainders and units held by nobody
   are never issued (R13).
-- **Genesis primes 2 and 3:** their share goes to the validators active at h, equally,
+- **Genesis primes 2 and 3 (revised 2026-11-30):** their upstream share is not issued (R11). Previous
+  rule: their share goes to the validators active at h, equally,
   remainder to the first by payout address. This replaces the epoch distribution for
   these rows (R11, D17).
 - Main-chain primes keep explicit balances.

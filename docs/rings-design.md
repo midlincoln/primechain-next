@@ -301,8 +301,13 @@ i = 0.
   names of the same subring. Links are records that anyone may add later
   (2026-11-26, `degree-sheets.md`). Holders are those **at the end of the
   block before the entry is paid** (R13; spin-off model, `monetary-layer.md`).
-- **The genesis primes 2 and 3 have no holders (D7), so their 35% goes to the
-  validators** (2026-11-25), at most twice per ring. It is shared equally
+- **Revised 2026-11-30 (founder): the 35% upstream share of the genesis primes 2 and 3 is not
+  issued at all.** They have no holders (D7). The entry's miner (50%) and the ring's discoverer (15%)
+  are paid as usual. This removes the validators' only issuance, so their income is fees and services
+  only and they gain nothing from opening more rings (`monetary-layer.md`, the Fed's mandate). To be
+  built with T2 (a consensus change; the ledger no longer needs the validator history for it).
+  *Previous rule, replaced:* their 35% goes to the
+  validators (2026-11-25), at most twice per ring. It is shared equally
   between the payout addresses of the validators active at the main block that
   pays the entry (remainder to the first by payout address; agreed 2026-11-25,
   instead of the epoch distribution, D17), in units of the new ring primes. The miner's 50% and the founder's
