@@ -49,6 +49,21 @@ the rings into the engine (B3, after A2). The rings layer sits behind
 `extension_root`, so if it has problems it can be paused without stopping the
 main chain.
 
+## Order to the testnet (agreed 2026-11-30)
+
+The founder moved the money layer ahead of the launch: notes before T2, banks before the testnet.
+
+| Step | What |
+|---|---|
+| N5 | the 24-hour local testnet run; push with its results |
+| **T1** | index and query socket (T1a); wallet, explorer, status file and signed observer checkpoints (T1b) |
+| **M1 Notes** | promissory notes (veksels) on chain, as in `monetary-layer.md`: `NOTE_ISSUE`, `NOTE_ENDORSE`, `NOTE_PAY`, overdue status computed, the three schedules, note series; wallet and explorer commands. No banks needed. The floater's Fed-rate index is filled in with banks |
+| **T2** | governance and validator commands; parameters 7, 81 and 82; the bounds |
+| **M2 Banks** | the bank layer: registration, reserves in keyless accounts held by the Fed, the reserve ratio, proof of liabilities, the discount window on eligible notes. It starts with a design refresh: banks connect to the validators as a whole, not to one regional validator (the regional model was dropped on 2026-11-30) |
+| **Testnet** | invited: main chain, rings, wallet, notes and banks; first outside observers |
+
+Cash (blind signatures), privacy level 2 and observer recovery come after the testnet launch.
+
 ## Decision gates
 
 - **A1:** evidence rule A/B/C; segment cap K; several miners per decision;
