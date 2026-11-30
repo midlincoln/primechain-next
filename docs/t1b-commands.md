@@ -1,0 +1,90 @@
+# T1b commands: what you type and what you read (2026-11-30)
+
+**Status:** chosen for the founder (who left the details to us), as the T1b part of `t1-plan.md`.
+Nothing is built yet. Output below is illustrative.
+
+## Common rules
+
+- **Where answers come from:**
+  - Every command that reads history asks your own follower, `--query PATH` (the `query.sock` in its
+    data directory).
+  - A default can be set once in `~/.primechain-next/wallet.conf` as `query = PATH`, along with
+    `network = ID`, `connect = HOST:PORT` and `key = FILE`, so everyday commands need no options.
+- **Amounts:**
+  - Shown in units with six decimals: `1.000000` = 1,000,000 micro-units, one full block reward
+    (D8).
+  - Input accepts either `2.5` (units) or `2500000u` (micro-units). The ledger itself is always in
+    micro-units.
+- **Assets:** a main-chain prime is shown as `p61`. A ring asset (later) is shown as
+  `(ring, q, i)`.
+- **Times:** UTC, ISO 8601.
+- **Formats:**
+  - `--json` prints one JSON object (or JSON lines for lists) with exact micro-unit integers as
+    strings.
+  - Text output is for people. Scripts should use `--json`.
+- **Exit codes:** 0 ok, 1 refused or not found, 2 cannot reach the follower or the validator,
+  64 usage.
+
+## Wallet (`primechain-next-wallet`)
+
+| Command | What it does |
+|---|---|
+| `keygen`, `address` | as now |
+| `balance` | as now, plus `--all`: every asset you hold, with totals |
+| `transfer --to A --amount X [--asset p61] [--fee X] [--memo TEXT] [--wait S]` | as now; the memo is T1-0 |
+| `send-many --file payouts.csv [--asset p61] [--fee X] [--memo TEXT] [--dry-run]` | several outputs in one signed transfer. The CSV has one `address,amount` per line, and `#` lines are comments. Up to the outputs cap (parameter 9); a longer file is split into several transfers with consecutive nonces. `--dry-run` prints the totals and the transfers it would send, and sends nothing |
+| `history [--asset p61] [--since DATE] [--page N]` | received, sent, fees and rewards, newest first, with a running balance |
+| `tx HASH` | pending in this wallet, included (height, time, outputs, memo), or unknown |
+| `pending` | your sent transfers not yet included, from `sent.log`; with `--forget HASH` to drop one you know will never land (its nonce is reused only after the wallet checks the chain) |
+| `rewards [--since DATE] [--by day\|kind]` | range rewards, prime rewards, distributions and ring awards, with totals |
+
+**Example `history`:**
+```
+2026-12-03T10:14:05Z  h 18422  received   +5.000000 p61   from pcpq1_9a1c…  memo "rent Dec"   bal 12.000000
+2026-12-03T09:58:41Z  h 18390  prime      +0.900000 p6131 reward                              bal  0.900000
+2026-12-02T22:03:10Z  h 17201  sent       -2.000000 p61   to pcpq1_e780…                       bal  7.000000
+                                fee        -0.000001 p61
+```
+
+**`sent.log`** is kept next to the key (mode 0600). It holds one line per sent transfer:
+`hash nonce time to amount asset`. No key material goes in it.
+
+## Explorer (`primechain-next-explorer`)
+
+| Command | What it shows |
+|---|---|
+| `status` | network, height, tip, frontier, last prime and provider, blocks per hour, validators in step, index height |
+| `latest [N]` | the last N blocks (default 10): height, time, prime, provider, transfers |
+| `block H\|HASH [--full]` | one block; `--full` adds every range, transfer, vote and ring item |
+| `prime P` | the block that closed with P, its provider and witness, and who holds units of p`P` now |
+| `factor N` | the factorization of N, built from the divisors recorded on the chain, with the height of each record |
+| `pratt P` | the full Pratt certificate of P from chain records, as a tree, checked before it is shown |
+| `address A` | balances, first and last activity, totals received and sent, rewards (a v1 `address-report`) |
+| `validators` | the active set, payout addresses, the epoch, open governance proposals and their votes |
+| `pool` | the fee pool per asset, the last distribution and the next one |
+| `miners [--since DATE]` | top providers by ranges and primes, with reward totals |
+| `export --from H --to H` | JSON lines, one block per line (v1 `export-records-jsonl`) |
+
+**Example `pratt 6131`:**
+```
+6131 is prime: witness 2, 6130 = 2 · 5 · 613
+  2^6130 ≡ 1, and 2^(6130/2), 2^(6130/5), 2^(6130/613) ≢ 1 (mod 6131)
+  613 is prime: witness 2, 612 = 2^2 · 3^2 · 17
+    17 is prime: witness 3, 16 = 2^4
+  (2, 3 and 5 are prime by definition)
+records: 6130 → divisor 2 (h 3012), 3065 → 5 (h 1507), 613 prime (h 302) …
+```
+
+## Status file for the launch page
+
+`status_json = PATH` in the follower's config. It is rewritten atomically after each block, at most
+once every 5 seconds. Its fields:
+- `network`, `height`, `tip`, `time`;
+- `frontier`;
+- `last_prime` with `provider`;
+- `blocks_last_hour` and `blocks_last_day`;
+- `validators_active` and `validators_in_step`;
+- `fee_pool` (per asset);
+- `units_issued`;
+- `top_miners_day` (5 entries);
+- `version`.
