@@ -855,6 +855,46 @@ median validator timestamp may be shown for human-facing displays only.
 Example: 1,000,000 micro-units at 1 basis point per 1,000 blocks, due at
 H + 50,000, accrues 5,000 micro-units of interest.
 
+## The Fed's reward numbers (2026-11-30)
+
+**Decided (founder, 2026-11-30): the reward is a plain number the validators vote on.** No automatic
+schedule, halving or decay. The numbers, their limits and every pending change are public, so anyone
+can see what issuance will be.
+
+| Number | Parameter | Start | Applies to |
+|---|---|---|---|
+| main reward per prime | 1 | 1,000,000 micro-units | each main-chain block (D8: half to the prime finder, half to the composites) |
+| value of a new ring prime | 17 | 100,000 micro-units (a tenth of the main reward) | each prime of norm q in an entry of a ring (rule A4); **fixed per ring when it opens** |
+| backlog share | 19 | 10% | ring primes for main-chain primes older than the ring |
+| new rings per epoch (κ) | 25 | to be set | how many rings may open: the other money lever |
+
+**Main chain and rings are separate numbers.** The ring discount is already in place: a ring prime
+is worth a tenth of a main block, a backlog prime 10% of that, and a ring keeps the value it opened
+with even if the Fed later changes 17. Changing 1 does not change 17, nor the reverse
+(`protocol-parameters.md`).
+
+**Limits, so that holders can trust the numbers (proposed, starting values):**
+- **Longer notice for money:**
+  - Parameters 1, 17, 19 and 25 take effect only after **monetary notice**: parameter 81, starting
+    at 10,000 blocks. This is to be recalibrated to about one week once the real block pace is
+    measured.
+  - Other parameters keep the general notice (11).
+- **Small steps:**
+  - One vote moves 1 or 17 by at most **25%** of its current value, up or down. This is parameter 82.
+  - Only one change of each may be waiting at a time.
+  - A bigger move takes several votes, each with its full notice.
+- **Hard bounds in code:**
+  - 1 between 0 and 10,000,000;
+  - 17 between 0 and the main reward in force.
+  - Changing a bound is a protocol upgrade, not a vote.
+- **Never retroactive** (rule 3): a block is paid with the numbers in force at its height, and a ring
+  with the numbers it opened with.
+- **Visible:** the explorer (`validators`), the status file and `status` show the current numbers and
+  every voted change waiting, with the height at which it takes effect.
+
+The engine already reads 1 and 17 from the voted table. The limits (81, 82, the bounds and one
+waiting change) come with T2, the governance command line.
+
 ## Bond values and policy levers
 
 - **Prime bond:** 50% of reward(p) up front, then 35% of one entry in each
