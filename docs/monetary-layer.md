@@ -873,6 +873,21 @@ is worth a tenth of a main block, a backlog prime 10% of that, and a ring keeps 
 with even if the Fed later changes 17. Changing 1 does not change 17, nor the reverse
 (`protocol-parameters.md`).
 
+**The Fed's mandate (founder, 2026-11-30).** Validators vote the numbers to keep the chain's
+economics sustainable, so that the chain is maintained over the long run:
+1. **Miners keep mining:** main-chain and ring mining stay worth doing as prime gaps widen and
+   costs change.
+2. **Validators can keep running the chain:** fees and services cover the cost of running
+   validators, without a share of issuance (decided 2026-11-24).
+3. **Money holds its value predictably:** issuance changes slowly and is known in advance, so that
+   holders, and lending in this layer, can plan.
+
+Each vote states which goal it serves. The explorer shows the measures the votes are judged by:
+- supply growth per year;
+- miner income per block (main and rings);
+- the fee pool against the validators' running costs;
+- rings opened against κ.
+
 **Limits, so that holders can trust the numbers (proposed, starting values):**
 - **Longer notice for money:**
   - Parameters 1, 17, 19 and 25 take effect only after **monetary notice**: parameter 81, starting
