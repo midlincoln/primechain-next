@@ -5,6 +5,7 @@ usage:
   longrun.py run --out DIR --bindir DIR [--base PORT] [--hours H] [--period-ms MS] [--seed N]
                  [--fault-min M] [--fault-max M]   (minutes between faults, default 15 and 30)
                  [--faults kill,outage,stop,partition21,partition111,loss,follower,relay]   (default: all)
+                 [--v1-status HOST:PORT]   (v1 status check, default 127.0.0.1:8339)
                  [--data DIR]   (the nodes' data, default /tmp/claude-UID/pcn5-<name of OUT>; OUT/net links to it)
   longrun.py summary --out DIR
 
@@ -50,10 +51,15 @@ def available_mb():
     return 0
 
 
+V1_STATUS = ("127.0.0.1", "8339")  # --v1-status HOST:PORT (another v1 validator while the local one is paused)
+
+
 def v1_ok():
-    """Read-only: v1's own client asks its status on 127.0.0.1:8339. Nothing else of v1 is touched."""
+    """Read-only: v1's own client asks a v1 validator's status (default 127.0.0.1:8339). Nothing else of v1
+    is touched."""
     try:
-        out = subprocess.run(["timeout", "30", V1_CLIENT, "status", "127.0.0.1", "8339"], capture_output=True, timeout=40).stdout
+        out = subprocess.run(["timeout", "30", V1_CLIENT, "status", V1_STATUS[0], V1_STATUS[1]], capture_output=True,
+                             timeout=40).stdout
         return bool(out.strip())
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -392,7 +398,7 @@ class Run:
                             time.sleep(10)
                             self.v1_last = v1_ok()
                         if not self.v1_last:
-                            reason = "SAFETY STOP: v1's status check (127.0.0.1:8339) returned nothing twice"
+                            reason = "SAFETY STOP: v1's status check (%s:%s) returned nothing twice" % V1_STATUS
                             self.sample(time.time() - t0)
                             break
                         self.sample(time.time() - t0)
@@ -500,6 +506,10 @@ def main():
         print(__doc__)
         return 64
     a = parse(sys.argv[2:])
+    global V1_STATUS
+    if "v1_status" in a:
+        host, _, port = a.pop("v1_status").rpartition(":")
+        V1_STATUS = (host, port)
     if "out" not in a:
         print(__doc__)
         return 64
