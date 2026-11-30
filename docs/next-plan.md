@@ -85,6 +85,29 @@ primes depend on v1's divisor records, and protocol changes would complicate rep
 - **Open:** what the "v1" asset is worth or can be exchanged for in Next (left to the design document);
   and if investors arrive first and object to carrying the v1 rewards over, the rule is revisited then.
 
+## Open: why validators keep the Fed's mandate (noted 2026-11-30, to discuss before outside validators join)
+
+A written mandate (`monetary-layer.md`) does not make anyone keep it; the design has to make good
+policy the policy that pays validators best, and limit the damage when they stray.
+
+**In place:**
+1. **Small temptation:** validators get no issuance except the tiny ring share of 2 and 3. Their
+   income is fees and services, which grow only if the chain is used.
+2. **Limited damage:** hard bounds, at most 25% per vote, and monetary notice (parameters 81, 82).
+3. **Public votes:** each is signed, states its goal, and is shown next to the measures.
+
+**To design (starting points):**
+4. **A locked stake:** validators hold a large amount of prime units, locked for a long time (for
+   example a year), so a weak policy costs them too.
+5. **A check from outside:** today only validators can remove a validator. Options:
+   - holders can block a vote during its notice if enough of them object;
+   - validators serve fixed terms and are re-approved.
+6. **Last resort:** users and miners can follow a version of the chain without misbehaving
+   validators.
+
+Items 1–3 suffice while the founder runs the validators. Items 4 and one form of 5 are needed before
+outside validators join (with T2 and validator admission).
+
 ## Alongside
 
 - v3 position paper and a reply on Metzdowd, once A2–A4 have results.
