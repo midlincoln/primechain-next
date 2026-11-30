@@ -42,7 +42,7 @@ Two consequences shape the plan:
 | 2–4 | **A2 Core engine:** one in-memory state with incremental updates; prime-block storage and index; segment checking with the sieve rule; deterministic slicing; replay reproducing v1 reward accounting; v1 features ported. Target < 200 MB of memory | **B2 Cubic and quartic certificates:** Dedekind–Kummer, O_K certification, canonical field identity |
 | 4–6 | **A3 Consensus and network:** two-phase rounds, locks persisted before votes are sent, growing timeouts, equivocation evidence, process tests from the model scenarios; 3 local processes, then the 3 servers on 9339–9341 | **B3 Rings on chain:** registry and the extension chain wired into the engine through `extension_root`, using the same consensus, batched |
 | 6–8 | **A4 + B4 Invited testnet:** main chain plus quadratic rings from day one; segment-miner client; proof-carrying query API; multi-day rehearsal next to v1, measured against the baseline | |
-| later | Public-launch preparation: v1 balance migration and swap | **B5 Evidence expansion:** class groups, supersingular curves and isogeny graphs (p = 419 first), Diophantine searches; ceremonies for trusted public parameters (`ceremonies.md`); a web fallback with rewards. **B6 Privacy activation:** stealth addresses, then ring signatures, when the certified evidence allows |
+| later | **T-track (from 2026-11-30):** T1 wallet and explorer (`t1-plan.md`, `t1b-commands.md`), T2 governance and validator CLI, T3 operations tools, T4 ring client, T5 answers with proofs (A4). **L1 v1 carry-over** (agreed 2026-11-30, design after T1): see below. Public-launch preparation | **B5 Evidence expansion:** class groups, supersingular curves and isogeny graphs (p = 419 first), Diophantine searches; ceremonies for trusted public parameters (`ceremonies.md`); a web fallback with rewards. **B6 Privacy activation:** stealth addresses, then ring signatures, when the certified evidence allows |
 
 The tracks meet only at the `extension_root` slot (fixed in A1) and at wiring
 the rings into the engine (B3, after A2). The rings layer sits behind
@@ -58,7 +58,29 @@ main chain.
 - **B2/B3:** eligibility rule (Minkowski or Bach); canonical identity.
 - **B5/B6:** which evidence earns rewards; security threshold for privacy
   activation.
-- **Before public launch:** migration and swap of v1 balances.
+- **Before public launch:** migration and swap of v1 balances (L1 below).
+
+## L1 v1 carry-over (agreed 2026-11-30; design document after T1)
+
+v1 awards move to Next **in Next's first block**, not by a premine and sends by hand.
+
+- **Cutoff:** v1 is frozen at an announced height, and the full list of balances (address, prime,
+  amount) is published with its hash.
+- **Genesis:** Next's first block carries that list, so every v1 holder starts with exactly what they
+  had, at the same address. v1 and Next use the same ML-DSA-65 keys and `pcpq1_` addresses, so
+  holders (Kaito and the others) need to do nothing.
+- **Frontier:** Next's main chain continues from v1's frontier. Primes up to it are v1's, already
+  held, so Next never mints a prime twice; mining starts above it.
+- **Old `pc1_` (Ed25519) addresses, if any hold balances:** claimed by a message signed with the old
+  key that names a new address.
+- **Founder or team allocation, if any:** a separate, public line in the same first block, never
+  mixed into the v1 list.
+- **Checkable by anyone:** a tool recomputes the list from a v1 copy and compares its hash with
+  Next's first block.
+- **Rehearsal:** on the testnet with a copy of v1's real balances, together with Kaito, before the
+  public launch.
+- **Open:** if investors arrive first and object to carrying the v1 rewards over as they are, the
+  rule is revisited then; the mechanism stays the same.
 
 ## Alongside
 
