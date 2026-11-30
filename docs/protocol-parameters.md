@@ -24,6 +24,17 @@ goes into the rules; starting values only need to be reasonable and safe.
    limit to 0 or a reward to 2^100. Changing a bound is a protocol upgrade.
 6. Shares of one reward always sum to 100%, so the last one is not a parameter.
 
+## Two kinds of parameters, one vote (2026-11-30)
+
+Every parameter changes the same way: a quorum of validators signs the change, and it takes effect
+after notice (rule 5). In that sense the validators are both the "Fed" and the engineering committee.
+**Money parameters** carry extra safeguards (`monetary-layer.md`, "The Fed's reward numbers"):
+
+| Kind | Parameters | Notice | Step limit | Judged by |
+|---|---|---|---|---|
+| **Money** (marked 💰 below) | 1 main reward, 17 ring prime value, 19 backlog share, 25 rings per epoch (κ) | monetary notice (81, proposed 10,000 blocks) | at most 25% per vote for 1 and 17 (82, proposed) | the Fed's mandate; each vote names the goal it serves |
+| **Technical** | all others (limits, sizes, fees, timeouts) | general notice (11, 100 blocks) | none | keeping validators fast and safe |
+
 ## Not parameters
 
 Fixed by the mathematics or by a protocol upgrade: the rules themselves, what counts as a
@@ -39,14 +50,14 @@ so far. The rest is designed or planned.
 | # | Parameter | Start | Where |
 |---|---|---|---|
 | | **Main chain** | | |
-| 1 | main reward per prime (micro-units) | 1,000,000 | D8, engine |
+| 1 | 💰 main reward per prime (micro-units) | 1,000,000 | D8, engine |
 | 2 | prime finder's share (composites get the rest) | 50% | D8, engine |
 | 3 | composites per range, at most | 1,024 | D4, engine |
 | 4 | main-chain integer size, at most | 64 bytes | D14, engine |
 | | **Transfers** | | |
 | 5 | minimum fee (micro-units), paid by transfers and ring commits | 1 | D16, engine, votable |
 | 6 | outputs per transfer, at most | 1,000 | D16, engine |
-| 7 | inputs per transfer, at most (prime assets one transfer spends; the wallet splits larger payments, `t1b-commands.md`) | 256 (proposed 2026-11-30) | A3.2, T1b |
+| 7 | inputs per transfer, at most: the prime assets one transfer spends. A technical limit, the twin of 6, so one transfer cannot make every validator check thousands of inputs for one fee. Not needed by the wallet: `bulk-send` and the mix of primes are wallet-side, and the wallet splits large payments itself (`t1b-commands.md`) | 256 (proposed 2026-11-30); until built, only the decoders' bounds apply | A3.2, to be built with T2 |
 | 8 | transfers per block and waiting, at most; the same bound applies to each of a block's governance, ring-commit and ring-payee lists (proposed, A3.2 N2) | 10,000 (rule 6, agreed 2026-11-29); bounds 1 – 10⁶. Per block from A3.2 N2: the proposer stops at it, a block over it is refused, and decoders refuse a longer list from its count. Waiting from A3.2 N3: at most [8] transfers wait in a validator's mempool (and as many governance transactions, ring commits and ring payees, each list on its own); one more is refused as busy before its signature is checked, and after every block the oldest [8] are kept | A3.2 N2/N3, engine table |
 | 9 | fee by size | to be set | A3.2 |
 | 80 | **memo bytes per transfer, at most** (T1-0): checked against the value in force at submission and at inclusion; a waiting transfer whose memo a vote now refuses is dropped from the mempool. The fee does not depend on the memo | 64 (agreed 2026-11-30); 0 turns memos off; bounds 0 – 1,024 (the decoders' hard bound) | D16, engine table, `wire-format.md` |
@@ -69,16 +80,16 @@ so far. The rest is designed or planned.
 | 78 | **public violations before back-off**: refused frames, validator-side types, frames over [74], submissions over [15], invalid submissions (not races: a stale anchor or nonce is no violation); at [78] every connection of the address is closed | 6 (proposed, as v1's `recordClientViolation`); bounds 1 – 10⁶ | A3.2 N3, engine table |
 | 79 | **public back-off (seconds)**: a backed-off address is refused (told why) for this long; its violation count is remembered as long | 60 (proposed, as v1); bounds 1 – 86,400 | A3.2 N3, engine table |
 | | **Ring rewards** | | |
-| 17 | **value of a new ring prime (micro-units)** | 100,000 | R6, rule A4 |
+| 17 | 💰 **value of a new ring prime (micro-units)** | 100,000 | R6, rule A4 |
 | 18 | exponent x of the weight 1/j^x of ring j (rule A3 only, unused under A4) | 1/2 | R6 |
-| 19 | share paid for primes older than the ring | 10% | R6 |
+| 19 | 💰 share paid for primes older than the ring | 10% | R6 |
 | 20 | ring miner's share (gets what 21 and 22 leave) | 50% | R11 |
 | 21 | upstream share (owners of the primes below) | 35% | R11 |
 | 22 | founder's share | 15% | R11 |
 | 23 | kept by holders on the way down | 1/2 | R11 |
 | | **Opening rings** | | |
 | 24 | gate 1 (new rings) | open | R2 |
-| 25 | new rings per epoch, at most (kappa) | to be set | R2 |
+| 25 | 💰 new rings per epoch, at most (kappa) | to be set | R2 |
 | 66 | **open rings, at most (in total), a policy tool:** open rings (paused ones included) plus commits not yet settled; a `RING_COMMIT` past it is refused on arrival (no fee) and not included | 50 (proposed, from B3.7); bounds 0 – 10⁶ | R2, engine (B3.8) |
 | 67 | **cost budget per ring batch (units, about 1 µs each on the reference host), a policy tool;** a batch over it is invalid unless it holds a single item (one reveal or one segment) | 8,000 (agreed 2026-11-29: 50 rings need ~4,700 per block to keep up, the rest is room to catch up; the dropped +20% target would have needed ~360, `b3.7-measurements.md` section 10); bounds 100 – 10⁹ | B3.8, engine |
 | 68 | cost per `RING_WORK` attached to a ring batch (its ML-DSA check and hash) | 250 units (measured 210–510 µs per check); bounds 1 – 10⁶ | B3.8, engine |

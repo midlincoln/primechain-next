@@ -53,9 +53,13 @@ Nothing is built yet. Output below is illustrative.
   use (fewest assets, largest holdings first), the amount from each, the fee and the nonce.
   - `transfer` and `send-many` ask "send? [y/N]" unless `--yes` is given.
   - `bulk-send` sends only with `--execute`, as in v1.
-- **Inputs per transfer:** at most parameter 7, starting at 256 (proposed). If an amount needs more
-  primes, the wallet splits it into several transfers with consecutive nonces, like v1's `--max-tx`.
-  The batch rules below keep a rerun from paying twice.
+- **All wallet-side:** `bulk-send`, `send-many` and the mix of primes need no protocol change; a
+  transfer already carries several inputs.
+- **Large payments are split by the wallet:** at most 256 primes per transfer (a wallet setting,
+  `--max-inputs`). If an amount needs more, the wallet sends several transfers with consecutive
+  nonces, like v1's `--max-tx`. The batch rules below keep a rerun from paying twice. Parameter 7,
+  the same limit enforced by validators, is a technical parameter built with T2
+  (`protocol-parameters.md`).
 - **Better than v1:** one fee and one signature per transfer instead of one per prime, and a record
   of what went out (v1 paid the sent part again when a failed run was repeated).
 
