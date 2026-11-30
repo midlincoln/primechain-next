@@ -693,10 +693,42 @@ plan: `docs/a3.2-plan.md`.
 
 Tests: `ctest -R "next_net_(catchup|follow)"` (table and measurements in `docs/validator-program.md`).
 
+## A3.2 N5: local testnet
+
+Branch `a3.2-n5` (from `main` at cf323b3), for review. Spec and how to run: `docs/local-testnet.md`; plan:
+`docs/a3.2-plan.md`.
+
+- **Relay** (`primechain-next-relay`, `next/tools/relay.cpp`): sits on every validator link and block-file
+  connection between the three validators; per direction it drops, delays (with jitter), duplicates and
+  reorders whole frames (it reads only each frame's length and type, never the body), and it partitions
+  the validators into groups, either cutting connections or swallowing frames ("blackhole"). Changed at
+  runtime over a local control socket.
+- **Scenarios** (`next/tools/testnet/scenarios.py`, `ctest -R next_testnet`): crash and restart of each
+  validator, a validator far behind catching up by block files, 2|1 partitions (each validator, cut and
+  blackhole, a restart while cut off) and 1|1|1, loss with delay, duplicates and reordering, wallet transfers;
+  a follower and two reference miners throughout; after every step all five nodes agree on tip and state root.
+- **Long run** (`run24.sh`, `longrun.py`, `stop.sh`, `summary.sh`): the testnet for 24 hours at a slow pace,
+  in one capped scope, with a random fault every 15–30 minutes, a transfer every ~10 minutes, and a CSV row
+  every minute (heights, agreement, stalls, RSS and CPU per process); it stops itself if the host runs low on
+  memory or v1's status check fails.
+
+Results (this host, one vCPU shared with the live v1 validator, 2026-11-30):
+
+- `ctest -R next_testnet`: 4 of 4 passed in 160 s (crash 29 s, catchup 25 s, partition 73 s, loss 33 s).
+  Per process at the 150 ms test pace: validators 11.5–12.7 MB RSS, follower 10 MB, miners 8.6 MB, relay
+  4.5–5 MB; validators used 0.3–2.9 s of CPU per test.
+- Trial long runs (15 and 12 minutes, a fault every 1–2 minutes, faster pace): 9 faults (relay and follower
+  SIGKILL, loss, clean stops, SIGKILL, 2|1 blackhole partitions), all healed, agreement 10–20 s after each
+  heal, no disagreement, no stall, transfers included.
+- The 24-hour run (pace 4 s per miner, started 08:57 UTC): first 10 minutes, 8 blocks per minute (about
+  480 per hour), all five nodes on one tip in every sample, validators 13 MB RSS and 1.2% CPU each, follower
+  8.8 MB and 0.15%, relay 3.2 MB and 0.25%, miners 7.5 MB and under 0.1%, the whole scope 39 MB. Final
+  numbers: `summary.sh` in the run directory (`docs/local-testnet.md`).
+
 ## Deferred
 
 - **Monetary layer:** reserves, loans, banks.
-- **A3.2 N5–N6, A3.3:** the local testnet, deployment (N1, the wire format, N2, the validator program and its links, N3, the public port with the reference miner and wallet, and N4, catch-up from block files and follower mode, are built).
+- **A3.2 N6, A3.3:** deployment next to v1 (N1, the wire format, N2, the validator program and its links, N3, the public port with the reference miner and wallet, N4, catch-up from block files and follower mode, and N5, the local testnet, are built).
 - **Ring mining in the reference miner** (RING_WORK): not in N3.
 - **B3.7 proposals still open** (`docs/b3.7-measurements.md`, section 6): a one-pass restart (6),
   dropping the divisor map (10). Items 1, 3, 4, 5, 7, 9 and 13 are done in B3.8.
