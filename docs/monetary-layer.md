@@ -888,6 +888,21 @@ Each vote states which goal it serves. The explorer shows the measures the votes
 - the fee pool against the validators' running costs;
 - rings opened against κ.
 
+**The unit: 1 prime = 1,000,000 micro-units, fixed (founder, 2026-11-30).**
+- The unit is a measure, like 1 BTC = 10⁸ satoshi. It is **not** "what a block pays".
+- If a vote sets the main reward to 800,000, a block earns 0.8 prime.
+- Ring payments are counted in the same unit (one unit of account, 2026-11-23).
+- **Paying "10 prime" means 10,000,000 micro-units in any mix of the prime assets the sender holds.**
+  - The wallet chooses the mix.
+  - A payee who wants particular assets asks for them.
+- **Units of different primes are equal as money but not as holdings.** Holders of p61 receive the
+  35% ring share where 61 splits or ramifies. So assets of equal face value can carry different
+  future income, like bonds with different coupons.
+- **Notation, to keep the two meanings apart:**
+  - amounts: "10 prime" or "10.000000 P";
+  - assets: p61, p67;
+  - "10 primes" is avoided, since it could mean ten prime numbers.
+
 **Limits, so that holders can trust the numbers (proposed, starting values):**
 - **Longer notice for money:**
   - Parameters 1, 17, 19 and 25 take effect only after **monetary notice**: parameter 81, starting

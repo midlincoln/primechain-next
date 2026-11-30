@@ -11,9 +11,10 @@ Nothing is built yet. Output below is illustrative.
   - A default can be set once in `~/.primechain-next/wallet.conf` as `query = PATH`, along with
     `network = ID`, `connect = HOST:PORT` and `key = FILE`, so everyday commands need no options.
 - **Amounts:**
-  - Shown in units with six decimals: `1.000000` = 1,000,000 micro-units, one full block reward
-    (D8).
-  - Input accepts either `2.5` (units) or `2500000u` (micro-units). The ledger itself is always in
+  - Shown in **prime** (P) with six decimals: `1.000000 P` = 1 prime = 1,000,000 micro-units, fixed
+    whatever the voted rewards are (`monetary-layer.md`, "The unit").
+  - Input accepts either `2.5` (prime) or `2500000u` (micro-units). Without `--asset`, an amount is
+    paid from any mix of the prime assets held (fewest assets, largest holdings first). The ledger itself is always in
     micro-units.
 - **Assets:** a main-chain prime is shown as `p61`. A ring asset (later) is shown as
   `(ring, q, i)`.
