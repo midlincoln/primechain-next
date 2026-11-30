@@ -30,7 +30,10 @@ Nothing is built yet. Output below is illustrative.
 
 | Command | What it does |
 |---|---|
-| `keygen`, `address` | as now |
+| `keygen [--words]` | a new key from 24 backup words, shown once; the key file is locked with a passphrase (see "Keys and safety") |
+| `restore --words` | rebuild the key file from the 24 words, with a new passphrase |
+| `address` | as now |
+| `watch --address A` | add an address to watch: `balance`, `history` and `rewards` work for it with no key on the machine |
 | `balance` | as now, plus `--all`: every asset you hold, with totals |
 | `transfer --to A --amount X [--asset p61] [--fee X] [--memo TEXT] [--wait S]` | as now; the memo is T1-0 |
 | `send-many --file payouts.csv [--asset p61] [--fee X] [--memo TEXT] [--dry-run]` | several outputs in one signed transfer. The CSV has one `address,amount` per line, and `#` lines are comments. Up to the outputs cap (parameter 9); a longer file is split into several transfers with consecutive nonces. `--dry-run` prints the totals and the transfers it would send, and sends nothing |
@@ -73,6 +76,30 @@ Nothing is built yet. Output below is illustrative.
   hash), pending or refused (with the reason).
 - **Checked before anything is sent:** every address in the file, duplicate lines, and that the total
   plus fees is covered.
+
+## Keys and safety (agreed 2026-11-30)
+
+- **24 backup words.**
+  - `keygen` makes the key from 24 words and shows them once; the user writes them down.
+  - The words recreate the key (`restore --words`), so a lost key file or a forgotten passphrase is
+    recovered from them. Without the words, a lost passphrase means a lost key, as in v1.
+  - The words stand for a 32-byte seed; the ML-DSA-65 key is derived from it deterministically.
+- **Passphrase on the key file.**
+  - The key file is locked with a passphrase (scrypt + AES-GCM, as v1's miner identity file). A
+    stolen file alone is useless.
+  - In a terminal, the wallet asks for the passphrase.
+  - Unattended programs (the miner) take it in one of two ways:
+    - `--passphrase-file FILE` (mode 0600, recommended). It keeps the passphrase out of shell history
+      and out of the process environment.
+    - `PRIMECHAIN_NEXT_WALLET_PASSPHRASE`, like v1's `PRIMECHAIN_WALLET_PASSPHRASE`. The name differs
+      so that v1 and Next on one machine never mix them up.
+  - `keygen --plain` writes an unlocked file, for tests only, with a warning.
+  - Today's plain key files (A3.2) are read with a warning; `lock --key FILE` adds a passphrase.
+- **Watch-only.** `watch --address A` keeps the address in `wallet.conf`. It answers `balance`,
+  `history`, `rewards` and `tx` from the follower; `transfer`, `send-many` and `bulk-send` refuse it.
+- **Advice for miners (not enforced):** the key on a mining server is a hot key and should hold
+  little. Move rewards regularly to an address whose key stays offline, and watch that address.
+- **Later:** offline signing (sign on an offline machine, broadcast from another), with T2.
 
 **`sent.log`** is kept next to the key (mode 0600). It holds one line per sent transfer:
 `hash nonce time to amount asset`. No key material goes in it.
