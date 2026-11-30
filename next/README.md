@@ -682,7 +682,9 @@ plan: `docs/a3.2-plan.md`.
   on disk until a sealed one verifies against the local validator set, then each checked in a dry run and
   applied (`Engine::applyFetchedHeight`); bad peers dropped for 10 minutes, failing ones retried with
   back-off; the Store is the progress (restart resumes); conflicting local blocks are rolled back to the
-  common height once the peer's chain verifies (F6), the old store kept as `chain.rolledback-<time>`.
+  common height once the peer's chain verifies (F6), the old store kept as `chain.rolledback-<time>`;
+  only uncertified local blocks roll back: conflicting certified chains halt with a safety fault and
+  evidence files.
 - **Validators** catch up by themselves when a block peer is 3 or more blocks ahead, then join consensus
   at their tip (`Node::join`); a marker file (`chain/catchup.dat`) makes a restart resume the catch-up.
 - **Follower mode** (`primechain-next-validator follow`): no consensus key; syncs and follows by block

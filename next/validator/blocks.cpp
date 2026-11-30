@@ -100,6 +100,7 @@ std::uint64_t Catchup::bestPeerHeight() const {
 }
 
 bool Catchup::caughtUp() const {
+    if (halted_) return false;
     if (applying_ || !staged_.empty() || searching_ || fd_ >= 0) return false;
     const std::uint64_t mine = hooks_.engine().height();
     for (std::size_t i = 0; i < peers_.size(); ++i) {
@@ -258,7 +259,36 @@ void Catchup::flushOut(std::uint64_t now) {
     }
 }
 
+// F6: local blocks above `fork` may be rolled back only if none of them is certified here. Otherwise two
+// certified chains conflict (a quorum signed both, or old keys leaked, A3-3): a safety fault. Nothing is
+// rolled back or switched; catch-up halts and the evidence is kept for the operator.
+bool Catchup::fault(std::uint64_t fork, std::uint64_t tip, const wire::ChainItem& peer_item, std::uint64_t now) {
+    if (!hooks_.certified_above) return false;
+    const auto local = hooks_.certified_above(fork, tip);
+    if (!local) return false;
+    const std::uint64_t h = peer_item.block.header.height;
+    std::string summary = "two certified chains conflict above height " + std::to_string(fork) + ": local " + *local + "; peer " +
+                          peers_[peer_].at.text() + " block " + std::to_string(h) + " " + shortHash(blockHash(peer_item.block.header));
+    if (peer_item.seal)
+        summary += " sealed by certificate (h=" + std::to_string(peer_item.seal->certificate.id.h) + ", k=" +
+                   std::to_string(peer_item.seal->certificate.id.k) + ", round " + std::to_string(peer_item.seal->certificate.round) +
+                   ", value " + shortHash(peer_item.seal->certificate.value) + ", " +
+                   std::to_string(peer_item.seal->certificate.signatures.size()) + " signatures)";
+    halted_ = true;
+    if (hooks_.safety_fault) hooks_.safety_fault(summary, peer_item);  // before rest_ (which may hold peer_item) is cleared
+    closeSession();
+    applying_ = false;
+    discardStaging();
+    searching_ = false;
+    rollback_to_.reset();
+    rest_.clear();
+    next_poll_ = UINT64_MAX;
+    (void)now;
+    return true;
+}
+
 void Catchup::poll(std::vector<pollfd>& fds, std::uint64_t now, std::uint64_t& wake) {
+    if (halted_) return;
     if (applying_) wake = now;  // verified heights wait to be applied
     if (fd_ < 0) {
         if (!applying_ && now >= next_poll_) connect(now);
@@ -280,6 +310,7 @@ void Catchup::poll(std::vector<pollfd>& fds, std::uint64_t now, std::uint64_t& w
 }
 
 void Catchup::serve(const std::vector<pollfd>& fds, std::size_t from, std::size_t to, std::uint64_t now) {
+    if (halted_) return;
     if (applying_) applyStaged(now);
     for (std::size_t i = from; i < to && fd_ >= 0; ++i) {
         if (fds[i].fd != fd_ || !fds[i].revents) continue;
@@ -549,6 +580,7 @@ bool Catchup::verifySegment(const wire::ChainItem& last, std::uint64_t now) {
     segment_anchor_ = {last.seal->certificate, keys, digest};
     if (rollback_to_) {
         const std::uint64_t fork = *rollback_to_;
+        if (fault(fork, engine().height(), last, now)) return false;  // certified local blocks: never rolled back
         hooks_.log("catch-up: peer " + peers_[peer_].at.text() + "'s chain above height " + std::to_string(fork) +
                    " is certified up to " + std::to_string(last.block.header.height) + "; rolling back the local blocks above " +
                    std::to_string(fork) + " (F6)");
@@ -611,7 +643,12 @@ void Catchup::applyStaged(std::uint64_t now) {
         bool conflict = false;
         if (!engine().applyFetchedHeight(batch, block, error, &conflict)) {
             if (conflict && apply_next_ == 0) {
-                // F6: the ring batch this store applied for its open block is not the certified one.
+                // F6: the ring batch this store applied for its open block is not the certified one. It is
+                // rolled back only if this node holds no certificate for the open block (its decision).
+                {
+                    wire::ChainItem peer_item{block, batch, segment_seal_};
+                    if (fault(engine().height(), engine().height() + 1, peer_item, now)) return;
+                }
                 hooks_.log("catch-up: " + error + "; rolling it back (F6)");
                 applying_ = false;
                 std::string why;
@@ -691,7 +728,7 @@ void Catchup::searchFork(const wire::BlocksChunk& c, std::uint64_t now) {
 
 std::string Catchup::statusText(std::uint64_t now) const {
     std::string s;
-    s += "catchup: " + std::string(fetching_ ? "fetching" : "watching") + "\n";
+    s += "catchup: " + std::string(halted_ ? "halted (safety fault)" : fetching_ ? "fetching" : "watching") + "\n";
     s += "catchup_applied: " + std::to_string(stats_.applied) + "\n";
     s += "catchup_apply_s: " + std::to_string(stats_.apply_s) + "\n";
     s += "catchup_staged: " + std::to_string(staged_.size()) + "\n";

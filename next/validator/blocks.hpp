@@ -74,6 +74,11 @@ public:
         std::function<void(std::uint64_t height, const consensus::Seal& seal, const Anchor& anchor)> anchored;
         // Block `height` was the last of its validator set (its successor is signed by the next set).
         std::function<void(std::uint64_t height)> set_change;
+        // F6: a description of a certificate this node holds for a local height in (fork, tip], if any
+        // (a certified block is final, D15; it vouches for its ancestors through the hash chain).
+        std::function<std::optional<std::string>(std::uint64_t fork, std::uint64_t tip)> certified_above;
+        // Two certified chains conflict: the peer's sealed item and both descriptions. Catch-up halts.
+        std::function<void(const std::string& summary, const wire::ChainItem& peer_item)> safety_fault;
     };
     Catchup(CatchupSettings settings, Hooks hooks);
     ~Catchup();
@@ -83,6 +88,7 @@ public:
     // Fetching (catch-up, follow) or only watching the peers' heights (a validator in consensus).
     void setFetching(bool on, std::uint64_t now);
     bool fetching() const { return fetching_; }
+    bool halted() const { return halted_; }  // a safety fault: nothing is fetched until the operator acts
     void poll(std::vector<pollfd>& fds, std::uint64_t now, std::uint64_t& wake);  // appends at most one fd
     void serve(const std::vector<pollfd>& fds, std::size_t from, std::size_t to, std::uint64_t now);
     void pollNow() { next_poll_ = 0; }  // ask a peer at the next turn (a new block is known elsewhere)
@@ -179,6 +185,8 @@ private:
     bool searching_{false};
     std::uint64_t search_top_{0};
     std::optional<Anchor> anchor_;
+    bool halted_{false};
+    bool fault(std::uint64_t fork, std::uint64_t tip, const wire::ChainItem& peer_item, std::uint64_t now);
     std::set<std::size_t> answered_;  // peers that answered (or failed) since the last applied height
     Stats stats_;
     std::uint64_t last_log_{0}, logged_applied_{0};

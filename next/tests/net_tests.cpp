@@ -1881,8 +1881,11 @@ std::string field(const std::map<std::string, std::string>& s, const std::string
 // processes; the validators then start on these directories (restore) as after a clean stop.
 // `inject`, when given, is called once the chain reaches `inject_at`; what it returns is submitted to every
 // node (governance votes, for example).
+// `dirs`, when given, replaces the network's data directories (they hold the same keys).
 void buildChain(const Net& net, std::uint64_t height, std::size_t chunk = 1000,
-                const std::function<std::vector<consensus::Message>(const Engine&)>& inject = {}, std::uint64_t inject_at = 0) {
+                const std::function<std::vector<consensus::Message>(const Engine&)>& inject = {}, std::uint64_t inject_at = 0,
+                const std::vector<std::string>& dirs = {}) {
+    const std::vector<std::string>& where = dirs.empty() ? net.dirs : dirs;
     using namespace consensus;
     const double t0 = seconds();
     std::string error;
@@ -1898,8 +1901,8 @@ void buildChain(const Net& net, std::uint64_t height, std::size_t chunk = 1000,
     std::vector<std::optional<InstanceId>> sealed(n);
     for (std::size_t i = 0; i < n; ++i) {
         KeyPair key;
-        require(readKeyFile(net.dirs[i] + "/consensus.key", key, error), "key: " + error);
-        const std::string chain = net.dirs[i] + "/chain";
+        require(readKeyFile(where[i] + "/consensus.key", key, error), "key: " + error);
+        const std::string chain = where[i] + "/chain";
         fs::create_directories(chain);
         auto e = Engine::open(chain, policy, g.genesis, error);
         require(e.has_value(), "open: " + error);
@@ -2324,6 +2327,67 @@ void catchupRollbackTest(const std::string& binary, std::uint16_t base) {
     std::cout << "net catchup (rollback of conflicting local blocks): PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
 }
 
+// ---------------------------------------------------------------- catchup_fault: conflicting certified chains (F6)
+
+// The same validator keys certify two different chains (equivocation, or leaked keys, A3-3): a follower
+// that holds one meets the other. Certified blocks are final (D15): nothing is rolled back; the node
+// reports a safety fault, keeps the evidence of both chains and halts its catch-up.
+void catchupFaultTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n4", 3, catchupNet());
+    // A second chain from genesis, certified by the same three keys (other miner, other blocks).
+    std::vector<std::string> fork_dirs;
+    for (std::size_t i = 0; i < 3; ++i) {
+        fork_dirs.push_back(net.root + "/fork" + std::to_string(i));
+        fs::create_directories(fork_dirs[i]);
+        fs::copy_file(net.dirs[i] + "/consensus.key", fork_dirs[i] + "/consensus.key");
+    }
+    buildChain(net, 32, 1000, {}, 0, fork_dirs);
+    buildChain(net, 30);
+    // The follower holds the other certified chain (its store and seals, as a follower would keep them).
+    Follower f = makeFollower(net, "equivocated", static_cast<std::uint16_t>(base + 105),
+                              {net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)}, std::nullopt);
+    fs::create_directories(f.dir + "/chain");
+    for (const auto& e : fs::directory_iterator(fork_dirs[0] + "/chain"))
+        if (e.path().filename() != "consensus.dat" && e.path().filename() != "certs.dat")
+            fs::copy_file(e.path(), f.dir + "/chain/" + e.path().filename().string());
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    Proc miner = startMiner(net, newMinerKey(net, "miner"), "miner", {0, 1, 2}, "127.0.0.2");
+    KillOnExit miner_guard{miner};
+    require(net.waitHeight(36, 120, allOf(net)), "the validators go on past the other chain's height");
+    stopProc(miner);
+    startFollower(net, f);
+    const auto before = control(f.dir, "status");
+    require(num(before, "height") == 32, "the follower starts on its own certified chain (height 32)");
+    require(waitStatus(f.dir, f.proc, 60, [](const auto& s) { return field(s, "safety_fault") != "none" && !field(s, "safety_fault").empty(); },
+                       f.log),
+            "conflicting certified chains: a safety fault is reported in status");
+    sleepMs(1500);  // nothing changes afterwards
+    const auto s = control(f.dir, "status");
+    require(num(s, "height") == 32 && field(s, "tip") == field(before, "tip") && num(s, "catchup_rollbacks") == 0,
+            "the certified local chain is not rolled back or switched");
+    require(field(s, "catchup").rfind("halted", 0) == 0, "catch-up halts");
+    const std::string log = slurp(f.log);
+    require(log.find("SAFETY FAULT: two certified chains conflict") != std::string::npos, "the fault is logged");
+    std::string evidence;
+    bool archived = false;
+    for (const auto& e : fs::directory_iterator(f.dir)) {
+        const std::string name = e.path().filename().string();
+        if (name.rfind("safety-fault-", 0) == 0) evidence = slurp(e.path().string());
+        archived |= name.rfind("chain.rolledback-", 0) == 0;
+    }
+    require(!archived, "no rollback directory");
+    require(evidence.find("peer_block ") != std::string::npos && evidence.find("peer_seal ") != std::string::npos &&
+                evidence.find("local_block ") != std::string::npos && evidence.find("local_seal ") != std::string::npos,
+            "the evidence of both chains is kept (blocks and seals)");
+    const auto at = log.find("SAFETY FAULT");
+    std::cout << "  " << log.substr(at, std::min<std::size_t>(log.find('\n', at) - at, 400)) << "\n";
+    stopFollower(f);
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net catchup (conflicting certified chains: safety fault, no rollback): PASS (" << checks << " checks, "
+              << seconds() - t0 << " s)\n";
+}
+
 // ---------------------------------------------------------------- catchup_maximal: a block of 1,000 ranges in one frame
 
 void catchupMaximalTest() {
@@ -2578,6 +2642,7 @@ int main(int argc, char** argv) {
         else if (mode == "catchup_resume") catchupResumeTest(binary, port);
         else if (mode == "catchup_badpeer") catchupBadPeerTest(binary, port);
         else if (mode == "catchup_rollback") catchupRollbackTest(binary, port);
+        else if (mode == "catchup_fault") catchupFaultTest(binary, port);
         else if (mode == "catchup_setchange") catchupSetChangeTest(binary, port);
         else if (mode == "follow") followTest(binary, port);
         else if (mode == "catchup_speed")

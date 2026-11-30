@@ -350,6 +350,8 @@ private:
     void tryJoin(std::uint64_t now);
     bool rollback(std::uint64_t fork, std::string& error);
     void onAnchored(std::uint64_t height, const consensus::Seal& seal, const Anchor& anchor);
+    std::optional<std::string> certifiedAbove(std::uint64_t fork, std::uint64_t tip);
+    void safetyFault(const std::string& summary, const wire::ChainItem& peer_item);
     std::optional<Anchor> tipAnchor();
     void upstreamTick(std::uint64_t now);
     void readUpstream(std::uint64_t now);
@@ -407,6 +409,7 @@ private:
     std::set<std::uint64_t> set_changes_;
     std::uint64_t behind_since_{0}, join_wait_logged_{0}, catchups_{0}, joins_{0}, seal_writes_{0};
     std::string chain_dir_;
+    std::string safety_fault_;  // F6: two certified chains conflict (empty: none)
     int blocks_fd_{-1};
     wire::Context blocks_context_;
     std::map<std::uint64_t, std::unique_ptr<BlockConn>> blocks_;
@@ -577,8 +580,11 @@ bool Daemon::startup(std::string& error) {
     hooks.rollback = [this](std::uint64_t fork, std::string& why) { return rollback(fork, why); };
     hooks.anchored = [this](std::uint64_t h, const consensus::Seal& seal, const Anchor& a) { onAnchored(h, seal, a); };
     hooks.set_change = [this](std::uint64_t h) { set_changes_.insert(h); };
+    hooks.certified_above = [this](std::uint64_t fork, std::uint64_t tip) { return certifiedAbove(fork, tip); };
+    hooks.safety_fault = [this](const std::string& summary, const wire::ChainItem& item) { safetyFault(summary, item); };
     catchup_ = std::make_unique<Catchup>(cs, hooks);
 
+    if (!seals_.open(chain, error)) return false;  // validators and followers: the seals of certified heights
     if (config_.follow) {
         auto engine = Engine::open(chain, policy_, genesis_.genesis, error);
         if (!engine) { error = "cannot open the chain store: " + error; return false; }
@@ -595,7 +601,6 @@ bool Daemon::startup(std::string& error) {
     }
 
     bool found = false;
-    if (!seals_.open(chain, error)) return false;
     if (!durable_.open(chain, config_.network_id, found, error)) return false;
     if (!consensus::readCatchupMarker(chain, marker_, has_marker_, error)) return false;
     if (found && !had_chain) {
@@ -737,7 +742,7 @@ void Daemon::enterCatchup(const std::string& why, std::uint64_t now) {
 // Once every block peer has answered since the last height applied and none is ahead, the validator joins
 // consensus at its tip (Node::join), with the tip's verified seal.
 void Daemon::tryJoin(std::uint64_t now) {
-    if (!catchup_->caughtUp()) return;
+    if (!safety_fault_.empty() || !catchup_->caughtUp()) return;  // a safety fault: never joins on its own
     Engine& e = engine();
     const std::uint64_t h = e.height();
     const std::optional<Anchor> anchor = catchup_->anchor();
@@ -825,6 +830,7 @@ bool Daemon::rollback(std::uint64_t fork, std::string& error) {
     fs::rename(chain_dir_, archive, ec);
     if (ec) { error = "rename " + chain_dir_ + ": " + ec.message(); return false; }
     if (!fs::create_directory(chain_dir_, ec)) { error = "cannot create " + chain_dir_ + ": " + ec.message(); return false; }
+    if (!seals_.open(chain_dir_, error)) return false;
     if (mode_ == Mode::CatchUp) {
         // The consensus state went with the old chain directory: the node joins without it.
         marker_.fork = 0;
@@ -835,7 +841,6 @@ bool Daemon::rollback(std::uint64_t fork, std::string& error) {
         if (!consensus::writeCatchupMarker(chain_dir_, marker_, error)) return false;
         bool found = false;
         if (!durable_.open(chain_dir_, config_.network_id, found, error)) return false;
-        if (!seals_.open(chain_dir_, error)) return false;
     }
     auto fresh = Engine::open(chain_dir_, policy_, genesis_.genesis, error);
     if (!fresh) { error = "cannot create the new chain store: " + error; return false; }
@@ -843,7 +848,7 @@ bool Daemon::rollback(std::uint64_t fork, std::string& error) {
     Store old;
     if (!old.open(archive, error)) { error = "cannot open the old store " + archive + ": " + error; return false; }
     consensus::SealFile old_seals;
-    const bool keep_seals = mode_ == Mode::CatchUp && old_seals.open(archive, error);
+    const bool keep_seals = old_seals.open(archive, error);
     const double t0 = static_cast<double>(nowMs());
     for (std::uint64_t h = 3; h <= fork; ++h) {
         Bytes raw;
@@ -884,11 +889,21 @@ bool Daemon::rollback(std::uint64_t fork, std::string& error) {
 // A verified segment was applied: its seal is kept (as the validator's own seals are), and the catch-up
 // marker names the validator set that signed it when that set changed.
 void Daemon::onAnchored(std::uint64_t height, const consensus::Seal& seal, const Anchor& anchor) {
-    if (mode_ != Mode::CatchUp) return;
+    if (mode_ == Mode::Consensus) return;
     std::string error;
     if (!seals_.last() || height > *seals_.last()) {
         if (!seals_.append(height, seal, error)) throw std::runtime_error("cannot write the seal file: " + error);
         ++seal_writes_;
+    }
+    if (mode_ == Mode::Follow) {
+        // A follower keeps the seals that tell its certified heights from any other (F6): the last one,
+        // the checkpoints and the set changes.
+        const std::uint64_t k = std::max<std::uint64_t>(1, static_cast<std::uint64_t>(engine().parameter(Param::CheckpointInterval)));
+        const auto last = seals_.last();
+        if (!seals_.compact([&](std::uint64_t h) { return h == last || h % k == 0 || set_changes_.count(h) || set_changes_.count(h - 1); },
+                            error))
+            throw std::runtime_error("cannot compact the seal file: " + error);
+        return;
     }
     if (marker_.digest != anchor.digest || marker_.keys != anchor.keys || marker_.set_change_heights != set_changes_) {
         marker_.tip = height;
@@ -897,6 +912,68 @@ void Daemon::onAnchored(std::uint64_t height, const consensus::Seal& seal, const
         marker_.set_change_heights = set_changes_;
         if (!consensus::writeCatchupMarker(chain_dir_, marker_, error)) throw std::runtime_error("cannot write the catch-up marker: " + error);
     }
+}
+
+// F6: a certificate this node holds for a local height in (fork, tip]: a seal (its own decisions, or a
+// verified catch-up segment, whose blocks below it are vouched for by the hash chain) or a certificate in
+// the consensus state. Such blocks are final (D15) and never rolled back.
+std::optional<std::string> Daemon::certifiedAbove(std::uint64_t fork, std::uint64_t tip) {
+    std::string error;
+    for (const auto h : seals_.heights()) {
+        if (h <= fork || h > tip) continue;
+        consensus::Seal seal;
+        if (!seals_.read(h, seal, error)) return "an unreadable seal at height " + std::to_string(h);
+        const auto& c = seal.certificate;
+        return "height " + std::to_string(h) + " is sealed here by certificate (h=" + std::to_string(c.id.h) + ", k=" +
+               std::to_string(c.id.k) + ", round " + std::to_string(c.round) + ", value " + hex(c.value).substr(0, 16) + ", " +
+               std::to_string(c.signatures.size()) + " signatures)";
+    }
+    if (mode_ != Mode::Follow) {
+        Durable d;
+        std::string ignored;
+        if (durable_.load(d, ignored))
+            for (const auto& [id, c] : d.certificates)
+                if (id.h > fork && id.h <= tip)
+                    return "instance (h=" + std::to_string(id.h) + ", k=" + std::to_string(id.k) + ") is certified here (round " +
+                           std::to_string(c.round) + ", value " + hex(c.value).substr(0, 16) + ", " +
+                           std::to_string(c.signatures.size()) + " signatures)";
+    }
+    return std::nullopt;
+}
+
+// Two certified chains conflict: nothing is rolled back and nothing is switched. The node stops fetching
+// and (a validator) does not join consensus; the evidence of both chains is written next to chain/ and the
+// node keeps serving status until the operator acts.
+void Daemon::safetyFault(const std::string& summary, const wire::ChainItem& peer_item) {
+    timespec ts{};
+    ::clock_gettime(CLOCK_REALTIME, &ts);
+    const std::string path = config_.data_dir + "/safety-fault-" + std::to_string(ts.tv_sec) + ".txt";
+    std::ostringstream o;
+    o << "# PrimeChain Next: two certified chains conflict (F6). Nothing was rolled back. Operator action required.\n"
+      << "summary " << summary << "\n"
+      << "local_height " << engine().height() << "\nlocal_tip " << hex(engine().tip()) << "\n"
+      << "peer_block " << hex(encode(peer_item.block)) << "\n";
+    if (peer_item.ring_batch) o << "peer_ring_batch " << hex(encode(*peer_item.ring_batch)) << "\n";
+    if (peer_item.seal) o << "peer_seal " << hex(consensus::encode(*peer_item.seal)) << "\n";
+    std::string error;
+    const std::uint64_t h = peer_item.block.header.height;
+    if (h <= engine().height()) {
+        Bytes block;
+        std::optional<Bytes> batch;
+        if (engine().storedHeight(h, block, batch, error)) o << "local_block " << hex(block) << "\n";
+    }
+    for (const auto s : seals_.heights()) {
+        if (s < h) continue;
+        Bytes raw;
+        if (seals_.readRaw(s, raw, error)) o << "local_seal " << s << " " << hex(raw) << "\n";
+        break;
+    }
+    std::ofstream out(path, std::ios::trunc);
+    out << o.str();
+    out.close();
+    safety_fault_ = summary + " (evidence: " + path + ")";
+    logLine("SAFETY FAULT: " + summary + "; nothing rolled back, catch-up halted, evidence in " + path +
+            "; operator action required");
 }
 
 // ---------------------------------------------------------------- A3.2 N4: the block-file port
@@ -2193,6 +2270,7 @@ std::string Daemon::statusText() const {
       << "build: " << buildCommit() << "\n"
       << "genesis: " << hex(genesis_hash_) << "\n"
       << "mode: " << modeName() << "\n"
+      << "safety_fault: " << (safety_fault_.empty() ? std::string("none") : safety_fault_) << "\n"
       << "key_id: " << key_id_ << "\n"
       << "validator_index: " << (node_ && node_->selfIndex() ? std::to_string(*node_->selfIndex()) : "none") << "\n"
       << "height: " << e.height() << "\n"

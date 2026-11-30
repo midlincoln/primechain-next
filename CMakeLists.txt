@@ -521,8 +521,9 @@ if(PRIMECHAIN_BUILD_NEXT)
     add_test(NAME next_net_catchup_speed COMMAND primechain-next-net-tests catchup_speed ${PCNEXT_PUBLIC_ARGS} 19750)
     add_test(NAME next_net_follow COMMAND primechain-next-net-tests follow ${PCNEXT_PUBLIC_ARGS} 19760)
     add_test(NAME next_net_catchup_setchange COMMAND primechain-next-net-tests catchup_setchange ${PCNEXT_PUBLIC_ARGS} 19770)
+    add_test(NAME next_net_catchup_fault COMMAND primechain-next-net-tests catchup_fault ${PCNEXT_PUBLIC_ARGS} 19780)
     set_tests_properties(next_net_catchup next_net_catchup_behind next_net_catchup_resume next_net_catchup_badpeer
-                         next_net_catchup_rollback next_net_catchup_maximal next_net_follow next_net_catchup_setchange
+                         next_net_catchup_rollback next_net_catchup_maximal next_net_follow next_net_catchup_setchange next_net_catchup_fault
                          PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
     set_tests_properties(next_net_catchup_speed PROPERTIES TIMEOUT 2400 RUN_SERIAL TRUE)
     # The N1 carry-overs: items per block and the builders' size stop (engine), the ring batch's size stop.

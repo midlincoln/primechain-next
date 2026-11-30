@@ -415,11 +415,23 @@ below).
 **Rollback (F6).** If a peer's chain does not continue the local tip (its next block names another parent,
 or its tip differs from the local block at that height), the client compares blocks from the top down,
 64 heights per request, to find the highest common height f. It then fetches the peer's chain from f + 1
-and verifies it as above, with the local validator set; only when a seal verifies does it roll back:
+and verifies it as above, with the local validator set. **Only uncertified local blocks are rolled back;
+conflicting certified chains halt with evidence.** Before anything is rolled back the node checks whether
+it holds a certificate for any local height above f: a seal (its own decisions, or a verified catch-up
+segment; the blocks below a sealed one are vouched for by the hash chain) or a certificate in its
+consensus state. If it does, a quorum signed both chains (or old keys leaked, A3-3): a **safety fault**.
+Nothing is rolled back or switched; catch-up halts (`catchup: halted (safety fault)`), a validator does not
+join consensus, the log says `SAFETY FAULT: two certified chains conflict above height f: local … ; peer …`
+with both certificates (instance, round, value, signatures), `status` shows `safety_fault`, and
+`DIR/safety-fault-<time>.txt` keeps the evidence of both chains (the peer's block, ring batch and seal, the
+local block and seal, the local tip). The node keeps serving status and block files until the operator
+acts. Otherwise (no local certificate above f), when the peer's seal verifies it rolls back:
 `chain/` is renamed `chain.rolledback-<time>` (kept for the operator, nothing deleted, D19) and a new
 `chain/` is rebuilt to height f from the old blocks, each checked again as it is applied, with the seals
 up to f; then the verified heights are applied. A local ring batch of the open block that differs from the
-certified one is rolled back the same way. A validator in consensus is never rolled back directly: it
+certified one is rolled back the same way, unless the node holds a certificate for its open block (then it
+is a safety fault too). Followers keep their anchor seals (the last, the checkpoints and the set changes)
+so they can tell certified heights from others. A validator in consensus is never rolled back directly: it
 first falls behind (it cannot decide on a fork), catches up, and the conflict is found there.
 
 ### Follower mode: `primechain-next-validator follow --config FILE`
@@ -489,6 +501,7 @@ up instead of restoring; without it, the N2 refusals hold.
 | `next_net_catchup_resume` | a 600-block chain; validator 2 from genesis with small requests is killed (SIGKILL) mid-sync; on restart it resumes from its store (it does not apply the earlier heights again), completes and joins |
 | `next_net_catchup_badpeer` | a proxy in front of validator 0's block-file port corrupts chunks: a header (hash chain), a seal's signature (certificate), a divisor (mathematics); in each case a fresh follower that asks the proxy first drops it and completes from the others with the validators' state root |
 | `next_net_catchup_rollback` | a follower's store gets two blocks sealed locally, certified by nobody; the validators go on; on restart the follower finds the common height, verifies the certified chain, rolls back its blocks (kept in `chain.rolledback-*`) and follows the validators' chain |
+| `next_net_catchup_fault` | the same three keys certify two chains (one built in process from genesis with another miner); a follower holding one meets the validators' other: no rollback, height and tip unchanged, `safety_fault` in status, the fault logged, catch-up halted, the evidence file holds both chains' blocks and seals |
 | `next_net_catchup_maximal` | the largest valid height: 1,000 ranges of 1,024 composites with 32-byte divisors (33.9 MB, twice [72]) fits a block-file frame (limit 96 MB), not a validator link; through a socket it arrives intact |
 | `next_net_follow` | a follower syncs, follows, and the reference miner mining only through the follower's public port gets blocks decided by the validators; its submissions were forwarded and accepted; the follower ends on the validators' tip and state root |
 | `next_net_catchup_setchange` | K = 10, W = 20, notice 5; during the chain built in process validators 0 and 1 vote validator 2 out; a follower from genesis syncs across the change (each seal checked against the set active at its height, the new set from the state) and ends with the two-validator set, the validators' tip and state root |
@@ -503,7 +516,8 @@ up instead of restoring; without it, the N2 refusals hold.
 3. **Proposer-skip counters start at zero** after a catch-up (`Node::join`): they are derived from every
    certificate since genesis, which a catch-up does not carry. Only who proposes is affected; they agree
    again once each validator has signed or proposed.
-4. **Rollback rebuilds the store** in a new `chain/` from the old one up to the common height (each height
+4. **Rollback rebuilds the store** (uncertified blocks only; a conflict with certified local blocks is a
+   safety fault that halts with evidence) in a new `chain/` from the old one up to the common height (each height
    checked again) and keeps the old directory, instead of truncating files in place.
 5. **A follower takes the open block's accepted frontier from its upstream** (not certified data); it keeps
    no seals and serves no block files.
