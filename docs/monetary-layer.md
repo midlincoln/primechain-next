@@ -882,6 +882,10 @@ economics sustainable, so that the chain is maintained over the long run:
 3. **Money holds its value predictably:** issuance changes slowly and is known in advance, so that
    holders, and lending in this layer, can plan.
 
+Validators vote knowing their own income (fees, services, and the ring share of 2 and 3), but never
+choose a weaker policy because it pays them more. A vote that mainly benefits validators must say
+why it serves the three goals (founder, 2026-11-30).
+
 Each vote states which goal it serves. The explorer shows the measures the votes are judged by:
 - supply growth per year;
 - miner income per block (main and rings);
