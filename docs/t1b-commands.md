@@ -46,6 +46,17 @@ Nothing is built yet. Output below is illustrative.
                                 fee        -0.000001 p61
 ```
 
+**`send-many` for payout runs (the founder's first use: paying the v1 crowd, or any large list).**
+- **No one is paid twice:** each file gets a batch ID (the hash of the file). `sent.log` records which
+  lines went out in which transfer. Running the same file again sends only lines not yet included;
+  lines already included are skipped and listed.
+- **A changed file is refused** under the old batch ID unless `--new-batch` is given, so a corrected
+  list is never mixed with half of an old one by accident.
+- **A report at the end:** `payouts.csv.report` lists every line as paid (with height and transfer
+  hash), pending or refused (with the reason).
+- **Checked before anything is sent:** every address in the file, duplicate lines, and that the total
+  plus fees is covered.
+
 **`sent.log`** is kept next to the key (mode 0600). It holds one line per sent transfer:
 `hash nonce time to amount asset`. No key material goes in it.
 
