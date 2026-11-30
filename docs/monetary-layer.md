@@ -816,8 +816,7 @@ earn only when the economy grows:
 3. **Fees:** transactions, ring registrations, cash services.
 4. **Spin-offs on paid-in capital** (membership stock is held as primes).
 
-5. ~~**The 35% upstream share of 2 and 3 in each ring**~~ **Removed 2026-11-30: that share is not
-   issued (R11), so validators receive no issuance at all.** Previous text: (R11, 2026-11-25), since
+5. **The 35% upstream share of 2 and 3 in each ring** (R11, 2026-11-25), since
    the genesis primes have no holders. At most two entries per ring; the only
    issuance validators receive. It ties validator income to ring openings,
    which validators control through κ; to be watched when κ is set.
