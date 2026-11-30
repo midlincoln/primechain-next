@@ -78,7 +78,8 @@ enum class LimitSource : std::uint8_t {
     MessageBytes,           // [15] public message size
     MiningMessageBytes,     // [34] a RING_WORK
     RevealBytes,            // [29] certificate size plus kRevealOverhead
-    ValidatorMessageBytes,  // [72] proposal, decision, catch-up chunk
+    ValidatorMessageBytes,  // [72] proposal, decision
+    ChunkBytes,             // A3.2 N4: a catch-up chunk; [72] on validator links, maxHeightBytes on block files
 };
 constexpr std::size_t kRevealOverhead = 512;  // a reveal's fields besides its certificate (as for [35])
 
@@ -117,6 +118,14 @@ Context makeContext(const std::string& network_id, std::uint8_t side, const Para
 ParameterValues transitionValues(const ParameterTable& table, std::uint64_t next_height);
 Context makeContext(const std::string& network_id, std::uint8_t side, const ParameterTable& table,
                     std::uint64_t next_height);
+// A3.2 N4: the largest encoding of one valid height in a BLOCKS_CHUNK (its block, ring batch and seal),
+// from the parameters in force: [73] ranges of [3] divisors of [4]-byte integers, one new key per range
+// and the prime, the prime's contents (at most [72], as every valid value), a ring batch of [35], a
+// closing prime of [15] and two certificates of at most kMaxCertificateBytes. On the block-file side a
+// chunk may be this large, so any single valid height always fits one frame (the open item from N2);
+// validator links keep [72].
+constexpr std::uint64_t kMaxCertificateBytes = 1u << 20;  // 128 signatures of 8 KB (Limits::max_signature_bytes)
+std::uint64_t maxHeightBytes(const ParameterValues& values);
 
 // ---------------------------------------------------------------- messages without a canonical encoding yet
 
@@ -126,10 +135,14 @@ struct BlocksRequest {  // heights from_height .. from_height + max_count - 1; t
     bool operator==(const BlocksRequest&) const = default;
 };
 
-struct ChainItem {  // one height: its block, the ring batch applied before it (if any), its certificates
+// A3.2 N4: one height: its block, the ring batch applied before it (if any), and the seal of its prime
+// decision when the server keeps it (every height of its recent window, and the permanent checkpoints
+// and validator-set changes, A3-3). A height without a seal is vouched for by the next one that has a
+// seal, through the hash chain (A3-3: one certified block vouches for its whole history).
+struct ChainItem {
     Block block;
     std::optional<RingBatch> ring_batch;
-    std::vector<consensus::Certificate> certificates;  // the retained ones for this height (A3-3)
+    std::optional<consensus::Seal> seal;
 };
 
 struct BlocksChunk {  // consecutive heights from from_height; empty = nothing at or after it
@@ -253,5 +266,15 @@ Bytes encodeValue(const consensus::Value& value);
 bool decodeValue(const Bytes& data, consensus::Value& out, const Limits& limits, std::string& error);
 // Refuses (false) to frame a message its receiver would refuse for its size or side.
 bool encodeFrame(const Message& message, const Context& context, Bytes& out, std::string& error);
+// A3.2 N4: a body already encoded (a server builds BLOCKS_CHUNK bodies from the canonical bytes in its
+// store, without decoding them), framed with the same refusals as encodeFrame.
+bool frameBody(Type type, const Bytes& body, const Context& context, Bytes& out, std::string& error);
+struct RawChainItem {  // the canonical encodings of a ChainItem's parts
+    Bytes block;
+    std::optional<Bytes> ring_batch;
+    std::optional<Bytes> seal;
+    std::size_t size() const { return block.size() + (ring_batch ? ring_batch->size() : 0) + (seal ? seal->size() : 0) + 32; }
+};
+Bytes encodeChunkBody(std::uint64_t from_height, const std::vector<RawChainItem>& items);  // = encodeBody(BlocksChunk)
 
 }  // namespace primechain::next::wire

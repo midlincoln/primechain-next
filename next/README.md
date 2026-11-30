@@ -664,10 +664,37 @@ Tests: `ctest -R next_net` (the N3 ones are `next_net_public*`; the table and th
 are in `docs/validator-program.md`). `next_net_three` and `next_net_restart` now mine with the reference
 miner over the public port.
 
+## A3.2 N4: catch-up from block files, follower mode
+
+Branch `a3.2-n4` (from `main` at 712f388), for review. Spec: `docs/validator-program.md` ("Block files
+and catch-up"), `docs/wire-format.md` ("Block files"), `docs/miner-and-wallet.md` ("Using a follower");
+plan: `docs/a3.2-plan.md`.
+
+- **Block-file port** (`blocks_listen`, 9341): BLOCKS_REQUEST by height, answered with chunks built from
+  the Store's bytes; each height carries its block, its ring batch and, when its certificates are kept
+  (A3-3), its **seal** (the prime decision's certificate, the signed closing prime and the embedded
+  previous certificate), which binds the header to the certificate (`checkSeal`). Validators keep seals in
+  `chain/seals.dat`. The public port's limits [74], [76]–[79] apply, counted separately; no new parameter.
+- **The N2 open item:** on the block-file side the BLOCKS_CHUNK limit is derived from the parameters so
+  the largest valid height always fits one frame (96 MB at the starting values; [72] stays on validator
+  links). A block of 1,000 ranges (33.9 MB) is tested.
+- **Catch-up client** (`next/validator/blocks.cpp`): one peer at a time, in the event loop; heights staged
+  on disk until a sealed one verifies against the local validator set, then each checked in a dry run and
+  applied (`Engine::applyFetchedHeight`); bad peers dropped for 10 minutes, failing ones retried with
+  back-off; the Store is the progress (restart resumes); conflicting local blocks are rolled back to the
+  common height once the peer's chain verifies (F6), the old store kept as `chain.rolledback-<time>`.
+- **Validators** catch up by themselves when a block peer is 3 or more blocks ahead, then join consensus
+  at their tip (`Node::join`); a marker file (`chain/catchup.dat`) makes a restart resume the catch-up.
+- **Follower mode** (`primechain-next-validator follow`): no consensus key; syncs and follows by block
+  files, verifies everything, serves a local public port for the miner and wallet and forwards
+  submissions to a validator.
+
+Tests: `ctest -R "next_net_(catchup|follow)"` (table and measurements in `docs/validator-program.md`).
+
 ## Deferred
 
 - **Monetary layer:** reserves, loans, banks.
-- **A3.2 N4–N6, A3.3:** catch-up from the block file, the local testnet, deployment (N1, the wire format, N2, the validator program and its links, and N3, the public port with the reference miner and wallet, are built).
+- **A3.2 N5–N6, A3.3:** the local testnet, deployment (N1, the wire format, N2, the validator program and its links, N3, the public port with the reference miner and wallet, and N4, catch-up from block files and follower mode, are built).
 - **Ring mining in the reference miner** (RING_WORK): not in N3.
 - **B3.7 proposals still open** (`docs/b3.7-measurements.md`, section 6): a one-pass restart (6),
   dropping the divisor map (10). Items 1, 3, 4, 5, 7, 9 and 13 are done in B3.8.

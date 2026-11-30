@@ -92,6 +92,23 @@ public:
                         Crypto crypto, std::optional<Timing> timing = std::nullopt,
                         std::optional<Retention> retention = std::nullopt);
 
+    // A3.2 N4: a node that caught up by block files. The engine is at a sealed tip, `tip` is the
+    // certificate of the prime decision that sealed it and `tip_keys`/`tip_digest` the set that signed
+    // it (nullopt at genesis); `certificates` are the ones kept (A3-3), `set_change_heights` the last
+    // blocks of old sets seen. The node starts the next instance (tip + 1, 0) with nothing signed. The
+    // proposer-skip counters start at zero: they are agreed data derived from every certificate since
+    // genesis, which a catch-up does not carry (they decide only who proposes, so they affect liveness,
+    // not safety, and they agree again once each validator has signed or proposed once).
+    struct Joined {
+        std::optional<Certificate> tip;
+        std::vector<Bytes> tip_keys;
+        Hash256 tip_digest{};
+        std::map<InstanceId, Certificate> certificates;
+        std::set<std::uint64_t> set_change_heights;
+    };
+    static Node join(Bytes consensus_public, Bytes consensus_secret, Engine engine, const Joined& joined, Crypto crypto,
+                     std::optional<Timing> timing = std::nullopt, std::optional<Retention> retention = std::nullopt);
+
     void start(std::uint64_t now, std::vector<Outgoing>& out);
     void receive(const Message& message, std::uint32_t from, std::uint64_t now, std::vector<Outgoing>& out);
     // A3.2 N3: a submission (range, prime, transfer, governance, ring message) handed to the engine, with

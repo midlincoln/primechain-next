@@ -127,5 +127,25 @@ Bytes proposalSigningPayload(const std::string& network_id, const Hash256& set_d
 bool verifyCertificate(const Certificate& certificate, const std::vector<Bytes>& keys, const Hash256& set_digest,
                        const std::string& network_id, const Crypto& crypto);
 
+// A3.2 N4: what binds a sealed block to the certificate of its prime decision (catch-up by block files).
+// The certificate signs the hash of the prime value (A3.1 note 3), and the value is the block's contents
+// plus two things a block does not keep: the signed closing prime (journal data, D15; the block keeps
+// its hash) and the certificate of the previous instance that the decided value embedded. With them a
+// block fetched from anyone is checked against its certificate without re-executing anything.
+struct Seal {
+    Certificate certificate;            // of the prime decision (h, k) that sealed the block
+    PrimeSubmission prime;              // the signed closing prime
+    std::optional<Certificate> previous;  // as embedded in the decided value (always present after genesis)
+};
+// The prime value the certificate signed, rebuilt from the block and the seal.
+Value sealedValue(const Block& block, const Seal& seal);
+// The seal verifies against the consensus keys and digest of the set active at the block's height:
+// its certificate is for that height, the rebuilt value hashes to what it signed, the closing prime is
+// the block's (by its submission hash), and a quorum of the set signed it. On false, `error` says why.
+bool checkSeal(const Block& block, const Seal& seal, const std::vector<Bytes>& keys, const Hash256& set_digest,
+               const std::string& network_id, const Crypto& crypto, std::string& error);
+Bytes encode(const Seal& seal);
+bool decode(const Bytes& data, Seal& out, const Limits& limits, std::string& error);
+
 }  // namespace consensus
 }  // namespace primechain::next

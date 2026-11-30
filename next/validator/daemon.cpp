@@ -11,7 +11,15 @@
 // `public_checks_per_turn` queued submissions for at most `public_check_ms`, stopping early when a
 // consensus deadline is due. Per-client limits (a client is an IPv4 address) are parameters 15 and
 // 74-79.
+//
+// A3.2 N4: the block-file port (certified blocks by height, blocks.hpp) and catch-up. A validator is in
+// one of two modes: consensus (it has a Node) or catching up (only an Engine on its Store: it fetches
+// and verifies blocks from its block peers, then joins consensus, Node::join). A follower (`follow`) is
+// always in the third mode: no consensus key, it follows the chain by block files, serves its public
+// port from its verified copy and forwards submissions to an upstream validator.
 #include "daemon.hpp"
+
+#include "blocks.hpp"
 
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/durable_file.hpp"
@@ -226,6 +234,47 @@ struct PublicStats {
     std::uint64_t turns_cut_count{0}, turns_cut_time{0}, turns_deferred{0}, turns_yielded{0}, released{0};
 };
 
+// ---------------------------------------------------------------- the block-file port (A3.2 N4)
+
+struct BlockConn {
+    std::uint64_t id{0};
+    int fd{-1};
+    std::uint32_t ip{0};
+    std::string remote;
+    std::uint64_t opened{0}, last_read{0};
+    std::uint8_t head[wire::kHeaderBytes]{};
+    std::size_t head_got{0};
+    wire::Header header;
+    Bytes body;
+    std::size_t body_got{0};
+    std::optional<wire::BlocksRequest> request;  // one at a time: the next is read once this one is sent
+    Bytes out;
+    std::size_t out_sent{0};
+    bool dead{false};
+};
+
+struct BlockStats {
+    std::uint64_t connections{0}, refused{0}, closed{0}, requests{0}, statuses{0}, chunks{0}, heights{0}, bytes{0};
+    std::uint64_t violations{0}, backoffs{0}, link_chunks{0};
+};
+
+// A follower's connection to the public port of its upstream validator: submissions are forwarded there,
+// and its STATUS tells the follower the open block's accepted frontier (not certified data: advice for
+// the miner, which every validator checks anyway).
+struct Upstream {
+    int fd{-1};
+    bool connecting{false};
+    Bytes out;
+    std::size_t out_sent{0};
+    std::uint8_t head[wire::kHeaderBytes]{};
+    std::size_t head_got{0};
+    wire::Header header;
+    Bytes body;
+    std::size_t body_got{0};
+    std::uint64_t next_attempt{0}, backoff{250}, last_status_ask{0}, failures{0};
+    bool status_pending{false};
+};
+
 std::string ipText(std::uint32_t ip) {
     return std::to_string(ip >> 24) + "." + std::to_string((ip >> 16) & 255) + "." + std::to_string((ip >> 8) & 255) + "." +
            std::to_string(ip & 255);
@@ -261,7 +310,7 @@ private:
     void serveControl(ControlClient& client);
     // A3.2 N3: the public port.
     bool openPublic(std::string& error);
-    std::uint64_t param(Param p) const { return static_cast<std::uint64_t>(node_->engine().parameter(p)); }
+    std::uint64_t param(Param p) const { return static_cast<std::uint64_t>(engine().parameter(p)); }
     void refill(Client& c, std::uint64_t now);
     void acceptPublic(std::uint64_t now);
     void readPublic(PublicConn& pc, std::uint64_t now, std::size_t& budget);
@@ -282,6 +331,33 @@ private:
     std::string statusText() const;
     std::optional<std::uint32_t> validatorIndex(const Bytes& key) const;
     Link* readyLink(std::uint32_t index);
+    // A3.2 N4: block files, catch-up and follower mode.
+    Engine& engine() { return node_ ? node_->engine() : *engine_; }
+    const Engine& engine() const { return node_ ? node_->engine() : *engine_; }
+    bool openBlocks(std::string& error);
+    void acceptBlocks(std::uint64_t now);
+    void readBlocks(BlockConn& bc, std::uint64_t now);
+    void onBlocksFrame(BlockConn& bc, std::uint64_t now);
+    void serveBlocks(std::uint64_t now);
+    void flushBlocks(BlockConn& bc);
+    void closeBlocks(BlockConn& bc, const std::string& why);
+    void blocksViolation(std::uint32_t ip, const std::string& why, std::uint64_t now);
+    void serveLinkBlocks(Link& link, const wire::BlocksRequest& r);
+    std::function<bool(std::uint64_t)> servedSeal() const;
+    void writeSeal(const consensus::Decision& d);
+    void watchPeers(std::uint64_t now);
+    void enterCatchup(const std::string& why, std::uint64_t now);
+    void tryJoin(std::uint64_t now);
+    bool rollback(std::uint64_t fork, std::string& error);
+    void onAnchored(std::uint64_t height, const consensus::Seal& seal, const Anchor& anchor);
+    std::optional<Anchor> tipAnchor();
+    void upstreamTick(std::uint64_t now);
+    void readUpstream(std::uint64_t now);
+    void flushUpstream(std::uint64_t now);
+    void closeUpstream(const std::string& why, std::uint64_t now);
+    void forward(PublicConn& pc, const Queued& q);
+    void expireForwarded(std::uint64_t now);
+    const char* modeName() const;
 
     Config config_;
     GenesisFile genesis_;
@@ -320,6 +396,32 @@ private:
     std::uint64_t relayed_height_{0};
     PublicStats ps_;
     std::uint64_t log_second_{0}, log_count_{0};
+    // A3.2 N4
+    enum class Mode { Consensus, CatchUp, Follow };
+    Mode mode_{Mode::Consensus};
+    std::optional<Engine> engine_;  // the engine while there is no Node (catching up, following)
+    consensus::SealFile seals_;
+    std::unique_ptr<Catchup> catchup_;
+    consensus::CatchupMarker marker_;
+    bool has_marker_{false};
+    std::set<std::uint64_t> set_changes_;
+    std::uint64_t behind_since_{0}, join_wait_logged_{0}, catchups_{0}, joins_{0}, seal_writes_{0};
+    std::string chain_dir_;
+    int blocks_fd_{-1};
+    wire::Context blocks_context_;
+    std::map<std::uint64_t, std::unique_ptr<BlockConn>> blocks_;
+    std::map<std::uint32_t, Client> block_clients_;
+    std::uint64_t blocks_cursor_{0};
+    BlockStats bs_;
+    Upstream up_;
+    std::optional<wire::Status> upstream_status_;
+    std::uint64_t upstream_status_at_{0};
+    struct Forwarded {
+        std::uint64_t conn{0};
+        std::uint64_t at{0};
+    };
+    std::map<Hash256, std::vector<Forwarded>> forwarded_;
+    std::uint64_t forwarded_total_{0}, forward_results_{0}, forward_busy_{0};
 };
 
 Daemon::~Daemon() {
@@ -336,10 +438,14 @@ Daemon::~Daemon() {
         ::unlink(control_path_.c_str());
     }
     if (lock_fd_ >= 0) ::close(lock_fd_);
+    if (blocks_fd_ >= 0) ::close(blocks_fd_);
+    for (auto& [id, bc] : blocks_)
+        if (bc->fd >= 0) ::close(bc->fd);
+    if (up_.fd >= 0) ::close(up_.fd);
 }
 
 std::optional<std::uint32_t> Daemon::validatorIndex(const Bytes& key) const {
-    const auto& set = node_->engine().validators();
+    const auto& set = engine().validators();
     for (std::uint32_t i = 0; i < set.size(); ++i)
         if (set[i].consensus_key == key) return i;
     return std::nullopt;
@@ -431,26 +537,89 @@ bool Daemon::startup(std::string& error) {
         error = std::string("invalid genesis: ") + e.what();
         return false;
     }
-    if (!readKeyFile(config_.data_dir + "/consensus.key", key_, error)) return false;
-    key_id_ = keyId(key_.public_key);
-    if (config_.dev_miner && !readKeyFile(config_.data_dir + "/miner.key", miner_, error)) return false;
-    for (const auto& p : config_.peers) dials_.push_back({p});
+    if (!config_.follow) {
+        if (!readKeyFile(config_.data_dir + "/consensus.key", key_, error)) return false;
+        key_id_ = keyId(key_.public_key);
+        if (config_.dev_miner && !readKeyFile(config_.data_dir + "/miner.key", miner_, error)) return false;
+        for (const auto& p : config_.peers) dials_.push_back({p});
+    } else {
+        key_id_ = "follower";
+    }
 
     // Ports before the (possibly long) restore: a taken port fails at once.
-    if (!openListen(error) || !openPublic(error) || !openControl(error)) return false;
+    if ((!config_.follow && !openListen(error)) || !openPublic(error) || !openBlocks(error) || !openControl(error)) return false;
 
-    const std::string chain = config_.data_dir + "/chain";
+    chain_dir_ = config_.data_dir + "/chain";
+    const std::string& chain = chain_dir_;
     std::error_code ec;
     const bool had_chain = fs::exists(chain + "/blocks.dat", ec);
-    bool found = false;
     if (!fs::exists(chain, ec) && !fs::create_directory(chain, ec)) { error = "cannot create " + chain; return false; }
+
+    // A3.2 N4: the catch-up client (block peers). Unverified heights wait in staging.dat, outside chain/;
+    // what a previous run left there is discarded (only the Store counts as progress).
+    const std::string staging = config_.data_dir + "/staging.dat";
+    if (fs::exists(staging, ec) && fs::file_size(staging, ec) > 0)
+        logLine("catch-up: discarding " + std::to_string(fs::file_size(staging, ec)) +
+                " bytes of unverified heights staged before the restart (the store is the progress kept)");
+    CatchupSettings cs;
+    cs.network_id = config_.network_id;
+    cs.genesis_hash = genesis_hash_;
+    cs.peers = config_.block_peers;
+    cs.staging_path = staging;
+    cs.batch = config_.catchup_batch;
+    cs.timeout_ms = config_.catchup_timeout_ms;
+    cs.ban_ms = config_.catchup_ban_s * 1000;
+    cs.poll_ms = config_.catchup_poll_ms;
+    cs.apply_ms = config_.catchup_apply_ms;
+    Catchup::Hooks hooks;
+    hooks.engine = [this]() -> Engine& { return engine(); };
+    hooks.log = [](const std::string& text) { logLine(text); };
+    hooks.rollback = [this](std::uint64_t fork, std::string& why) { return rollback(fork, why); };
+    hooks.anchored = [this](std::uint64_t h, const consensus::Seal& seal, const Anchor& a) { onAnchored(h, seal, a); };
+    hooks.set_change = [this](std::uint64_t h) { set_changes_.insert(h); };
+    catchup_ = std::make_unique<Catchup>(cs, hooks);
+
+    if (config_.follow) {
+        auto engine = Engine::open(chain, policy_, genesis_.genesis, error);
+        if (!engine) { error = "cannot open the chain store: " + error; return false; }
+        engine_.emplace(std::move(*engine));
+        mode_ = Mode::Follow;
+        refreshContext();
+        catchup_->setFetching(true, nowMs());
+        logLine(std::string("start follow build=") + buildCommit() + " network=" + config_.network_id + " genesis=" + hex(genesis_hash_) +
+                " public=" + (config_.public_listen ? config_.public_listen->text() : std::string("off")) +
+                " block_peers=" + std::to_string(config_.block_peers.size()) +
+                " upstream=" + (config_.upstream ? config_.upstream->text() : std::string("none")) +
+                " height=" + std::to_string(engine_->height()));
+        return true;
+    }
+
+    bool found = false;
+    if (!seals_.open(chain, error)) return false;
     if (!durable_.open(chain, config_.network_id, found, error)) return false;
+    if (!consensus::readCatchupMarker(chain, marker_, has_marker_, error)) return false;
     if (found && !had_chain) {
         error = "consensus state in " + chain + " but no block file (blocks.dat): refusing to start";
         return false;
     }
     auto engine = Engine::open(chain, policy_, genesis_.genesis, error);
     if (!engine) { error = "cannot open the chain store: " + error; return false; }
+    if (has_marker_) {
+        // A3.2 N4: a catch-up was under way. The Store is ahead of the consensus state, which is kept (valid
+        // up to the marker's fork height): catch up first, then join consensus.
+        engine_.emplace(std::move(*engine));
+        mode_ = Mode::CatchUp;
+        set_changes_ = marker_.set_change_heights;
+        catchup_->setAnchor(tipAnchor());
+        refreshContext();
+        catchup_->setFetching(true, nowMs());
+        logLine(std::string("start build=") + buildCommit() + " network=" + config_.network_id + " genesis=" + hex(genesis_hash_) +
+                " key=" + key_id_ + " listen=" + config_.listen.text() +
+                " public=" + (config_.public_listen ? config_.public_listen->text() : std::string("off")) +
+                " blocks=" + (config_.blocks_listen ? config_.blocks_listen->text() : std::string("off")) +
+                " height=" + std::to_string(engine_->height()) + " catching-up (resumed from the store)");
+        return true;
+    }
     // A store past genesis without consensus state is refused (never recreated silently). At genesis it
     // is a first start that stopped before its first save: nothing was signed or sent yet.
     if (had_chain && !found && engine->height() > 2) {
@@ -481,12 +650,668 @@ bool Daemon::startup(std::string& error) {
     if (!found) saveState();  // a new node: both state files exist from now on
     logged_ = node_->decisions().empty() ? std::nullopt : std::optional(node_->decisions().rbegin()->first);
     refreshContext();
+    catchup_->setFetching(false, nowMs());
     logLine(std::string("start build=") + buildCommit() + " network=" + config_.network_id + " genesis=" + hex(genesis_hash_) +
             " key=" + key_id_ + " index=" + std::to_string(*node_->selfIndex()) + " listen=" + config_.listen.text() +
             " public=" + (config_.public_listen ? config_.public_listen->text() : std::string("off")) +
+            " blocks=" + (config_.blocks_listen ? config_.blocks_listen->text() : std::string("off")) +
             " height=" + std::to_string(node_->engine().height()) + " instance=(" + std::to_string(node_->instance().h) + "," +
             std::to_string(node_->instance().k) + ")" + (found ? " restored" : " new"));
     return true;
+}
+
+// ---------------------------------------------------------------- A3.2 N4: modes, catch-up, rollback
+
+const char* Daemon::modeName() const {
+    switch (mode_) {
+    case Mode::Consensus: return "consensus";
+    case Mode::CatchUp: return "catching-up";
+    case Mode::Follow: return "follow";
+    }
+    return "?";
+}
+
+// The anchor of the Store's tip, from the seal file and the catch-up marker's validator set, when the tip
+// block names that set.
+std::optional<Anchor> Daemon::tipAnchor() {
+    const Engine& e = engine();
+    const std::uint64_t h = e.height();
+    if (h <= 2 || !seals_.has(h) || marker_.keys.empty() || e.blocks().empty() || e.blocks().back().header.height != h ||
+        e.blocks().back().header.validator_epoch_digest != marker_.digest)
+        return std::nullopt;
+    consensus::Seal seal;
+    std::string error;
+    if (!seals_.read(h, seal, error)) return std::nullopt;
+    return Anchor{seal.certificate, marker_.keys, marker_.digest};
+}
+
+// In consensus, a block peer ahead by catchup_gap or more for kBehindMs (at once after a start, before
+// anything was decided) means the decision window may not reach: catch up by block files.
+void Daemon::watchPeers(std::uint64_t now) {
+    if (config_.block_peers.empty()) return;
+    constexpr std::uint64_t kBehindMs = 5000;
+    const std::uint64_t mine = engine().height(), best = catchup_->bestPeerHeight();
+    if (best < mine + config_.catchup_gap) {
+        behind_since_ = 0;
+        return;
+    }
+    if (behind_since_ == 0) behind_since_ = now;
+    if (decided_ == 0 || now - behind_since_ >= kBehindMs)
+        enterCatchup("a block peer is at height " + std::to_string(best) + ", this validator at " + std::to_string(mine), now);
+}
+
+void Daemon::enterCatchup(const std::string& why, std::uint64_t now) {
+    logLine("catch-up: " + why + "; leaving consensus to catch up by block files");
+    saveState();
+    std::string error;
+    const std::uint64_t h = engine().height();
+    marker_ = {};
+    marker_.fork = h;
+    marker_.tip = h;
+    marker_.set_change_heights = node_->setChangeHeights();
+    marker_.set_change_heights.insert(set_changes_.begin(), set_changes_.end());
+    set_changes_ = marker_.set_change_heights;
+    const Engine& e = engine();
+    if (!e.blocks().empty() && e.blocks().back().header.height == h && e.blocks().back().header.validator_epoch_digest == e.validatorSetDigest()) {
+        for (const auto& v : e.validators()) marker_.keys.push_back(v.consensus_key);
+        marker_.digest = e.validatorSetDigest();
+    }
+    if (!consensus::writeCatchupMarker(chain_dir_, marker_, error)) throw std::runtime_error("cannot write the catch-up marker: " + error);
+    has_marker_ = true;
+    node_.reset();  // the open block's decisions are in consensus.dat; the Store holds the sealed blocks
+    auto reopened = Engine::open(chain_dir_, policy_, genesis_.genesis, error);
+    if (!reopened) throw std::runtime_error("cannot reopen the chain store: " + error);
+    engine_.emplace(std::move(*reopened));
+    mode_ = Mode::CatchUp;
+    ++catchups_;
+    behind_since_ = 0;
+    logged_.reset();
+    submission_.reset();
+    for (auto& [ip, c] : clients_) c.pending.clear();
+    context_height_ = UINT64_MAX;
+    refreshContext();
+    catchup_->setAnchor(tipAnchor());
+    catchup_->setFetching(true, now);
+}
+
+// Once every block peer has answered since the last height applied and none is ahead, the validator joins
+// consensus at its tip (Node::join), with the tip's verified seal.
+void Daemon::tryJoin(std::uint64_t now) {
+    if (!catchup_->caughtUp()) return;
+    Engine& e = engine();
+    const std::uint64_t h = e.height();
+    const std::optional<Anchor> anchor = catchup_->anchor();
+    auto wait = [&](const std::string& why) {
+        if (join_wait_logged_ == 0 || now - join_wait_logged_ > 10000) {
+            join_wait_logged_ = now;
+            logLine("catch-up: at height " + std::to_string(h) + ", " + why);
+        }
+    };
+    if (h > 2 && (!anchor || anchor->certificate.id.h != h)) {
+        wait("waiting for a sealed block before joining consensus (the tip's seal is not known here)");
+        return;
+    }
+    if (e.lastRingBatchHeight() > h) {
+        wait("waiting for the next block before joining (the store holds a ring batch of the open block)");
+        return;
+    }
+    if (!validatorIndex(key_.public_key)) {
+        logLine("fatal: this validator's consensus key (" + key_id_ + ") is not in the active validator set at height " +
+                std::to_string(h) + "; it cannot join consensus");
+        stop_ = true;
+        return;
+    }
+    consensus::Node::Joined j;
+    if (h > 2) {
+        j.tip = anchor->certificate;
+        j.tip_keys = anchor->keys;
+        j.tip_digest = anchor->digest;
+    }
+    std::string error;
+    if (marker_.fork > 2) {  // certificates of the consensus state up to the fork stay valid
+        Durable old;
+        std::string ignored;
+        if (durable_.load(old, ignored))
+            for (const auto& [id, c] : old.certificates)
+                if (id.h <= marker_.fork) j.certificates.emplace(id, c);
+    }
+    for (const auto height : seals_.heights()) {
+        consensus::Seal seal;
+        if (!seals_.read(height, seal, error)) throw std::runtime_error("cannot read the seal file: " + error);
+        j.certificates[seal.certificate.id] = seal.certificate;
+    }
+    j.set_change_heights = marker_.set_change_heights;
+    j.set_change_heights.insert(set_changes_.begin(), set_changes_.end());
+    node_.emplace(Node::join(key_.public_key, key_.secret_key, std::move(*engine_), j, crypto_));
+    engine_.reset();
+    node_->setBeforeDecide([this](const Durable& d) {
+        std::string why;
+        if (!durable_.save(d, why)) throw std::runtime_error("cannot save the consensus state: " + why);
+    });
+    if (!durable_.reset(node_->durable(), error)) throw std::runtime_error("cannot write the consensus state: " + error);
+    if (!consensus::removeCatchupMarker(chain_dir_, error)) throw std::runtime_error("cannot remove the catch-up marker: " + error);
+    has_marker_ = false;
+    mode_ = Mode::Consensus;
+    ++joins_;
+    join_wait_logged_ = 0;
+    decided_ = 0;
+    logged_.reset();
+    catchup_->setFetching(false, now);
+    context_height_ = UINT64_MAX;
+    refreshContext();
+    logLine("catch-up: joined consensus at height " + std::to_string(h) + " instance=(" + std::to_string(node_->instance().h) + ",0)" +
+            " tip=" + hex(node_->engine().tip()).substr(0, 16) + " applied=" + std::to_string(catchup_->stats().applied) +
+            " peak_rss_kb=" + std::to_string(rssKb("VmHWM:")));
+    std::vector<Outgoing> out;
+    node_->start(now, out);
+    afterEvent(out);
+}
+
+// F6: the local blocks above `fork` conflict with a peer's certified chain. chain/ is kept, renamed
+// chain.rolledback-<time>, for the operator; a new chain/ is rebuilt up to `fork` from it, every height
+// checked again as it is applied; the seals up to `fork` are carried over. Nothing is deleted.
+bool Daemon::rollback(std::uint64_t fork, std::string& error) {
+    if (node_) { error = "a node in consensus is not rolled back"; return false; }
+    timespec ts{};
+    ::clock_gettime(CLOCK_REALTIME, &ts);
+    std::string archive = chain_dir_ + ".rolledback-" + std::to_string(ts.tv_sec);
+    std::error_code ec;
+    for (int i = 1; fs::exists(archive, ec); ++i) archive = chain_dir_ + ".rolledback-" + std::to_string(ts.tv_sec) + "-" + std::to_string(i);
+    const std::uint64_t old_height = engine().height();
+    logLine("rollback: the local blocks " + std::to_string(fork + 1) + ".." + std::to_string(old_height) +
+            " conflict with the certified chain; keeping them in " + archive + " and rebuilding the store up to height " +
+            std::to_string(fork));
+    engine_.reset();
+    fs::rename(chain_dir_, archive, ec);
+    if (ec) { error = "rename " + chain_dir_ + ": " + ec.message(); return false; }
+    if (!fs::create_directory(chain_dir_, ec)) { error = "cannot create " + chain_dir_ + ": " + ec.message(); return false; }
+    if (mode_ == Mode::CatchUp) {
+        // The consensus state went with the old chain directory: the node joins without it.
+        marker_.fork = 0;
+        marker_.tip = 0;
+        marker_.keys.clear();
+        marker_.digest = {};
+        marker_.set_change_heights = set_changes_;
+        if (!consensus::writeCatchupMarker(chain_dir_, marker_, error)) return false;
+        bool found = false;
+        if (!durable_.open(chain_dir_, config_.network_id, found, error)) return false;
+        if (!seals_.open(chain_dir_, error)) return false;
+    }
+    auto fresh = Engine::open(chain_dir_, policy_, genesis_.genesis, error);
+    if (!fresh) { error = "cannot create the new chain store: " + error; return false; }
+    engine_.emplace(std::move(*fresh));
+    Store old;
+    if (!old.open(archive, error)) { error = "cannot open the old store " + archive + ": " + error; return false; }
+    consensus::SealFile old_seals;
+    const bool keep_seals = mode_ == Mode::CatchUp && old_seals.open(archive, error);
+    const double t0 = static_cast<double>(nowMs());
+    for (std::uint64_t h = 3; h <= fork; ++h) {
+        Bytes raw;
+        Block block;
+        std::optional<RingBatch> batch;
+        std::string inner;
+        if (!old.read(h - 1, raw, error) || !decode(raw, block, Limits{}, inner)) {
+            error = "the old store at height " + std::to_string(h) + ": " + error + inner;
+            return false;
+        }
+        if (const auto i = old.rings().find(h)) {
+            Bytes b;
+            RingBatch rb;
+            if (!old.rings().read(*i, b, error) || !decode(b, rb, Limits{}.max_text, inner)) {
+                error = "the old rings file at height " + std::to_string(h) + ": " + error + inner;
+                return false;
+            }
+            batch = std::move(rb);
+        }
+        const Hash256 digest = engine_->validatorSetDigest();
+        if (!engine_->applyFetchedHeight(batch, block, error)) {
+            error = "height " + std::to_string(h) + " of the old store: " + error;
+            return false;
+        }
+        if (engine_->validatorSetDigest() != digest) set_changes_.insert(h);
+        if (keep_seals && old_seals.has(h)) {
+            consensus::Seal seal;
+            if (old_seals.read(h, seal, error) && !seals_.append(h, seal, error)) return false;
+        }
+    }
+    logLine("rollback: the store is rebuilt up to height " + std::to_string(engine_->height()) + " in " +
+            std::to_string(static_cast<std::uint64_t>(static_cast<double>(nowMs()) - t0)) + " ms; tip " + hex(engine_->tip()).substr(0, 16));
+    context_height_ = UINT64_MAX;
+    refreshContext();
+    return true;
+}
+
+// A verified segment was applied: its seal is kept (as the validator's own seals are), and the catch-up
+// marker names the validator set that signed it when that set changed.
+void Daemon::onAnchored(std::uint64_t height, const consensus::Seal& seal, const Anchor& anchor) {
+    if (mode_ != Mode::CatchUp) return;
+    std::string error;
+    if (!seals_.last() || height > *seals_.last()) {
+        if (!seals_.append(height, seal, error)) throw std::runtime_error("cannot write the seal file: " + error);
+        ++seal_writes_;
+    }
+    if (marker_.digest != anchor.digest || marker_.keys != anchor.keys || marker_.set_change_heights != set_changes_) {
+        marker_.tip = height;
+        marker_.keys = anchor.keys;
+        marker_.digest = anchor.digest;
+        marker_.set_change_heights = set_changes_;
+        if (!consensus::writeCatchupMarker(chain_dir_, marker_, error)) throw std::runtime_error("cannot write the catch-up marker: " + error);
+    }
+}
+
+// ---------------------------------------------------------------- A3.2 N4: the block-file port
+
+bool Daemon::openBlocks(std::string& error) {
+    if (!config_.blocks_listen) return true;
+    blocks_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (blocks_fd_ < 0) { error = std::string("socket: ") + std::strerror(errno); return false; }
+    const int one = 1;
+    ::setsockopt(blocks_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(config_.blocks_listen->port);
+    ::inet_pton(AF_INET, config_.blocks_listen->host.c_str(), &addr.sin_addr);
+    if (::bind(blocks_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || ::listen(blocks_fd_, 64) != 0) {
+        error = "cannot listen on the block-file port " + config_.blocks_listen->text() + ": " + std::strerror(errno) +
+                " (the port is not changed and nothing else is touched)";
+        return false;
+    }
+    return setNonBlocking(blocks_fd_);
+}
+
+void Daemon::blocksViolation(std::uint32_t ip, const std::string& why, std::uint64_t now) {
+    ++bs_.violations;
+    Client& c = block_clients_[ip];
+    if (c.backoff_until > now) return;
+    c.last_violation = now;
+    if (++c.violations < param(Param::PublicViolations)) return;
+    c.violations = 0;
+    c.backoff_until = now + 1000 * param(Param::PublicBackoffSeconds);
+    ++bs_.backoffs;
+    logLine("block-file client " + ipText(ip) + " backed off for " + std::to_string(param(Param::PublicBackoffSeconds)) +
+            " s (last: " + why + ")");
+    for (auto& [id, bc] : blocks_)
+        if (!bc->dead && bc->ip == ip) closeBlocks(*bc, "backed off: " + why);
+}
+
+void Daemon::closeBlocks(BlockConn& bc, const std::string& why) {
+    if (bc.dead) return;
+    bc.dead = true;
+    if (bc.fd >= 0) ::close(bc.fd);
+    bc.fd = -1;
+    bc.out.clear();
+    bc.body.clear();
+    bc.request.reset();
+    if (const auto it = block_clients_.find(bc.ip); it != block_clients_.end() && it->second.connections > 0) --it->second.connections;
+    ++bs_.closed;
+    if (why != "closed by the client" && why != "idle") publicLog("block-file connection " + bc.remote + " closed: " + why);
+}
+
+void Daemon::acceptBlocks(std::uint64_t now) {
+    for (std::size_t i = 0; i < kPublicAcceptPerTurn; ++i) {
+        sockaddr_in addr{};
+        socklen_t len = sizeof addr;
+        const int fd = ::accept4(blocks_fd_, reinterpret_cast<sockaddr*>(&addr), &len, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd < 0) return;
+        const std::uint32_t ip = ntohl(addr.sin_addr.s_addr);
+        Client& c = block_clients_[ip];
+        std::size_t open = 0;
+        for (const auto& [id, bc] : blocks_) open += bc->dead ? 0 : 1;
+        // The public port's caps apply here too (parameters 76, 77, 79): block files are public data.
+        if (c.backoff_until > now || open >= param(Param::PublicConnections) || c.connections >= param(Param::PublicConnectionsPerIp)) {
+            ++bs_.refused;
+            ::close(fd);
+            continue;
+        }
+        const int one = 1;
+        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        auto bc = std::make_unique<BlockConn>();
+        bc->id = next_conn_++;
+        bc->fd = fd;
+        bc->ip = ip;
+        bc->remote = ipText(ip) + ":" + std::to_string(ntohs(addr.sin_port));
+        bc->opened = bc->last_read = now;
+        ++c.connections;
+        ++bs_.connections;
+        blocks_.emplace(bc->id, std::move(bc));
+    }
+}
+
+void Daemon::flushBlocks(BlockConn& bc) {
+    while (!bc.dead && bc.out_sent < bc.out.size()) {
+        const ssize_t n = ::send(bc.fd, bc.out.data() + bc.out_sent, bc.out.size() - bc.out_sent, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            closeBlocks(bc, std::string("send: ") + std::strerror(errno));
+            return;
+        }
+        bc.out_sent += static_cast<std::size_t>(n);
+    }
+    if (bc.out_sent == bc.out.size()) {
+        bc.out.clear();
+        bc.out.shrink_to_fit();
+        bc.out_sent = 0;
+    }
+}
+
+// Only BLOCKS_REQUEST and STATUS_REQUEST are read from a client, one at a time (the next is read once the
+// reply is sent, so a client cannot queue work); anything else is refused from its header and closes.
+void Daemon::readBlocks(BlockConn& bc, std::uint64_t now) {
+    Client& c = block_clients_[bc.ip];
+    refill(c, now);
+    std::uint8_t buffer[256];
+    while (!bc.dead && !bc.request && bc.out.empty()) {
+        const std::size_t want = bc.head_got < wire::kHeaderBytes ? wire::kHeaderBytes - bc.head_got : bc.body.size() - bc.body_got;
+        const ssize_t n = ::recv(bc.fd, buffer, std::min(want, sizeof buffer), 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            closeBlocks(bc, std::string("receive: ") + std::strerror(errno));
+            return;
+        }
+        if (n == 0) { closeBlocks(bc, "closed by the client"); return; }
+        bc.last_read = now;
+        if (bc.head_got < wire::kHeaderBytes) {
+            std::memcpy(bc.head + bc.head_got, buffer, static_cast<std::size_t>(n));
+            bc.head_got += static_cast<std::size_t>(n);
+            std::uint32_t length = 0;
+            wire::Refusal r = wire::Refusal::None;
+            if (bc.head_got >= wire::kLengthBytes) r = wire::checkLength(bc.head, blocks_context_, length);
+            if (r == wire::Refusal::None && bc.head_got == wire::kHeaderBytes) r = wire::checkHeader(bc.head, blocks_context_, bc.header);
+            const auto type = static_cast<wire::Type>(bc.header.type);
+            if (r == wire::Refusal::None && bc.head_got == wire::kHeaderBytes && type != wire::Type::BlocksRequest &&
+                type != wire::Type::StatusRequest)
+                r = wire::Refusal::WrongSide;
+            if (r != wire::Refusal::None) {
+                blocksViolation(bc.ip, std::string("refused frame: ") + wire::refusalName(r), now);
+                closeBlocks(bc, std::string("refused frame: ") + wire::refusalName(r));
+                return;
+            }
+            if (bc.head_got < wire::kHeaderBytes) continue;
+            if (c.frames < 1) {  // [74]: requests per second per client
+                closeBlocks(bc, "rate limit (parameter 74)");
+                blocksViolation(bc.ip, "rate limit", now);
+                return;
+            }
+            c.frames -= 1;
+            bc.body.assign(bc.header.body_bytes, 0);
+            bc.body_got = 0;
+        } else {
+            std::memcpy(bc.body.data() + bc.body_got, buffer, static_cast<std::size_t>(n));
+            bc.body_got += static_cast<std::size_t>(n);
+        }
+        if (bc.head_got == wire::kHeaderBytes && bc.body_got == bc.body.size()) onBlocksFrame(bc, now);
+    }
+}
+
+void Daemon::onBlocksFrame(BlockConn& bc, std::uint64_t now) {
+    wire::Message m;
+    std::string error;
+    const wire::Refusal r = wire::decodeBody(bc.header, bc.body, blocks_context_, m, error);
+    bc.head_got = 0;
+    bc.body.clear();
+    bc.body_got = 0;
+    if (r != wire::Refusal::None) {
+        blocksViolation(bc.ip, std::string("refused frame: ") + wire::refusalName(r), now);
+        closeBlocks(bc, std::string("refused frame: ") + wire::refusalName(r) + " " + error);
+        return;
+    }
+    if (std::holds_alternative<wire::StatusRequest>(m)) {
+        ++bs_.statuses;
+        std::string why;
+        if (!wire::encodeFrame(statusMessage(), blocks_context_, bc.out, why)) closeBlocks(bc, "status: " + why);
+        else flushBlocks(bc);
+        return;
+    }
+    ++bs_.requests;
+    bc.request = std::get<wire::BlocksRequest>(m);
+}
+
+// Chunks are built from the Store's canonical bytes, round-robin over the waiting clients, at most
+// blocks_serve_bytes per turn, never past a due consensus deadline and yielding to validator links.
+void Daemon::serveBlocks(std::uint64_t now) {
+    std::size_t budget = config_.blocks_serve_bytes;
+    std::vector<BlockConn*> waiting;
+    for (auto& [id, bc] : blocks_)
+        if (!bc->dead && bc->request && bc->out.empty()) waiting.push_back(bc.get());
+    if (waiting.empty()) return;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < waiting.size(); ++i)
+        if (waiting[i]->id > blocks_cursor_) { start = i; break; }
+    for (std::size_t k = 0; k < waiting.size() && budget > 0; ++k) {
+        if (node_)
+            if (const auto d = node_->nextDeadline(); d && *d <= nowMs()) break;
+        if (k > 0 && linksWaiting()) break;
+        BlockConn& bc = *waiting[(start + k) % waiting.size()];
+        blocks_cursor_ = bc.id;
+        const wire::BlocksRequest r = *bc.request;
+        bc.request.reset();
+        Bytes body;
+        std::uint64_t items = 0;
+        std::string error;
+        const std::size_t limit = blocks_context_.limits.body[static_cast<std::uint8_t>(wire::Type::BlocksChunk)];
+        if (!buildChunk(engine(), mode_ == Mode::Follow ? nullptr : &seals_, servedSeal(), r.from_height,
+                        std::min<std::uint64_t>(r.max_count, 1000),
+                        std::min(config_.blocks_chunk_bytes, limit), limit, body, items, error) ||
+            !wire::frameBody(wire::Type::BlocksChunk, body, blocks_context_, bc.out, error)) {
+            closeBlocks(bc, "cannot serve heights from " + std::to_string(r.from_height) + ": " + error);
+            continue;
+        }
+        ++bs_.chunks;
+        bs_.heights += items;
+        bs_.bytes += bc.out.size();
+        budget -= std::min(budget, bc.out.size());
+        flushBlocks(bc);
+    }
+    (void)now;
+}
+
+// A3-3: a seal is served for the heights whose certificates the node keeps (the seal file is compacted
+// lazily, so it may hold more). While catching up there is no node: every seal kept is served.
+std::function<bool(std::uint64_t)> Daemon::servedSeal() const {
+    if (!node_) return [](std::uint64_t) { return true; };
+    return [this](std::uint64_t h) {
+        const auto& certs = node_->certificates();
+        const auto it = certs.lower_bound({h, 0});
+        return it != certs.end() && it->first.h == h;
+    };
+}
+
+// On a validator link a chunk keeps the validator message limit [72] (the link's queue is bounded); a
+// height larger than that is served only on the block-file port.
+void Daemon::serveLinkBlocks(Link& link, const wire::BlocksRequest& r) {
+    Bytes body, frame;
+    std::uint64_t items = 0;
+    std::string error;
+    const std::size_t limit = context_.limits.body[static_cast<std::uint8_t>(wire::Type::BlocksChunk)];
+    if (!buildChunk(engine(), &seals_, servedSeal(), r.from_height, std::min<std::uint64_t>(r.max_count, 1000),
+                    std::min(config_.blocks_chunk_bytes, limit),
+                    limit, body, items, error) ||
+        !wire::frameBody(wire::Type::BlocksChunk, body, context_, frame, error)) {
+        logLine("blocks on link " + link.label() + " not sent: " + error);
+        return;
+    }
+    if (items == 0 && r.from_height <= engine().height())
+        logLine("blocks on link " + link.label() + ": height " + std::to_string(r.from_height) +
+                " does not fit a validator message; it is served on the block-file port");
+    ++bs_.link_chunks;
+    enqueue(link, frame);
+}
+
+// ---------------------------------------------------------------- A3.2 N4: the follower's upstream
+
+void Daemon::closeUpstream(const std::string& why, std::uint64_t now) {
+    if (up_.fd >= 0) {
+        ::close(up_.fd);
+        if (up_.failures++ % 20 == 0) logLine("upstream " + config_.upstream->text() + ": " + why);
+    }
+    up_.fd = -1;
+    up_.connecting = false;
+    up_.out.clear();
+    up_.out_sent = 0;
+    up_.head_got = 0;
+    up_.body.clear();
+    up_.body_got = 0;
+    up_.status_pending = false;
+    up_.next_attempt = now + up_.backoff;
+    up_.backoff = std::min<std::uint64_t>(up_.backoff * 2, 10000);
+    // Submissions waiting for the upstream's answer: told to try again.
+    for (auto& [h, waiting] : forwarded_)
+        for (const auto& w : waiting)
+            if (const auto it = public_.find(w.conn); it != public_.end() && !it->second->dead) {
+                ++forward_busy_;
+                result(*it->second, h, wire::ResultCode::Busy, "busy: the upstream validator is not reachable");
+            }
+    forwarded_.clear();
+}
+
+void Daemon::flushUpstream(std::uint64_t now) {
+    while (up_.fd >= 0 && !up_.connecting && up_.out_sent < up_.out.size()) {
+        const ssize_t n = ::send(up_.fd, up_.out.data() + up_.out_sent, up_.out.size() - up_.out_sent, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            closeUpstream(std::string("send: ") + std::strerror(errno), now);
+            return;
+        }
+        up_.out_sent += static_cast<std::size_t>(n);
+    }
+    if (up_.out_sent == up_.out.size()) {
+        up_.out.clear();
+        up_.out_sent = 0;
+    }
+}
+
+void Daemon::upstreamTick(std::uint64_t now) {
+    if (!config_.upstream) return;
+    if (up_.fd < 0) {
+        if (now < up_.next_attempt) return;
+        const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (fd < 0) return;
+        const int one = 1;
+        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(config_.upstream->port);
+        ::inet_pton(AF_INET, config_.upstream->host.c_str(), &addr.sin_addr);
+        up_.fd = fd;
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0) up_.connecting = false;
+        else if (errno == EINPROGRESS) up_.connecting = true;
+        else { closeUpstream(std::string("connect: ") + std::strerror(errno), now); return; }
+    }
+    if (!up_.connecting && !up_.status_pending && now - up_.last_status_ask >= 250) {
+        Bytes frame;
+        std::string error;
+        if (wire::encodeFrame(wire::StatusRequest{}, public_context_, frame, error)) {
+            up_.out.insert(up_.out.end(), frame.begin(), frame.end());
+            up_.status_pending = true;
+            up_.last_status_ask = now;
+            flushUpstream(now);
+        }
+    }
+    if (up_.status_pending && now - up_.last_status_ask > 10000) closeUpstream("no answer for 10 s", now);
+}
+
+void Daemon::readUpstream(std::uint64_t now) {
+    std::uint8_t buffer[kReadChunk];
+    for (;;) {
+        if (up_.fd < 0) return;
+        const ssize_t n = ::recv(up_.fd, buffer, sizeof buffer, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            closeUpstream(std::string("receive: ") + std::strerror(errno), now);
+            return;
+        }
+        if (n == 0) { closeUpstream("closed by the upstream", now); return; }
+        up_.backoff = 250;
+        std::size_t at = 0;
+        while (at < static_cast<std::size_t>(n) && up_.fd >= 0) {
+            if (up_.head_got < wire::kHeaderBytes) {
+                const std::size_t take = std::min(wire::kHeaderBytes - up_.head_got, static_cast<std::size_t>(n) - at);
+                std::memcpy(up_.head + up_.head_got, buffer + at, take);
+                up_.head_got += take;
+                at += take;
+                std::uint32_t length = 0;
+                wire::Refusal r = wire::Refusal::None;
+                if (up_.head_got >= wire::kLengthBytes) r = wire::checkLength(up_.head, public_context_, length);
+                if (r == wire::Refusal::None && up_.head_got == wire::kHeaderBytes) r = wire::checkHeader(up_.head, public_context_, up_.header);
+                if (r != wire::Refusal::None) { closeUpstream(std::string("refused frame: ") + wire::refusalName(r), now); return; }
+                if (up_.head_got < wire::kHeaderBytes) continue;
+                up_.body.assign(up_.header.body_bytes, 0);
+                up_.body_got = 0;
+            }
+            if (up_.body_got < up_.body.size()) {
+                const std::size_t take = std::min(up_.body.size() - up_.body_got, static_cast<std::size_t>(n) - at);
+                std::memcpy(up_.body.data() + up_.body_got, buffer + at, take);
+                up_.body_got += take;
+                at += take;
+            }
+            if (up_.body_got < up_.body.size()) continue;
+            wire::Message m;
+            std::string error;
+            const wire::Refusal r = wire::decodeBody(up_.header, up_.body, public_context_, m, error);
+            up_.head_got = 0;
+            up_.body.clear();
+            up_.body_got = 0;
+            if (r != wire::Refusal::None) { closeUpstream(std::string("refused frame: ") + wire::refusalName(r), now); return; }
+            if (auto* st = std::get_if<wire::Status>(&m)) {
+                up_.status_pending = false;
+                if (st->genesis != genesis_hash_) { closeUpstream("the upstream has another genesis", now); return; }
+                if (st->height > engine().height()) catchup_->pollNow();  // a new block: fetch it now
+                upstream_status_ = std::move(*st);
+                upstream_status_at_ = now;
+            } else if (auto* res = std::get_if<wire::SubmissionResult>(&m)) {
+                const auto it = forwarded_.find(res->submission);
+                if (it == forwarded_.end()) continue;
+                for (const auto& w : it->second)
+                    if (const auto pit = public_.find(w.conn); pit != public_.end() && !pit->second->dead) {
+                        ++forward_results_;
+                        result(*pit->second, res->submission, res->code, res->reason);
+                    }
+                forwarded_.erase(it);
+            }
+        }
+    }
+}
+
+void Daemon::forward(PublicConn& pc, const Queued& q) {
+    if (!config_.upstream || up_.fd < 0 || up_.connecting) {
+        ++forward_busy_;
+        result(pc, q.hash, wire::ResultCode::Busy, "busy: the upstream validator is not reachable");
+        return;
+    }
+    if (up_.out.size() > (4u << 20)) {
+        ++forward_busy_;
+        result(pc, q.hash, wire::ResultCode::Busy, "busy: the upstream validator is not reading");
+        return;
+    }
+    Bytes frame;
+    std::string error;
+    if (!wire::frameBody(static_cast<wire::Type>(q.header.type), q.body, public_context_, frame, error)) {
+        result(pc, q.hash, wire::ResultCode::Refused, "refused: " + error);
+        return;
+    }
+    auto& waiting = forwarded_[q.hash];
+    if (waiting.empty()) {  // the same submission twice is forwarded once
+        up_.out.insert(up_.out.end(), frame.begin(), frame.end());
+        ++forwarded_total_;
+    }
+    waiting.push_back({pc.id, nowMs()});
+    flushUpstream(nowMs());
+}
+
+void Daemon::expireForwarded(std::uint64_t now) {
+    for (auto it = forwarded_.begin(); it != forwarded_.end();) {
+        if (it->second.empty() || now - it->second.front().at < 30000) { ++it; continue; }
+        for (const auto& w : it->second)
+            if (const auto pit = public_.find(w.conn); pit != public_.end() && !pit->second->dead) {
+                ++forward_busy_;
+                result(*pit->second, it->first, wire::ResultCode::Busy, "busy: no answer from the upstream validator");
+            }
+        it = forwarded_.erase(it);
+    }
 }
 
 // ---------------------------------------------------------------- state, decisions, context
@@ -497,10 +1322,11 @@ void Daemon::saveState() {
 }
 
 void Daemon::refreshContext() {
-    const std::uint64_t next = node_->engine().height() + 1;
+    const std::uint64_t next = engine().height() + 1;
     if (next == context_height_) return;
-    context_ = wire::makeContext(config_.network_id, wire::kValidatorLink, node_->engine().parameters(), next);
-    public_context_ = wire::makeContext(config_.network_id, wire::kPublicPort, node_->engine().parameters(), next);
+    context_ = wire::makeContext(config_.network_id, wire::kValidatorLink, engine().parameters(), next);
+    public_context_ = wire::makeContext(config_.network_id, wire::kPublicPort, engine().parameters(), next);
+    blocks_context_ = wire::makeContext(config_.network_id, wire::kBlockFiles, engine().parameters(), next);
     context_height_ = next;
 }
 
@@ -513,7 +1339,25 @@ void Daemon::logDecisions() {
                 " value=" + hex(it->second.certificate.value).substr(0, 16) + " height=" + std::to_string(node_->engine().height()) +
                 " tip=" + hex(node_->engine().tip()).substr(0, 16));
         logged_ = it->first;
+        if (it->second.value.kind == consensus::Value::Kind::Prime) writeSeal(it->second);
     }
+}
+
+// A3.2 N4: the seal of every sealed block (its prime decision's certificate, the signed closing prime and
+// the certificate the value embedded), so this validator can serve the block to a node catching up. Kept
+// for the heights whose certificates the node keeps (A3-3).
+void Daemon::writeSeal(const consensus::Decision& d) {
+    if (const auto last = seals_.last(); last && d.id.h <= *last) return;
+    consensus::Seal seal{d.certificate, d.value.prime, d.value.previous};
+    std::string error;
+    if (!seals_.append(d.id.h, seal, error)) throw std::runtime_error("cannot write the seal file: " + error);
+    ++seal_writes_;
+    const auto& certs = node_->certificates();
+    auto kept = [&](std::uint64_t h) {
+        const auto it = certs.lower_bound({h, 0});
+        return it != certs.end() && it->first.h == h;
+    };
+    if (!seals_.compact(kept, error)) throw std::runtime_error("cannot compact the seal file: " + error);
 }
 
 // Rule 4: the state is on disk before anything the event produced leaves.
@@ -831,8 +1675,13 @@ bool Daemon::onFrame(Link& link, const wire::Message& message, std::uint64_t now
         if (wire::encodeFrame(statusMessage(), context_, frame, error)) enqueue(link, frame);
         return !link.dead;
     }
+    if (const auto* r = std::get_if<wire::BlocksRequest>(&message)) {  // A3.2 N4: block files on links too
+        serveLinkBlocks(link, *r);
+        return !link.dead;
+    }
+    if (!node_) return true;  // catching up by block files: consensus traffic waits until the node joins
     const auto m = toConsensus(message);
-    if (!m) return true;  // BLOCKS_REQUEST / BLOCKS_CHUNK (N4), STATUS, results: not handled on links yet
+    if (!m) return true;  // BLOCKS_CHUNK (this node fetches on the block-file port), STATUS, results
     std::vector<Outgoing> out;
     node_->receive(*m, *index, now, out);
     afterEvent(out);
@@ -872,23 +1721,32 @@ void Daemon::publicLog(const std::string& text) {
 }
 
 wire::Status Daemon::statusMessage() const {
-    const Engine& e = node_->engine();
+    const Engine& e = engine();
     wire::Status s;
     s.genesis = genesis_hash_;
     s.height = e.height();
     s.tip = e.tip();
-    s.instance = node_->instance();
-    s.round = node_->round();
+    s.instance = node_ ? node_->instance() : consensus::InstanceId{e.height() + 1, 0};
+    s.round = node_ ? node_->round() : 0;
     s.build = std::string(buildCommit()).substr(0, 64);
     s.chain_frontier = e.chainFrontier();
     s.accepted_frontier = e.acceptedFrontier();
+    // A3.2 N4: a follower knows the open block only from its upstream validator. Its accepted frontier is
+    // reported when the upstream is at the follower's own verified tip (advice for the miner: ranges are
+    // checked by the validators whatever it says).
+    if (mode_ == Mode::Follow && upstream_status_ && nowMs() - upstream_status_at_ < 5000 && upstream_status_->tip == e.tip() &&
+        upstream_status_->height == e.height()) {
+        s.instance = upstream_status_->instance;
+        s.round = upstream_status_->round;
+        if (upstream_status_->accepted_frontier > s.accepted_frontier) s.accepted_frontier = upstream_status_->accepted_frontier;
+    }
     return s;
 }
 
 // Unproven (A4 brings proof-carrying answers): the owned amount of every asset that has a history,
 // in asset order, at most wire::kMaxHoldings.
 wire::Account Daemon::accountOf(const Address& address) const {
-    const Engine& e = node_->engine();
+    const Engine& e = engine();
     wire::Account a;
     a.address = address;
     a.height = e.height();
@@ -1192,7 +2050,7 @@ void Daemon::onPublicFrame(PublicConn& pc, Client& c, std::uint64_t now) {
 // A refusal an honest client can run into (it raced a decision, or the mempool is full): no violation.
 bool Daemon::stale(const consensus::Message& m, const std::string& error) const {
     if (error.rfind("busy", 0) == 0) return true;
-    const Engine& e = node_->engine();
+    const Engine& e = engine();
     return std::visit(
         [&](const auto& x) -> bool {
             using T = std::decay_t<decltype(x)>;
@@ -1213,9 +2071,9 @@ bool Daemon::stale(const consensus::Message& m, const std::string& error) const 
 // it accepted from its own public port, never what a peer relayed to it, so with every pair linked one
 // hop reaches all. The set of relayed hashes is cleared at every new block.
 void Daemon::relay(const consensus::Message& m, const Hash256& h, std::vector<Outgoing>& out) {
-    if (node_->engine().height() != relayed_height_ || relayed_.size() >= kRelayRemembered) {
+    if (engine().height() != relayed_height_ || relayed_.size() >= kRelayRemembered) {
         relayed_.clear();
-        relayed_height_ = node_->engine().height();
+        relayed_height_ = engine().height();
     }
     if (!relayed_.insert(h).second) {
         ++ps_.relay_skipped;
@@ -1231,7 +2089,7 @@ void Daemon::releasePending() {
     bool any = false;
     for (const auto& [ip, c] : clients_) any = any || !c.pending.empty();
     if (!any) return;
-    const std::set<Hash256> live = node_->engine().mempoolHashes();
+    const std::set<Hash256> live = engine().mempoolHashes();
     for (auto& [ip, c] : clients_)
         ps_.released += std::erase_if(c.pending, [&](const Hash256& h) { return live.count(h) == 0; });
 }
@@ -1258,7 +2116,7 @@ void Daemon::processPublic() {
         const std::uint64_t now = nowMs();
         if (checked >= config_.public_checks_per_turn) { ++ps_.turns_cut_count; break; }
         if (now - start >= config_.public_check_ms) { ++ps_.turns_cut_time; break; }
-        if (const auto d = node_->nextDeadline(); d && *d <= now) { ++ps_.turns_deferred; break; }
+        if (const auto d = node_ ? node_->nextDeadline() : std::nullopt; d && *d <= now) { ++ps_.turns_deferred; break; }
         if (checked > 0 && linksWaiting()) { ++ps_.turns_yielded; break; }
         auto it = public_queue_.upper_bound(rr_cursor_);
         if (it == public_queue_.end()) it = public_queue_.begin();
@@ -1289,6 +2147,15 @@ void Daemon::processPublic() {
             replyPublic(pc, accountOf(std::get<wire::AccountRequest>(m).address));
             continue;
         }
+        if (mode_ == Mode::Follow) {  // A3.2 N4: a follower forwards submissions to its upstream validator
+            forward(pc, q);
+            continue;
+        }
+        if (!node_) {
+            ++ps_.busy;
+            result(pc, q.hash, wire::ResultCode::Busy, "busy: this validator is catching up by block files");
+            continue;
+        }
         const consensus::Message cm = *toConsensus(m);
         switch (node_->submit(cm, now, out, error)) {
         case Node::Submitted::Accepted:
@@ -1313,24 +2180,29 @@ void Daemon::processPublic() {
             break;
         }
     }
-    if (checked > 0) afterEvent(out);  // rule 4: a proposal the checks produced is saved before it leaves
+    if (checked > 0 && node_) afterEvent(out);  // rule 4: a proposal the checks produced is saved before it leaves
 }
 
 // ---------------------------------------------------------------- operator socket
 
 std::string Daemon::statusText() const {
     std::ostringstream s;
-    const Engine& e = node_->engine();
+    const Engine& e = engine();
+    const consensus::InstanceId instance = node_ ? node_->instance() : consensus::InstanceId{e.height() + 1, 0};
     s << "network: " << config_.network_id << "\n"
       << "build: " << buildCommit() << "\n"
       << "genesis: " << hex(genesis_hash_) << "\n"
+      << "mode: " << modeName() << "\n"
       << "key_id: " << key_id_ << "\n"
-      << "validator_index: " << (node_->selfIndex() ? std::to_string(*node_->selfIndex()) : "none") << "\n"
+      << "validator_index: " << (node_ && node_->selfIndex() ? std::to_string(*node_->selfIndex()) : "none") << "\n"
       << "height: " << e.height() << "\n"
       << "tip: " << hex(e.tip()) << "\n"
+      << "state_root: " << hex(e.stateRoot()) << "\n"  // live: with the open block's decided ranges
+      << "tip_state_root: " << (e.blocks().empty() ? std::string("?") : hex(e.blocks().back().header.state_root)) << "\n"
       << "accepted_frontier: " << e.acceptedFrontier().get_str() << "\n"
-      << "instance: " << node_->instance().h << " " << node_->instance().k << "\n"
-      << "round: " << node_->round() << "\n"
+      << "validators: " << e.validators().size() << "\n"
+      << "instance: " << instance.h << " " << instance.k << "\n"
+      << "round: " << (node_ ? node_->round() : 0) << "\n"
       << "decided_since_start: " << decided_ << "\n"
       << "state_writes: " << durable_.writes() << "\n"
       << "state_bytes: " << durable_.stateBytes() << "\n"
@@ -1350,6 +2222,31 @@ std::string Daemon::statusText() const {
           << " in=" << l->frames_in << " out=" << l->frames_out << "\n";
     }
     s << "links_ready: " << ready << "\n";
+    // A3.2 N4: catch-up, block files, seals, follower.
+    s << catchup_->statusText(nowMs())
+      << "catchups: " << catchups_ << "\n"
+      << "joins: " << joins_ << "\n"
+      << "seals: " << seals_.count() << "\n"
+      << "seal_writes: " << seal_writes_ << "\n"
+      << "blocks: " << (config_.blocks_listen ? config_.blocks_listen->text() : std::string("off")) << "\n"
+      << "blocks_connections_total: " << bs_.connections << "\n"
+      << "blocks_refused: " << bs_.refused << "\n"
+      << "blocks_requests: " << bs_.requests << "\n"
+      << "blocks_statuses: " << bs_.statuses << "\n"
+      << "blocks_chunks: " << bs_.chunks << "\n"
+      << "blocks_heights: " << bs_.heights << "\n"
+      << "blocks_bytes: " << bs_.bytes << "\n"
+      << "blocks_violations: " << bs_.violations << "\n"
+      << "blocks_backoffs: " << bs_.backoffs << "\n"
+      << "blocks_link_chunks: " << bs_.link_chunks << "\n";
+    if (mode_ == Mode::Follow)
+      s << "upstream: " << (config_.upstream ? config_.upstream->text() : std::string("none")) << " "
+        << (up_.fd >= 0 && !up_.connecting ? "connected" : "down") << "\n"
+        << "upstream_height: " << (upstream_status_ ? std::to_string(upstream_status_->height) : std::string("?")) << "\n"
+        << "forwarded: " << forwarded_total_ << "\n"
+        << "forward_results: " << forward_results_ << "\n"
+        << "forward_busy: " << forward_busy_ << "\n"
+        << "forward_waiting: " << forwarded_.size() << "\n";
     // A3.2 N3: the mempool (F9) and the public port.
     const auto& drops = e.mempoolDrops();
     s << "mempool: " << e.mempoolCount() << "\n"
@@ -1446,12 +2343,23 @@ void Daemon::loop() {
     std::vector<Link*> polled;
     while (!stop_ && !g_signal) {
         std::uint64_t now = nowMs();
-        if (const auto d = node_->nextDeadline(); d && *d <= now) {
-            std::vector<Outgoing> out;
-            node_->tick(now, out);
-            afterEvent(out);
+        if (node_) {
+            if (const auto d = node_->nextDeadline(); d && *d <= now) {
+                std::vector<Outgoing> out;
+                node_->tick(now, out);
+                afterEvent(out);
+            }
+            if (config_.dev_miner && now >= next_mine_) mine(now);
         }
-        if (config_.dev_miner && now >= next_mine_) mine(now);
+        // A3.2 N4: a validator in consensus watches its block peers' heights; one catching up joins once
+        // nobody is ahead; a follower keeps its upstream connection.
+        if (mode_ == Mode::Consensus) watchPeers(now);
+        else if (mode_ == Mode::CatchUp) tryJoin(now);
+        if (stop_) break;
+        if (mode_ == Mode::Follow) {
+            upstreamTick(now);
+            expireForwarded(now);
+        }
         for (std::size_t i = 0; i < dials_.size(); ++i)
             // One link per pair of validators: the one with the smaller key ID dials (the other accepts).
             if (!dials_[i].active && now >= dials_[i].next_attempt && key_id_ < dials_[i].peer.key_id) startDial(i, now);
@@ -1466,13 +2374,19 @@ void Daemon::loop() {
         for (auto& [id, pc] : public_)
             if (!pc->dead && now > pc->last_read && now - pc->last_read > config_.public_idle_ms) closePublic(*pc, "idle");
         std::erase_if(public_, [](const auto& entry) { return entry.second->dead; });
-        if (config_.public_listen) {
+        for (auto& [id, bc] : blocks_)
+            if (!bc->dead && !bc->request && bc->out.empty() && now > bc->last_read && now - bc->last_read > config_.blocks_idle_ms)
+                closeBlocks(*bc, "idle");
+        std::erase_if(blocks_, [](const auto& entry) { return entry.second->dead; });
+        {
             const std::uint64_t memory = 1000 * param(Param::PublicBackoffSeconds);
-            std::erase_if(clients_, [&](const auto& entry) {
+            auto forget = [&](const auto& entry) {
                 const Client& c = entry.second;
                 return c.connections == 0 && c.queued == 0 && c.pending.empty() && c.backoff_until <= now &&
                        now >= c.last_violation && now - c.last_violation > memory;
-            });
+            };
+            if (config_.public_listen) std::erase_if(clients_, forget);
+            std::erase_if(block_clients_, forget);
         }
         std::erase_if(control_clients_, [&](const ControlClient& c) {
             if (c.fd >= 0 && now - c.opened > 2000) ::close(c.fd);
@@ -1480,14 +2394,18 @@ void Daemon::loop() {
         });
 
         std::uint64_t wake = now + 500;
-        if (const auto d = node_->nextDeadline()) wake = std::min(wake, *d);
+        if (node_)
+            if (const auto d = node_->nextDeadline()) wake = std::min(wake, *d);
         if (public_queue_items_ > 0) wake = now;  // submissions wait for their check
-        if (config_.dev_miner) wake = std::min(wake, next_mine_);
+        if (config_.dev_miner && node_) wake = std::min(wake, next_mine_);
         for (const auto& d : dials_)
             if (!d.active && key_id_ < d.peer.key_id) wake = std::min(wake, d.next_attempt);
+        for (const auto& [id, bc] : blocks_)
+            if (!bc->dead && bc->request && bc->out.empty()) wake = now;  // requests wait to be served
+        if (mode_ == Mode::Follow && config_.upstream) wake = std::min(wake, up_.fd < 0 ? up_.next_attempt : now + 250);
         fds.clear();
         polled.clear();
-        fds.push_back({listen_fd_, POLLIN, 0});
+        fds.push_back({listen_fd_, POLLIN, 0});  // -1 for a follower: poll ignores it
         fds.push_back({control_fd_, POLLIN, 0});
         for (const auto& c : control_clients_) fds.push_back({c.fd, POLLIN, 0});
         const std::size_t first_link = fds.size();
@@ -1496,6 +2414,24 @@ void Daemon::loop() {
             if (l->state == Link::State::Connecting || !l->queue.empty()) events |= POLLOUT;
             fds.push_back({l->fd, events, 0});
             polled.push_back(l.get());
+        }
+        // A3.2 N4: the catch-up session, the follower's upstream, the block-file port.
+        const std::size_t first_catchup = fds.size();
+        catchup_->poll(fds, now, wake);
+        const std::size_t end_catchup = fds.size();
+        const std::size_t up_index = fds.size();
+        if (up_.fd >= 0) fds.push_back({up_.fd, static_cast<short>(POLLIN | (up_.connecting || !up_.out.empty() ? POLLOUT : 0)), 0});
+        const std::size_t first_blocks = fds.size();
+        std::vector<BlockConn*> blocks_polled;
+        if (blocks_fd_ >= 0) {
+            fds.push_back({blocks_fd_, POLLIN, 0});
+            for (auto& [id, bc] : blocks_) {
+                short events = 0;
+                if (!bc->request && bc->out.empty()) events |= POLLIN;
+                if (!bc->out.empty()) events |= POLLOUT;
+                fds.push_back({bc->fd, events, 0});
+                blocks_polled.push_back(bc.get());
+            }
         }
         // The public port after everything else (F13): its listener, then its connections. A client
         // whose byte bucket is empty is not polled for input until it refills.
@@ -1517,56 +2453,91 @@ void Daemon::loop() {
         const int timeout = wake > now ? static_cast<int>(wake - now) : 0;
         const int rc = ::poll(fds.data(), fds.size(), timeout);
         if (rc < 0 && errno != EINTR) throw std::runtime_error(std::string("poll: ") + std::strerror(errno));
+        now = nowMs();
+        if (rc > 0) {
+            if (fds[0].revents & POLLIN) accept(now);
+            if (fds[1].revents & POLLIN) {
+                for (;;) {
+                    const int fd = ::accept4(control_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                    if (fd < 0) break;
+                    control_clients_.push_back({fd, "", now});
+                }
+            }
+            for (std::size_t i = 2; i < first_link; ++i)
+                if (fds[i].revents)
+                    for (auto& c : control_clients_)
+                        if (c.fd == fds[i].fd) serveControl(c);
+            for (std::size_t i = 0; i < polled.size(); ++i) {
+                Link& l = *polled[i];
+                const short re = fds[first_link + i].revents;
+                if (l.dead || !re) continue;
+                if (l.state == Link::State::Connecting) {
+                    if (!(re & (POLLOUT | POLLERR | POLLHUP))) continue;
+                    int err = 0;
+                    socklen_t len = sizeof err;
+                    ::getsockopt(l.fd, SOL_SOCKET, SO_ERROR, &err, &len);
+                    if (err != 0) {
+                        Dial& d = dials_[static_cast<std::size_t>(l.dial)];
+                        if (d.failures++ % 20 == 0) logLine("connect " + l.remote + ": " + std::strerror(err));
+                        l.dead = true;
+                        ::close(l.fd);
+                        l.fd = -1;
+                        d.active = false;
+                        d.next_attempt = now + d.backoff;
+                        d.backoff = std::min(d.backoff * 2, kBackoffMaxMs);
+                        continue;
+                    }
+                    l.state = Link::State::Handshake;
+                    l.opened = now;
+                    sendHello(l);
+                    continue;
+                }
+                if (re & (POLLIN | POLLHUP | POLLERR)) readLink(l, now);
+                if (!l.dead && (re & POLLOUT)) flush(l, now);
+            }
+        }
+        if (stop_) break;
+        // A3.2 N4: catch-up (verified heights are applied here, at most catchup_apply_ms per turn).
+        catchup_->serve(fds, first_catchup, end_catchup, now);
+        if (rc > 0 && up_.fd >= 0 && up_index < first_blocks && fds[up_index].fd == up_.fd) {
+            const short re = fds[up_index].revents;
+            if (up_.connecting && (re & (POLLOUT | POLLERR | POLLHUP))) {
+                int err = 0;
+                socklen_t len = sizeof err;
+                ::getsockopt(up_.fd, SOL_SOCKET, SO_ERROR, &err, &len);
+                if (err != 0) closeUpstream(std::string("connect: ") + std::strerror(err), now);
+                else {
+                    up_.connecting = false;
+                    logLine("upstream " + config_.upstream->text() + " connected");
+                }
+            } else {
+                if (re & POLLOUT) flushUpstream(now);
+                if (up_.fd >= 0 && (re & (POLLIN | POLLHUP | POLLERR))) readUpstream(now);
+            }
+        }
+        if (blocks_fd_ >= 0) {
+            if (rc > 0) {
+                for (std::size_t i = 0; i < blocks_polled.size(); ++i) {
+                    BlockConn& bc = *blocks_polled[i];
+                    const short re = fds[first_blocks + 1 + i].revents;
+                    if (bc.dead || !re) continue;
+                    if (re & POLLOUT) flushBlocks(bc);
+                    if (!bc.dead && (re & (POLLIN | POLLHUP | POLLERR))) readBlocks(bc, now);
+                }
+                if (fds[first_blocks].revents & POLLIN) acceptBlocks(now);
+            }
+            serveBlocks(now);
+        }
+        if (public_fd_ < 0) continue;
         if (rc <= 0) {
             if (public_queue_items_ > 0) processPublic();  // it stops at a due consensus deadline itself
             continue;
         }
-        now = nowMs();
-        if (fds[0].revents & POLLIN) accept(now);
-        if (fds[1].revents & POLLIN) {
-            for (;;) {
-                const int fd = ::accept4(control_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
-                if (fd < 0) break;
-                control_clients_.push_back({fd, "", now});
-            }
-        }
-        for (std::size_t i = 2; i < first_link; ++i)
-            if (fds[i].revents)
-                for (auto& c : control_clients_)
-                    if (c.fd == fds[i].fd) serveControl(c);
-        for (std::size_t i = 0; i < polled.size(); ++i) {
-            Link& l = *polled[i];
-            const short re = fds[first_link + i].revents;
-            if (l.dead || !re) continue;
-            if (l.state == Link::State::Connecting) {
-                if (!(re & (POLLOUT | POLLERR | POLLHUP))) continue;
-                int err = 0;
-                socklen_t len = sizeof err;
-                ::getsockopt(l.fd, SOL_SOCKET, SO_ERROR, &err, &len);
-                if (err != 0) {
-                    Dial& d = dials_[static_cast<std::size_t>(l.dial)];
-                    if (d.failures++ % 20 == 0) logLine("connect " + l.remote + ": " + std::strerror(err));
-                    l.dead = true;
-                    ::close(l.fd);
-                    l.fd = -1;
-                    d.active = false;
-                    d.next_attempt = now + d.backoff;
-                    d.backoff = std::min(d.backoff * 2, kBackoffMaxMs);
-                    continue;
-                }
-                l.state = Link::State::Handshake;
-                l.opened = now;
-                sendHello(l);
-                continue;
-            }
-            if (re & (POLLIN | POLLHUP | POLLERR)) readLink(l, now);
-            if (!l.dead && (re & POLLOUT)) flush(l, now);
-        }
-        if (public_fd_ < 0) continue;
         // Public traffic only once validator links are served, and not at all in a turn where a consensus
         // deadline is already due (it is handled first in the next turn).
         now = nowMs();
-        if (const auto d = node_->nextDeadline(); d && *d <= now) continue;
+        if (node_)
+            if (const auto d = node_->nextDeadline(); d && *d <= now) continue;
         for (std::size_t i = 0; i < public_polled.size(); ++i) {
             PublicConn& pc = *public_polled[i];
             if (!pc.dead && (fds[first_public + 1 + i].revents & POLLOUT)) flushPublic(pc);
@@ -1599,15 +2570,18 @@ int Daemon::run() {
     }
     try {
         std::vector<Outgoing> out;
-        node_->start(nowMs(), out);
-        afterEvent(out);
+        if (node_) {
+            node_->start(nowMs(), out);
+            afterEvent(out);
+        }
         loop();
-        saveState();
+        if (node_) saveState();
     } catch (const std::exception& e) {
         logLine(std::string("fatal: ") + e.what());
         return 2;
     }
-    logLine("stopped height=" + std::to_string(node_->engine().height()) + " peak_rss_kb=" + std::to_string(rssKb("VmHWM:")));
+    logLine("stopped height=" + std::to_string(engine().height()) + " mode=" + modeName() +
+            " peak_rss_kb=" + std::to_string(rssKb("VmHWM:")));
     return 0;
 }
 

@@ -40,6 +40,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <algorithm>
+#include <deque>
 #include <atomic>
 #include <random>
 #include <thread>
@@ -233,6 +234,11 @@ struct NetOptions {
     bool public_port{false};
     std::map<Param, std::uint64_t> parameters;  // genesis starting values
     std::string extra;                          // more config lines, for every validator
+    // A3.2 N4: the public ports `public_offset` above the validator links (60 before N4), and with `blocks`
+    // block-file ports `blocks_offset` away, every validator naming the others as block peers.
+    int public_offset{60};
+    bool blocks{false};
+    int blocks_offset{-100};
 };
 
 struct Net {
@@ -298,7 +304,8 @@ struct Net {
     }
     std::uint16_t port(std::size_t i) const { return static_cast<std::uint16_t>(base + i); }
     // A3.2 N3: public ports 60 above the validator links (19400 and up in CTest).
-    std::uint16_t publicPort(std::size_t i) const { return static_cast<std::uint16_t>(base + 60 + i); }
+    std::uint16_t publicPort(std::size_t i) const { return static_cast<std::uint16_t>(base + options.public_offset + static_cast<int>(i)); }
+    std::uint16_t blocksPort(std::size_t i) const { return static_cast<std::uint16_t>(base + options.blocks_offset + static_cast<int>(i)); }
     client::Endpoint publicEndpoint(std::size_t i) const { return {"127.0.0.1", publicPort(i)}; }
     void writeConfig(std::size_t i, const std::string& extra = "") {
         std::ostringstream c;
@@ -309,6 +316,11 @@ struct Net {
         if (options.dev_miner) c << "dev_miner = on\n"
                                  << "dev_miner_period_ms = 200\n";
         if (options.public_port) c << "public_listen = 127.0.0.1:" << publicPort(i) << "\n";
+        if (options.blocks) {
+            c << "blocks_listen = 127.0.0.1:" << blocksPort(i) << "\n";
+            for (std::size_t j = 0; j < n; ++j)
+                if (j != i) c << "block_peer = 127.0.0.1:" << blocksPort(j) << "\n";
+        }
         c << options.extra;
         for (std::size_t j = 0; j < n; ++j)
             if (j != i) c << "peer = 127.0.0.1:" << port(j) << " " << ids[j] << "\n";
@@ -1778,6 +1790,747 @@ void mempoolTest() {
     std::cout << "net mempool: PASS (" << checks << " checks)\n";
 }
 
+// ================================================================ A3.2 N4: catch-up from block files, follower mode
+
+// Ports of an N4 test with base b (CTest: b = 19700, 19710, ...): validator links b..b+3, public ports
+// b+100.., block-file ports b-100.. (19600 and up); extra processes (a follower, a proxy) use offsets 5-9
+// within the same blocks of ten.
+NetOptions catchupNet(std::map<Param, std::uint64_t> parameters = {}, const std::string& extra = "") {
+    NetOptions o;
+    o.dev_miner = false;
+    o.public_port = true;
+    o.blocks = true;
+    o.public_offset = 100;
+    o.blocks_offset = -100;
+    o.parameters = std::move(parameters);
+    o.extra = extra;
+    return o;
+}
+
+struct Follower {
+    std::string name, dir, config, log;
+    Proc proc;
+    ~Follower() { killHard(proc); }  // also when a test fails: by the PID it started
+};
+
+struct KillOnExit {  // a miner started by a test is stopped by its PID when the test fails
+    Proc& proc;
+    ~KillOnExit() { killHard(proc); }
+};
+
+Follower makeFollower(const Net& net, const std::string& name, std::uint16_t public_port, const std::vector<std::uint16_t>& block_ports,
+                      std::optional<std::uint16_t> upstream, const std::string& extra = "") {
+    Follower f;
+    f.name = name;
+    f.dir = net.root + "/" + name;
+    f.config = net.root + "/" + name + ".conf";
+    f.log = net.root + "/" + name + ".log";
+    fs::create_directories(f.dir);
+    std::ostringstream c;
+    c << "network = " << net.network << "\n"
+      << "data_dir = " << f.dir << "\n"
+      << "genesis = " << net.genesis << "\n"
+      << "public_listen = 127.0.0.1:" << public_port << "\n"
+      << "catchup_poll_ms = 200\n";
+    for (auto p : block_ports) c << "block_peer = 127.0.0.1:" << p << "\n";
+    if (upstream) c << "upstream = 127.0.0.1:" << *upstream << "\n";
+    c << extra;
+    spit(f.config, c.str());
+    return f;
+}
+
+void startFollower(const Net& net, Follower& f) {
+    f.proc = spawn(net.binary, {"follow", "--config", f.config}, f.log);
+    const double until = seconds() + 60;
+    while (seconds() < until) {
+        if (const auto rc = exited(f.proc)) throw std::runtime_error(f.name + " exited at startup (" + std::to_string(*rc) + "):\n" + slurp(f.log));
+        if (!control(f.dir, "status").empty()) return;
+        sleepMs(50);
+    }
+    throw std::runtime_error(f.name + " did not start");
+}
+
+void stopFollower(Follower& f) {
+    control(f.dir, "stop");
+    require(waitExit(f.proc, 30) == 0, f.name + " stops cleanly on 'stop'");
+}
+
+// Polls a data directory's status until `pred` holds.
+bool waitStatus(const std::string& dir, Proc& p, double timeout_s, const std::function<bool(const std::map<std::string, std::string>&)>& pred,
+                const std::string& log) {
+    const double until = seconds() + timeout_s;
+    while (seconds() < until) {
+        if (exited(p)) throw std::runtime_error(dir + " died:\n" + slurp(log));
+        const auto s = control(dir, "status");
+        if (!s.empty() && pred(s)) return true;
+        sleepMs(50);
+    }
+    return false;
+}
+
+std::string field(const std::map<std::string, std::string>& s, const std::string& key) {
+    const auto it = s.find(key);
+    return it == s.end() ? "" : it->second;
+}
+
+// ---------------------------------------------------------------- a chain built in process
+
+// Builds a chain of `height` blocks for all of a network's validators at once, in this process: one Node
+// per validator data directory on its own Store, messages handed between them, the same files the
+// validator program writes (store, consensus.dat, certs.dat, seals.dat). Much faster than mining through
+// processes; the validators then start on these directories (restore) as after a clean stop.
+// `inject`, when given, is called once the chain reaches `inject_at`; what it returns is submitted to every
+// node (governance votes, for example).
+void buildChain(const Net& net, std::uint64_t height, std::size_t chunk = 1000,
+                const std::function<std::vector<consensus::Message>(const Engine&)>& inject = {}, std::uint64_t inject_at = 0) {
+    using namespace consensus;
+    const double t0 = seconds();
+    std::string error;
+    GenesisFile g;
+    require(readGenesisFile(net.genesis, g, error), "genesis: " + error);
+    const Policy policy = policyFor(g);
+    auto miner = newKey(error);
+    require(miner.has_value(), "miner key");
+    const std::size_t n = net.n;
+    std::vector<std::unique_ptr<Node>> nodes;
+    std::vector<DurableFile> files(n);
+    std::vector<SealFile> seals(n);
+    std::vector<std::optional<InstanceId>> sealed(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        KeyPair key;
+        require(readKeyFile(net.dirs[i] + "/consensus.key", key, error), "key: " + error);
+        const std::string chain = net.dirs[i] + "/chain";
+        fs::create_directories(chain);
+        auto e = Engine::open(chain, policy, g.genesis, error);
+        require(e.has_value(), "open: " + error);
+        nodes.push_back(std::make_unique<Node>(key.public_key, key.secret_key, std::move(*e), mldsa()));
+        bool found = true;
+        require(files[i].open(chain, policy.network_id, found, error) && !found, "a new chain directory: " + error);
+        require(seals[i].open(chain, error), "seals: " + error);
+    }
+    struct Item {
+        std::uint32_t to, from;
+        Message m;
+    };
+    std::deque<Item> q;
+    auto push = [&](std::uint32_t from, std::vector<Outgoing>& out) {
+        for (auto& o : out) {
+            if (o.to) q.push_back({*o.to, from, o.message});
+            else
+                for (std::uint32_t j = 0; j < n; ++j)
+                    if (j != from) q.push_back({j, from, o.message});
+        }
+        out.clear();
+    };
+    auto writeSeals = [&](std::size_t i) {
+        const auto& d = nodes[i]->decisions();
+        for (auto it = sealed[i] ? d.upper_bound(*sealed[i]) : d.begin(); it != d.end(); ++it) {
+            sealed[i] = it->first;
+            if (it->second.value.kind != Value::Kind::Prime) continue;
+            if (seals[i].last() && it->first.h <= *seals[i].last()) continue;
+            require(seals[i].append(it->first.h, Seal{it->second.certificate, it->second.value.prime, it->second.value.previous}, error),
+                    "seal: " + error);
+        }
+    };
+    std::uint64_t now = 1000;
+    std::vector<Outgoing> out;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        nodes[i]->start(now, out);
+        push(i, out);
+    }
+    std::pair<Hash256, std::string> mined{};
+    auto lowest = [&] {
+        std::uint64_t h = UINT64_MAX;
+        for (const auto& node : nodes) h = std::min(h, node->engine().height());
+        return h;
+    };
+    std::uint64_t idle = 0;
+    bool injected = !inject;
+    while (lowest() < height) {
+        if (!injected && lowest() >= inject_at) {
+            injected = true;
+            for (const auto& m : inject(nodes[0]->engine()))
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    nodes[i]->submit(m, now, out, error);
+                    push(i, out);
+                }
+        }
+        if (q.empty()) {
+            const Engine& e = nodes[0]->engine();
+            const std::pair<Hash256, std::string> key{e.tip(), e.acceptedFrontier().get_str()};
+            if (key != mined) {
+                mined = key;
+                const mining::ChainView view{net.network, e.tip(), e.chainFrontier(), e.acceptedFrontier()};
+                const auto work = mining::nextWork(view, miner->public_key, miner->secret_key, chunk, error);
+                require(work.has_value(), "mining: " + error);
+                const Message m = std::visit([](const auto& x) { return Message(x); }, *work);
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    nodes[i]->submit(m, now, out, error);
+                    push(i, out);
+                }
+                continue;
+            }
+            std::optional<std::uint64_t> due;
+            for (const auto& node : nodes)
+                if (const auto d = node->nextDeadline(); d && (!due || *d < *due)) due = *d;
+            now = std::max(now + 1, due.value_or(now + 100));
+            for (std::uint32_t i = 0; i < n; ++i) {
+                nodes[i]->tick(now, out);
+                push(i, out);
+            }
+            require(++idle < 1000000, "the in-process chain makes progress");
+            continue;
+        }
+        Item it = std::move(q.front());
+        q.pop_front();
+        nodes[it.to]->receive(it.m, it.from, now, out);
+        push(it.to, out);
+        writeSeals(it.to);
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        writeSeals(i);
+        const auto& certs = nodes[i]->certificates();
+        require(seals[i].compact([&](std::uint64_t h) {
+            const auto c = certs.lower_bound({h, 0});
+            return c != certs.end() && c->first.h == h;
+        }, error), "compact: " + error);
+        require(files[i].save(nodes[i]->durable(), error), "save: " + error);
+    }
+    std::cout << "  built a chain of " << lowest() << " blocks for " << n << " validators in process in " << seconds() - t0 << " s\n";
+}
+
+// ---------------------------------------------------------------- catchup: a fresh node from genesis (F18)
+
+void catchupGenesisTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n4", 3, catchupNet());
+    buildChain(net, 300);
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    // The network goes on, mined over the public ports, while a fresh follower syncs from genesis.
+    Proc miner = startMiner(net, newMinerKey(net, "miner"), "miner", {0, 1, 2}, "127.0.0.2");
+    KillOnExit miner_guard{miner};
+    require(net.waitHeight(305, 180, allOf(net)), "the three validators go on from the chain built in process");
+    Follower f = makeFollower(net, "fresh", static_cast<std::uint16_t>(base + 105),
+                              {net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)}, std::nullopt);
+    const double s0 = seconds();
+    startFollower(net, f);
+    require(waitStatus(f.dir, f.proc, 180, [&](const auto& s) { return num(s, "height") >= 305; }, f.log),
+            "a fresh node syncs from genesis from three running validators (F18)");
+    const double synced = seconds() - s0;
+    stopProc(miner);
+    // Once the chain stops, every one is at the same height with the same tip and state root.
+    std::uint64_t h = 0;
+    require(net.agree(allOf(net), 60, h), "the validators agree");
+    require(waitStatus(f.dir, f.proc, 60, [&](const auto& s) { return num(s, "height") == h; }, f.log), "the fresh node reaches the tip");
+    const auto fs_ = control(f.dir, "status");
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto s = net.status(i);
+        require(num(s, "height") == h && field(s, "tip") == field(fs_, "tip") && field(s, "tip_state_root") == field(fs_, "state_root"),
+                "the fresh node's state root equals validator " + std::to_string(i) + "'s");
+        require(num(s, "blocks_chunks") + num(s, "blocks_statuses") > 0 || i > 0, "validator 0 served block files");
+    }
+    require(num(fs_, "catchup_bad_peers") == 0 && num(fs_, "catchup_applied") >= h - 2, "every height applied, no bad peer");
+    const Usage u = usageOf(f.proc.pid);
+    std::cout << "  fresh node: " << h << " heights in " << synced << " s (with the network running), peak RSS " << u.peak_kb / 1024.0
+              << " MB, seals verified " << num(fs_, "catchup_seals_verified") << ", state root " << field(fs_, "state_root").substr(0, 16) << "\n";
+    stopFollower(f);
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net catchup (from genesis): PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
+}
+
+// ---------------------------------------------------------------- catchup_behind: far behind the window, then consensus
+
+// K = 10, W = 20 (parameters 14): a validator that missed 100 blocks is far outside the decision window.
+std::map<Param, std::uint64_t> smallRetention() { return {{Param::CheckpointInterval, 10}, {Param::CertificateWindow, 20}}; }
+
+void catchupBehindTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n4", 3, catchupNet(smallRetention()));
+    buildChain(net, 120);
+    // Validator 2 lost its chain: it starts again from genesis with its keys (a fresh node in the set).
+    fs::remove_all(net.dirs[2] + "/chain");
+    net.start(0);
+    net.start(1);
+    Proc miner = startMiner(net, newMinerKey(net, "miner"), "miner", {0, 1, 2}, "127.0.0.2");
+    KillOnExit miner_guard{miner};
+    require(net.waitHeight(124, 120, {0, 1}), "validators 0 and 1 go on (quorum 2 of 3)");
+    net.start(2);
+    require(waitStatus(net.dirs[2], net.procs[2], 180, [](const auto& s) { return field(s, "mode") == "consensus" && num(s, "joins") >= 1; },
+                       net.log(2)),
+            "validator 2 catches up from far behind the decision window and joins consensus");
+    const std::string log2 = slurp(net.log(2));
+    require(log2.find("leaving consensus to catch up by block files") != std::string::npos, "it caught up by block files");
+    require(log2.find("joined consensus at height") != std::string::npos, "it logs joining");
+    std::uint64_t h = 0;
+    require(net.waitHeight(num(net.status(0), "height") + 3, 120, allOf(net)), "all three decide blocks again");
+    // It takes part: with validator 0 stopped, 1 and 2 (a quorum only together) still decide blocks.
+    net.stop(0);
+    const std::uint64_t at = std::max(num(net.status(1), "height"), num(net.status(2), "height"));
+    require(net.waitHeight(at + 5, 180, {1, 2}), "validators 1 and 2 decide without validator 0: validator 2 votes");
+    stopProc(miner);
+    require(net.agree({1, 2}, 60, h), "validators 1 and 2 agree on the tip");
+    const auto s1 = net.status(1), s2 = net.status(2);
+    require(field(s1, "tip_state_root") == field(s2, "tip_state_root"), "and on the state root");
+    // K = 10: outside the window only every tenth height has a seal; the others were vouched for by the
+    // hash chain to the next seal.
+    require(num(s2, "catchup_seals_verified") * 3 < num(s2, "catchup_applied"), "most heights were verified through the hash chain");
+    std::cout << "  validator 2: from genesis to height " << at << " by block files, joined, decided with validator 1 alone up to " << h
+              << " (applied " << num(s2, "catchup_applied") << ", seals verified " << num(s2, "catchup_seals_verified") << ")\n";
+    net.stop(1);
+    net.stop(2);
+    std::cout << "net catchup (far behind, then consensus): PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
+}
+
+// ---------------------------------------------------------------- catchup_resume: killed mid-sync
+
+void catchupResumeTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n4", 3, catchupNet(smallRetention()));
+    buildChain(net, 600);
+    fs::remove_all(net.dirs[2] + "/chain");
+    // Small requests, so the sync takes long enough to be interrupted.
+    net.writeConfig(2, "catchup_batch = 4\ncatchup_apply_ms = 1\n");
+    net.start(0);
+    net.start(1);
+    net.start(2);
+    std::uint64_t killed_at = 0;
+    const double until = seconds() + 120;
+    while (seconds() < until) {
+        const auto s = net.status(2);
+        const std::uint64_t h = num(s, "height");
+        if (h >= 100 && h < 550) {
+            net.kill(2);
+            killed_at = h;
+            break;
+        }
+        sleepMs(5);
+    }
+    require(killed_at > 0, "validator 2 was killed in the middle of its sync (height " + std::to_string(killed_at) + ")");
+    net.start(2);
+    const auto s = net.status(2);
+    require(num(s, "height") >= killed_at, "after the restart the store keeps the heights applied before the kill");
+    require(slurp(net.log(2)).find("catching-up (resumed from the store)") != std::string::npos, "it resumes the catch-up from its store");
+    require(waitStatus(net.dirs[2], net.procs[2], 180, [](const auto& st) { return field(st, "mode") == "consensus"; }, net.log(2)),
+            "it completes the sync and joins consensus");
+    const auto s2 = net.status(2), s0 = net.status(0);
+    require(num(s2, "catchup_applied") <= 600 - killed_at + 5, "the restart did not apply the heights before the kill again (" +
+                                                                   std::to_string(num(s2, "catchup_applied")) + " applied)");
+    require(num(s2, "height") == num(s0, "height") && field(s2, "tip") == field(s0, "tip") &&
+                field(s2, "tip_state_root") == field(s0, "tip_state_root"),
+            "same tip and state root");
+    std::cout << "  killed at height " << killed_at << ", resumed, applied " << num(s2, "catchup_applied") << " more\n";
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net catchup (resume after a kill): PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
+}
+
+// ---------------------------------------------------------------- catchup_badpeer: a proxy that corrupts chunks
+
+// Relays a block-file connection to a real validator and corrupts the BLOCKS_CHUNKs it passes on: "hash"
+// changes a block header (the hash chain or the seal breaks), "cert" a seal's signature, "math" a divisor
+// of a range (the header and seal are intact; the block no longer matches them).
+struct Proxy {
+    std::string mode, network;
+    std::uint16_t port{0}, upstream{0};
+    std::atomic<bool> stop{false};
+    std::atomic<int> corrupted{0}, connections{0};
+    std::thread thread;
+    int listen_fd{-1};
+
+    void start() {
+        listen_fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        const int one = 1;
+        ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        require(::bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0 && ::listen(listen_fd, 8) == 0, "proxy listens");
+        thread = std::thread([this] { run(); });
+    }
+    ~Proxy() {
+        stop = true;
+        if (thread.joinable()) thread.join();
+        if (listen_fd >= 0) ::close(listen_fd);
+    }
+    bool mutate(wire::BlocksChunk& c) {
+        for (auto& item : c.items) {
+            if (mode == "hash") {
+                item.block.header.state_root[0] ^= 1;
+                return true;
+            }
+            if (mode == "cert" && item.seal && !item.seal->certificate.signatures.empty()) {
+                item.seal->certificate.signatures[0][10] ^= 1;
+                return true;
+            }
+            if (mode == "math")
+                for (auto& r : item.block.ranges)
+                    if (!r.divisors.empty()) {
+                        r.divisors[0] += 1;
+                        return true;
+                    }
+        }
+        return false;
+    }
+    void relay(int client) {
+        const int server = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(upstream);
+        ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (::connect(server, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) { ::close(server); return; }
+        const wire::Context context = wire::makeContext(network, wire::kBlockFiles, defaultParameters());
+        Bytes from_server;
+        std::uint8_t buffer[1 << 16];
+        while (!stop) {
+            pollfd p[2] = {{client, POLLIN, 0}, {server, POLLIN, 0}};
+            if (::poll(p, 2, 100) <= 0) continue;
+            if (p[0].revents) {
+                const ssize_t n = ::recv(client, buffer, sizeof buffer, 0);
+                if (n <= 0) break;
+                sendAll(server, Bytes(buffer, buffer + n));
+            }
+            if (p[1].revents) {
+                const ssize_t n = ::recv(server, buffer, sizeof buffer, 0);
+                if (n <= 0) break;
+                from_server.insert(from_server.end(), buffer, buffer + n);
+                while (from_server.size() >= 4) {
+                    const std::uint32_t len = (std::uint32_t(from_server[0]) << 24) | (std::uint32_t(from_server[1]) << 16) |
+                                              (std::uint32_t(from_server[2]) << 8) | from_server[3];
+                    if (from_server.size() < 4 + len) break;
+                    Bytes frame(from_server.begin(), from_server.begin() + 4 + len);
+                    from_server.erase(from_server.begin(), from_server.begin() + 4 + len);
+                    wire::Message m;
+                    std::string error;
+                    if (wire::decodeFrame(frame, context, m, error) == wire::Refusal::None)
+                        if (auto* c = std::get_if<wire::BlocksChunk>(&m); c && mutate(*c)) {
+                            ++corrupted;
+                            Bytes again;
+                            if (wire::encodeFrame(m, context, again, error)) frame = std::move(again);
+                        }
+                    sendAll(client, frame);
+                }
+            }
+        }
+        ::close(server);
+    }
+    void run() {
+        while (!stop) {
+            pollfd p{listen_fd, POLLIN, 0};
+            if (::poll(&p, 1, 100) <= 0) continue;
+            const int client = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+            if (client < 0) continue;
+            ++connections;
+            relay(client);
+            ::close(client);
+        }
+    }
+};
+
+void catchupBadPeerTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n4", 3, catchupNet(smallRetention()));
+    buildChain(net, 80);
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    int k = 0;
+    for (const std::string mode : {"hash", "cert", "math"}) {
+        Proxy proxy;
+        proxy.mode = mode;
+        proxy.network = net.network;
+        proxy.port = static_cast<std::uint16_t>(base - 100 + 6 + k);
+        proxy.upstream = net.blocksPort(0);
+        proxy.start();
+        // The proxy is the first block peer, so it is asked first.
+        Follower f = makeFollower(net, "bad-" + mode, static_cast<std::uint16_t>(base + 105 + k),
+                                  {proxy.port, net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)}, std::nullopt);
+        ++k;
+        startFollower(net, f);
+        require(waitStatus(f.dir, f.proc, 120, [&](const auto& s) { return num(s, "height") >= 80; }, f.log),
+                "sync completes despite a peer serving bad blocks (" + mode + ")");
+        const auto s = control(f.dir, "status"), v = net.status(0);
+        const std::string log = slurp(f.log);
+        require(proxy.corrupted > 0, "the proxy corrupted chunks (" + mode + ")");
+        require(num(s, "catchup_bad_peers") >= 1 && log.find("dropped peer 127.0.0.1:" + std::to_string(proxy.port)) != std::string::npos,
+                "the peer serving a bad block is dropped (" + mode + ")");
+        require(num(s, "height") == num(v, "height") && field(s, "state_root") == field(v, "tip_state_root"),
+                "and the chain from the other peers is the validators' (" + mode + ")");
+        const auto at = log.find("served a bad block: ");
+        std::cout << "  " << mode << ": " << proxy.corrupted << " chunks corrupted; " << log.substr(at, log.find('\n', at) - at) << "\n";
+        stopFollower(f);
+    }
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net catchup (bad peers dropped): PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
+}
+
+// ---------------------------------------------------------------- catchup_rollback: a local uncertified, conflicting block (F6)
+
+void catchupRollbackTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n4", 3, catchupNet());
+    buildChain(net, 30);
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    Follower f = makeFollower(net, "forked", static_cast<std::uint16_t>(base + 105), {net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)},
+                              std::nullopt);
+    startFollower(net, f);
+    require(waitStatus(f.dir, f.proc, 60, [](const auto& s) { return num(s, "height") >= 30; }, f.log), "the follower syncs");
+    stopFollower(f);
+    // Two blocks sealed locally, by nobody's certificate, on top of the follower's chain.
+    std::uint64_t local_height = 0;
+    std::string local_tip;
+    {
+        std::string error;
+        GenesisFile g;
+        require(readGenesisFile(net.genesis, g, error), "genesis");
+        auto e = Engine::open(f.dir + "/chain", policyFor(g), g.genesis, error);
+        require(e.has_value(), "open the follower's store: " + error);
+        auto key = newKey(error);
+        const std::uint64_t start = e->height();
+        while (e->height() < start + 2) {
+            const mining::ChainView view{net.network, e->tip(), e->chainFrontier(), e->acceptedFrontier()};
+            const auto work = mining::nextWork(view, key->public_key, key->secret_key, 1000, error);
+            require(work.has_value(), "local mining: " + error);
+            if (const auto* r = std::get_if<RangeSubmission>(&*work)) {
+                require(e->submitRange(*r, error) && e->decideNextRange().has_value(), "a local range: " + error);
+            } else {
+                require(e->closeBlock(std::get<PrimeSubmission>(*work), error).has_value(), "a local block: " + error);
+            }
+        }
+        local_height = e->height();
+        local_tip = hex(e->tip());
+    }
+    // Meanwhile the validators go on, mined by the reference miner.
+    Proc miner = startMiner(net, newMinerKey(net, "miner"), "miner", {0, 1, 2}, "127.0.0.2");
+    KillOnExit miner_guard{miner};
+    require(net.waitHeight(local_height + 4, 120, allOf(net)), "the validators go past the local blocks");
+    stopProc(miner);
+    std::uint64_t h = 0;
+    require(net.agree(allOf(net), 60, h), "the validators agree");
+    startFollower(net, f);
+    require(waitStatus(f.dir, f.proc, 120, [&](const auto& s) { return num(s, "height") == h && num(s, "catchup_rollbacks") >= 1; }, f.log),
+            "the local blocks are rolled back and the certified chain is followed (F6)");
+    const auto s = control(f.dir, "status"), v = net.status(0);
+    require(field(s, "tip") == field(v, "tip") && field(s, "state_root") == field(v, "tip_state_root"),
+            "the follower's chain is the validators' (tip " + field(s, "tip") + " / " + field(v, "tip") + ", state root " +
+                field(s, "state_root") + " / " + field(v, "tip_state_root") + ")");
+    const std::string log = slurp(f.log);
+    require(log.find("rollback: the local blocks") != std::string::npos, "the rollback is logged");
+    bool archived = false;
+    for (const auto& entry : fs::directory_iterator(f.dir))
+        archived |= entry.path().filename().string().rfind("chain.rolledback-", 0) == 0;
+    require(archived, "the rolled-back store is kept for the operator (chain.rolledback-*)");
+    std::cout << "  local uncertified blocks up to " << local_height << " (tip " << local_tip.substr(0, 16) << ") rolled back; follower at "
+              << h << " with the validators' tip\n";
+    stopFollower(f);
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net catchup (rollback of conflicting local blocks): PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
+}
+
+// ---------------------------------------------------------------- catchup_maximal: a block of 1,000 ranges in one frame
+
+void catchupMaximalTest() {
+    const double t0 = seconds();
+    using namespace consensus;
+    const ParameterValues values = defaultParameters();
+    const std::string network = "test-n4-maximal";
+    // 1,000 ranges ([73]) of 1,024 composites ([3]) each, every divisor 32 bytes (the largest smallest
+    // prime factor of a 64-byte integer): about 34 MB, twice [72].
+    Block b;
+    b.header.network_id = network;
+    b.header.height = 3;
+    Integer big = 1;
+    big <<= 255;
+    big += 12345;
+    for (int i = 0; i < 1000; ++i) {
+        AcceptedRange r;
+        r.provider = "pcn1maximal";
+        r.accepted_start = big;
+        r.end = big + 1023;
+        r.divisors.assign(1024, big);
+        b.ranges.push_back(std::move(r));
+    }
+    AcceptedPrime prime;
+    prime.prime = 5;
+    prime.witness = 2;
+    prime.provider = "pcn1maximal";
+    b.prime = prime;
+    wire::BlocksChunk chunk;
+    chunk.from_height = 3;
+    chunk.items.push_back({std::move(b), std::nullopt, std::nullopt});
+    const Bytes body = wire::encodeBody(chunk);
+    const std::uint64_t limit = wire::maxHeightBytes(values);
+    const auto v72 = static_cast<std::uint64_t>(values.at(static_cast<std::uint32_t>(Param::ValidatorMessageBytes)));
+    std::cout << "  maximal height: " << body.size() << " bytes; [72] = " << v72 << "; block-file chunk limit = " << limit << "\n";
+    require(body.size() > v72, "a block of 1,000 ranges exceeds the validator message limit [72]");
+    require(body.size() <= limit, "and fits the block-file chunk limit derived from the parameters");
+    const wire::Context b_side = wire::makeContext(network, wire::kBlockFiles, values);
+    const wire::Context v_side = wire::makeContext(network, wire::kValidatorLink, values);
+    Bytes frame, refused;
+    std::string error;
+    require(!wire::frameBody(wire::Type::BlocksChunk, body, v_side, refused, error), "a validator link refuses it ([72])");
+    require(wire::frameBody(wire::Type::BlocksChunk, body, b_side, frame, error), "the block-file side frames it: " + error);
+    // Through a socket, read as the catch-up client reads: 4 bytes, the header, then the body.
+    int sv[2];
+    require(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+    std::thread writer([&] { sendAll(sv[0], frame); ::close(sv[0]); });
+    auto readExactly = [&](std::uint8_t* out, std::size_t n) {
+        std::size_t got = 0;
+        while (got < n) {
+            const ssize_t r = ::recv(sv[1], out + got, n - got, 0);
+            if (r <= 0) return false;
+            got += static_cast<std::size_t>(r);
+        }
+        return true;
+    };
+    std::uint8_t head[wire::kHeaderBytes];
+    std::uint32_t length = 0;
+    wire::Header header;
+    require(readExactly(head, 4) && wire::checkLength(head, b_side, length) == wire::Refusal::None, "length accepted");
+    require(readExactly(head + 4, wire::kHeaderTail) && wire::checkHeader(head, b_side, header) == wire::Refusal::None, "header accepted");
+    Bytes received(header.body_bytes);
+    require(readExactly(received.data(), received.size()), "body received");
+    writer.join();
+    ::close(sv[1]);
+    wire::Message m;
+    require(wire::decodeBody(header, received, b_side, m, error) == wire::Refusal::None, "the maximal chunk decodes: " + error);
+    const auto& got = std::get<wire::BlocksChunk>(m);
+    require(got.items.size() == 1 && got.items[0].block.ranges.size() == 1000 && encode(got.items[0].block) == encode(chunk.items[0].block),
+            "the maximal block arrives intact");
+    std::cout << "net catchup (maximal block): PASS (" << checks << " checks, " << seconds() - t0 << " s, frame " << frame.size() << " bytes)\n";
+}
+
+// ---------------------------------------------------------------- follow: a follower serving the reference miner
+
+void followTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n4", 3, catchupNet());
+    buildChain(net, 20);
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    const auto follower_port = static_cast<std::uint16_t>(base + 105);
+    Follower f = makeFollower(net, "follower", follower_port, {net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)}, net.publicPort(1));
+    startFollower(net, f);
+    require(waitStatus(f.dir, f.proc, 60, [](const auto& s) { return num(s, "height") >= 20; }, f.log), "the follower syncs");
+    // The reference miner talks only to the follower's local public port.
+    std::vector<std::string> args{"mine", "--network", net.network, "--key", newMinerKey(net, "miner"), "--bind", "127.0.0.2",
+                                  "--period-ms", "100", "--connect", "127.0.0.1:" + std::to_string(follower_port)};
+    Proc miner = spawn(g_miner, args, net.root + "/miner.log");
+    KillOnExit miner_guard{miner};
+    require(net.waitHeight(32, 240, allOf(net)), "blocks mined through the follower are decided by the validators");
+    require(waitStatus(f.dir, f.proc, 60, [&](const auto& s) { return num(s, "height") >= 32; }, f.log), "the follower follows new blocks");
+    stopProc(miner);
+    std::uint64_t h = 0;
+    require(net.agree(allOf(net), 60, h), "the validators agree");
+    require(waitStatus(f.dir, f.proc, 60, [&](const auto& s) { return num(s, "height") == h; }, f.log), "the follower reaches the tip");
+    const auto s = control(f.dir, "status"), v = net.status(1);
+    require(field(s, "state_root") == field(v, "tip_state_root") && field(s, "tip") == field(v, "tip"), "the follower's verified copy is the chain");
+    require(field(s, "mode") == "follow" && num(s, "forwarded") > 0 && num(s, "forward_results") > 0, "submissions were forwarded upstream");
+    const std::string mlog = slurp(net.root + "/miner.log");
+    require(mlog.find(": accepted") != std::string::npos, "the miner's submissions were accepted");
+    // Nothing reached validator 1 except through its public port; the miner never talked to a validator.
+    require(num(net.status(1), "public_accepted") > 0, "the upstream validator accepted the forwarded submissions");
+    const Usage u = usageOf(f.proc.pid);
+    std::cout << "  follower: height " << h << ", forwarded " << num(s, "forwarded") << " submissions, results " << num(s, "forward_results")
+              << ", peak RSS " << u.peak_kb / 1024.0 << " MB\n";
+    stopFollower(f);
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net follow: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
+}
+
+// ---------------------------------------------------------------- catchup_setchange: across a validator-set change
+
+void catchupSetChangeTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    auto parameters = smallRetention();
+    parameters[Param::GovernanceNotice] = 5;
+    Net net(binary, base, "test-n4", 3, catchupNet(parameters));
+    std::vector<KeyPair> keys(3);
+    std::string error;
+    for (std::size_t i = 0; i < 3; ++i) require(readKeyFile(net.dirs[i] + "/consensus.key", keys[i], error), "key: " + error);
+    // At height 40 validators 0 and 1 vote to remove validator 2 (A3-2): from then on {0, 1} sign.
+    std::uint64_t voted_at = 0;
+    auto inject = [&](const Engine& e) {
+        voted_at = e.height();
+        GovernanceProposal p;
+        p.network_id = net.network;
+        p.kind = GovernanceKind::ValidatorRemove;
+        p.remove_key_hash = sha3(keys[2].public_key);
+        p.effective_height = e.height() + 10;
+        p.expiry_height = e.height() + 60;
+        p.sequence = 1;
+        p.validator_set_digest = e.validatorSetDigest();
+        std::vector<consensus::Message> votes;
+        for (std::size_t v = 0; v < 2; ++v) {
+            GovernanceTx t;
+            t.kind = GovernanceTxKind::Vote;
+            t.proposal = p;
+            t.signer_key = keys[v].public_key;
+            std::string why;
+            t.signature = *crypto::signProtocolMessage(keys[v].secret_key, governanceSigningPayload(t), why);
+            votes.push_back(t);
+        }
+        return votes;
+    };
+    buildChain(net, 120, 1000, inject, 40);
+    // Validator 2 is no longer in the set (it would refuse to start); 0 and 1 serve block files.
+    net.start(0);
+    net.start(1);
+    require(num(net.status(0), "validators") == 2, "the set changed to two validators");
+    Follower f = makeFollower(net, "across", static_cast<std::uint16_t>(base + 105), {net.blocksPort(0), net.blocksPort(1)}, std::nullopt);
+    startFollower(net, f);
+    require(waitStatus(f.dir, f.proc, 120, [](const auto& s) { return num(s, "height") >= 120; }, f.log),
+            "a fresh node syncs across the validator-set change");
+    const auto s = control(f.dir, "status"), v = net.status(0);
+    require(num(s, "validators") == 2 && field(s, "tip") == field(v, "tip") && field(s, "state_root") == field(v, "tip_state_root"),
+            "it followed the change: the new set, the validators' tip and state root");
+    require(slurp(f.log).find("cannot verify") == std::string::npos && num(s, "catchup_bad_peers") == 0,
+            "every seal verified against the set active at its height");
+    std::cout << "  votes at height " << voted_at << ", the set changed to {0, 1}; follower synced 120 heights across it ("
+              << num(s, "catchup_seals_verified") << " seals verified)\n";
+    stopFollower(f);
+    net.stop(0);
+    net.stop(1);
+    std::cout << "net catchup (across a set change): PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
+}
+
+// ---------------------------------------------------------------- catchup_speed: a few thousand blocks
+
+void catchupSpeedTest(const std::string& binary, std::uint16_t base, std::uint64_t height) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-n4", 3, catchupNet());
+    buildChain(net, height);
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    std::uint64_t store_bytes = 0;
+    for (const auto& e : fs::directory_iterator(net.dirs[0] + "/chain")) store_bytes += fs::file_size(e.path());
+    // A follower from genesis.
+    Follower f = makeFollower(net, "speed", static_cast<std::uint16_t>(base + 105), {net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)},
+                              std::nullopt);
+    const double s0 = seconds();
+    startFollower(net, f);
+    require(waitStatus(f.dir, f.proc, 1200, [&](const auto& s) { return num(s, "height") >= height; }, f.log), "the follower syncs");
+    const double follow_s = seconds() - s0;
+    const auto fstat = control(f.dir, "status");
+    const Usage fu = usageOf(f.proc.pid);
+    stopFollower(f);
+    // A validator from genesis (its chain removed, its keys kept): catch-up, then it joins.
+    net.stop(2);
+    fs::remove_all(net.dirs[2] + "/chain");
+    const double v0 = seconds();
+    net.start(2);
+    require(waitStatus(net.dirs[2], net.procs[2], 1200, [](const auto& s) { return field(s, "mode") == "consensus" && num(s, "joins") >= 1; },
+                       net.log(2)),
+            "the validator syncs and joins");
+    const double validator_s = seconds() - v0;
+    const auto vstat = net.status(2);
+    const Usage vu = usageOf(net.procs[2].pid);
+    std::cout << "  chain: " << height << " blocks, " << store_bytes / 1024 << " KB in validator 0's chain directory\n"
+              << "  follower from genesis: " << follow_s << " s, " << static_cast<double>(height) / follow_s << " heights/s (apply "
+              << fstat.at("catchup_apply_s") << " s), " << num(fstat, "catchup_chunks") << " chunks, " << num(fstat, "catchup_bytes") / 1024
+              << " KB, seals verified " << num(fstat, "catchup_seals_verified") << ", peak RSS " << fu.peak_kb / 1024.0 << " MB\n"
+              << "  validator from genesis: " << validator_s << " s to join, " << static_cast<double>(height) / validator_s
+              << " heights/s (apply " << vstat.at("catchup_apply_s") << " s), seals verified " << num(vstat, "catchup_seals_verified")
+              << ", peak RSS " << vu.peak_kb / 1024.0 << " MB\n";
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net catchup (speed): PASS (" << checks << " checks, " << seconds() - t0 << " s)\n" << net.usageReport();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1789,6 +2542,10 @@ int main(int argc, char** argv) {
         }
         if (mode == "mempool") {
             mempoolTest();
+            return 0;
+        }
+        if (mode == "catchup_maximal") {
+            catchupMaximalTest();
             return 0;
         }
         if (argc != 4 && argc != 6)
@@ -1815,6 +2572,16 @@ int main(int argc, char** argv) {
         else if (mode == "conncaps") connCapsTest(binary, port);
         else if (mode == "backoff") backoffTest(binary, port);
         else if (mode == "wallet") walletTest(binary, port);
+        // A3.2 N4
+        else if (mode == "catchup") catchupGenesisTest(binary, port);
+        else if (mode == "catchup_behind") catchupBehindTest(binary, port);
+        else if (mode == "catchup_resume") catchupResumeTest(binary, port);
+        else if (mode == "catchup_badpeer") catchupBadPeerTest(binary, port);
+        else if (mode == "catchup_rollback") catchupRollbackTest(binary, port);
+        else if (mode == "catchup_setchange") catchupSetChangeTest(binary, port);
+        else if (mode == "follow") followTest(binary, port);
+        else if (mode == "catchup_speed")
+            catchupSpeedTest(binary, port, std::getenv("PCNEXT_SPEED_HEIGHT") ? std::strtoull(std::getenv("PCNEXT_SPEED_HEIGHT"), nullptr, 10) : 3000);
         else throw std::runtime_error("unknown mode " + mode);
         return 0;
     } catch (const std::exception& e) {

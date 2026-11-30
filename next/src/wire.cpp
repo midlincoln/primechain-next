@@ -47,7 +47,7 @@ const std::vector<TypeInfo> kTypes = {
     {Type::Hello, "HELLO", kValidatorLink, LimitSource::Fixed, kHelloBytes},
     {Type::Auth, "AUTH", kValidatorLink, LimitSource::Fixed, kAuthBytes},
     {Type::BlocksRequest, "BLOCKS_REQUEST", kChain, LimitSource::Fixed, 2 * kVarint},
-    {Type::BlocksChunk, "BLOCKS_CHUNK", kChain, LimitSource::ValidatorMessageBytes, 0},
+    {Type::BlocksChunk, "BLOCKS_CHUNK", kChain, LimitSource::ChunkBytes, 0},
     {Type::Range, "RANGE", kSubmission, LimitSource::MessageBytes, 0},
     {Type::Prime, "PRIME", kSubmission, LimitSource::MessageBytes, 0},
     {Type::Transfer, "TRANSFER", kSubmission, LimitSource::MessageBytes, 0},
@@ -160,8 +160,7 @@ struct BodyWriter {
         for (const auto& item : c.items) {
             w.bytes(encode(item.block));
             writeOptionalBytes(w, item.ring_batch ? std::optional<Bytes>(encode(*item.ring_batch)) : std::nullopt);
-            w.varint(item.certificates.size());
-            for (const auto& cert : item.certificates) w.bytes(consensus::encode(cert));
+            writeOptionalBytes(w, item.seal ? std::optional<Bytes>(consensus::encode(*item.seal)) : std::nullopt);
         }
     }
     void operator()(const StatusRequest&) const {}
@@ -243,6 +242,7 @@ bool ourNetwork(const Message& m, const std::string& n) {
                 for (const auto& item : x.items) {
                     if (item.block.header.network_id != n) return false;
                     if (item.ring_batch && item.ring_batch->network_id != n) return false;
+                    if (item.seal && item.seal->prime.network_id != n) return false;
                 }
                 return true;
             } else if constexpr (std::is_same_v<T, GovernanceTx>) return x.proposal.network_id == n;
@@ -335,8 +335,7 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
             ChainItem item;
             Bytes raw;
             std::string inner;
-            std::uint8_t has_batch = 0;
-            std::uint64_t certs = 0;
+            std::uint8_t has_batch = 0, has_seal = 0;
             if (!r.bytes(raw, body.size()) || !decode(raw, item.block, limits, inner)) return fail("bad block: " + inner);
             if (item.block.header.height != c.from_height + i) return fail("blocks in a chunk are not consecutive");
             if (!r.u8(has_batch) || has_batch > 1) return fail("bad ring batch flag");
@@ -345,13 +344,12 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
                 if (!r.bytes(raw, body.size()) || !decode(raw, batch, limits.max_text, inner)) return fail("bad ring batch: " + inner);
                 item.ring_batch = std::move(batch);
             }
-            if (!r.varint(certs) || certs > r.remaining()) return fail("bad certificate count");
-            for (std::uint64_t j = 0; j < certs; ++j) {
-                Certificate cert;
-                if (!r.bytes(raw, body.size()) || !consensus::decode(raw, cert, limits, inner))
-                    return fail("bad certificate: " + inner);
-                if (cert.id.h != item.block.header.height) return fail("certificate for another height");
-                item.certificates.push_back(std::move(cert));
+            if (!r.u8(has_seal) || has_seal > 1) return fail("bad seal flag");
+            if (has_seal) {
+                consensus::Seal seal;
+                if (!r.bytes(raw, body.size()) || !consensus::decode(raw, seal, limits, inner)) return fail("bad seal: " + inner);
+                if (seal.certificate.id.h != item.block.header.height) return fail("seal for another height");
+                item.seal = std::move(seal);
             }
             c.items.push_back(std::move(item));
         }
@@ -467,6 +465,10 @@ Context makeContext(const std::string& network_id, std::uint8_t side, const Para
         case LimitSource::MiningMessageBytes: limit = clamp32(param(values, Param::MiningMessageBytes)); break;
         case LimitSource::RevealBytes: limit = clamp32(param(values, Param::CertificateBytes) + kRevealOverhead); break;
         case LimitSource::ValidatorMessageBytes: limit = clamp32(param(values, Param::ValidatorMessageBytes)); break;
+        case LimitSource::ChunkBytes:  // A3.2 N4: a single valid height always fits a block-file frame
+            limit = side == kBlockFiles ? clamp32(std::max<u128>(param(values, Param::ValidatorMessageBytes), maxHeightBytes(values)))
+                                        : clamp32(param(values, Param::ValidatorMessageBytes));
+            break;
         }
         // The length field counts the rest of the header too; keep every limit representable.
         limit = std::min<std::uint32_t>(limit, 0xffffffffu - kHeaderTail);
@@ -477,6 +479,18 @@ Context makeContext(const std::string& network_id, std::uint8_t side, const Para
     c.decode_limits.max_block_items = static_cast<std::size_t>(std::min<u128>(param(values, Param::TransfersPerBlock), 1u << 20));
     c.decode_limits.max_block_ranges = static_cast<std::size_t>(std::min<u128>(param(values, Param::RangesPerBlock), 1u << 20));
     return c;
+}
+
+std::uint64_t maxHeightBytes(const ParameterValues& values) {
+    auto p = [&](Param id) { return static_cast<std::uint64_t>(std::min<u128>(param(values, id), u128(1) << 40)); };
+    const std::uint64_t integer = p(Param::MaxIntegerBytes) + kVarint;         // an integer with its length
+    const std::uint64_t range = 512 + p(Param::MaxRangeComposites) * integer;  // tag, provider, start, end, hash, divisors
+    const std::uint64_t ranges = p(Param::RangesPerBlock) * (range + kVarint);
+    const std::uint64_t keys = (p(Param::RangesPerBlock) + 1) * (kMaxNetworkId + kMaxKey + 64);
+    const std::uint64_t contents = p(Param::ValidatorMessageBytes);  // a valid prime value fits [72] - 64 KB
+    const std::uint64_t ring = p(Param::RingBatchBytes) + kVarint + 1;
+    const std::uint64_t seal = 1 + 3 * kVarint + 64 + p(Param::MessageBytes) + 2 * (kMaxCertificateBytes + kVarint);
+    return ranges + keys + contents + ring + seal + (64u << 10);  // header, prime, list counts, framing
 }
 
 ParameterValues transitionValues(const ParameterTable& table, std::uint64_t next_height) {
@@ -608,10 +622,25 @@ bool decodeValue(const Bytes& data, Value& out, const Limits& limits, std::strin
 }
 
 bool encodeFrame(const Message& message, const Context& context, Bytes& out, std::string& error) {
-    const Type type = typeOf(message);
+    return frameBody(typeOf(message), encodeBody(message), context, out, error);
+}
+
+Bytes encodeChunkBody(std::uint64_t from_height, const std::vector<RawChainItem>& items) {
+    Writer w;
+    w.varint(from_height);
+    w.varint(items.size());
+    for (const auto& item : items) {
+        w.bytes(item.block);
+        writeOptionalBytes(w, item.ring_batch);
+        writeOptionalBytes(w, item.seal);
+    }
+    return w.data();
+}
+
+bool frameBody(Type type, const Bytes& body, const Context& context, Bytes& out, std::string& error) {
     const TypeInfo* info = typeInfo(static_cast<std::uint8_t>(type));
+    if (!info) { error = "unknown type"; return false; }
     if (!(info->sides & context.side)) { error = std::string(info->name) + " is not sent on this side"; return false; }
-    const Bytes body = encodeBody(message);
     if (body.size() > context.limits.body[static_cast<std::uint8_t>(type)]) {
         error = std::string(info->name) + " exceeds its size limit";
         return false;

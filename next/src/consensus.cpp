@@ -150,6 +150,32 @@ Node Node::restore(Bytes consensus_public, Bytes consensus_secret, Engine engine
     return n;
 }
 
+Node Node::join(Bytes consensus_public, Bytes consensus_secret, Engine engine, const Joined& j, Crypto crypto,
+                std::optional<Timing> timing, std::optional<Retention> retention) {
+    Node n(std::move(consensus_public), std::move(consensus_secret), std::move(engine), std::move(crypto), timing, retention);
+    const std::uint64_t height = n.engine_.height();
+    n.certificates_ = j.certificates;
+    n.set_change_heights_ = j.set_change_heights;
+    if (j.tip) {
+        if (j.tip->id.h != height) throw std::runtime_error("join: the tip certificate is for another height");
+        if (j.tip_keys.empty()) throw std::runtime_error("join: no keys for the tip's validator set");
+        n.previous_id_ = j.tip->id;
+        n.previous_value_ = j.tip->value;
+        n.previous_keys_ = j.tip_keys;
+        n.previous_digest_ = j.tip_digest;
+        n.previous_candidates_.clear();
+        for (std::uint32_t i = 0; i < j.tip_keys.size(); ++i) n.previous_candidates_.push_back(i);
+        n.certificates_[j.tip->id] = *j.tip;
+    } else if (height > 2) {
+        throw std::runtime_error("join: a chain past genesis needs the certificate of its tip");
+    }
+    n.previous_ring_batch_ = false;  // the tip was sealed by a prime decision
+    n.id_ = {height + 1, 0};
+    n.loadInstanceContext();
+    n.prune();
+    return n;
+}
+
 // ---------------------------------------------------------------- instance context
 
 void Node::loadInstanceContext() {

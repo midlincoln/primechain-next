@@ -242,4 +242,80 @@ bool decode(const Bytes& data, Value& out, const Limits& limits, std::string& er
     return true;
 }
 
+// ---------------------------------------------------------------- seals (A3.2 N4)
+
+namespace {
+constexpr const char* kSealTag = "primechain-next/block-seal";
+}
+
+Value sealedValue(const Block& block, const Seal& seal) {
+    Value v;
+    v.kind = Value::Kind::Prime;
+    v.prime = seal.prime;
+    v.contents.transfers = block.transfers;
+    v.contents.governance = block.governance;
+    v.contents.ring_commits = block.ring_commits;
+    v.contents.ring_payees = block.ring_payees;
+    v.contents.header_hash = blockHash(block.header);
+    v.previous = seal.previous;
+    return v;
+}
+
+bool checkSeal(const Block& block, const Seal& seal, const std::vector<Bytes>& keys, const Hash256& set_digest,
+               const std::string& network_id, const Crypto& crypto, std::string& error) {
+    const std::string where = " (height " + std::to_string(block.header.height) + ")";
+    if (seal.certificate.id.h != block.header.height) { error = "the seal's certificate is for another height" + where; return false; }
+    if (!block.prime || seal.prime.network_id != network_id || submissionHash(seal.prime) != block.prime->submission_hash ||
+        seal.prime.prime != block.prime->prime) {
+        error = "the seal's closing prime is not the block's" + where;
+        return false;
+    }
+    if (block.header.validator_epoch_digest != set_digest) {
+        error = "the block names another validator set" + where;
+        return false;
+    }
+    if (valueHash(sealedValue(block, seal)) != seal.certificate.value) {
+        error = "the certificate signs another value than this block" + where;
+        return false;
+    }
+    if (!verifyCertificate(seal.certificate, keys, set_digest, network_id, crypto)) {
+        error = "the certificate does not verify against the validator set" + where;
+        return false;
+    }
+    return true;
+}
+
+Bytes encode(const Seal& s) {
+    Writer w;
+    w.text(kSealTag);
+    w.bytes(encode(s.certificate));
+    w.bytes(primechain::next::encode(s.prime));
+    w.u8(s.previous ? 1 : 0);
+    if (s.previous) w.bytes(encode(*s.previous));
+    return w.data();
+}
+
+bool decode(const Bytes& data, Seal& out, const Limits& limits, std::string& error) {
+    out = {};
+    Reader r(data, limits.max_integer_bytes);
+    std::string tag, inner;
+    Bytes raw;
+    std::uint8_t has_previous = 0;
+    auto fail = [&](const std::string& why) {
+        error = r.error().empty() ? why : why + ": " + r.error();
+        return false;
+    };
+    if (!r.text(tag, 64) || tag != kSealTag) return fail("not a block seal");
+    if (!r.bytes(raw, data.size()) || !decode(raw, out.certificate, limits, inner)) return fail("bad seal certificate: " + inner);
+    if (!r.bytes(raw, data.size()) || !primechain::next::decode(raw, out.prime, limits, inner)) return fail("bad seal prime: " + inner);
+    if (!r.u8(has_previous) || has_previous > 1) return fail("bad seal previous flag");
+    if (has_previous) {
+        Certificate c;
+        if (!r.bytes(raw, data.size()) || !decode(raw, c, limits, inner)) return fail("bad seal previous certificate: " + inner);
+        out.previous = std::move(c);
+    }
+    if (!r.done()) return fail("trailing bytes after seal");
+    return true;
+}
+
 }  // namespace primechain::next::consensus

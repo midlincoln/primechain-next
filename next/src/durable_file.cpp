@@ -452,3 +452,245 @@ bool DurableFile::save(const Durable& d, std::string& error) {
 }
 
 }  // namespace primechain::next::consensus
+
+// ---------------------------------------------------------------- A3.2 N4: seals and the catch-up marker
+
+namespace primechain::next::consensus {
+namespace {
+
+constexpr const char* kSealName = "seals.dat";
+constexpr const char* kMarkerName = "catchup.dat";
+constexpr char kMarkerMagic[8] = {'P', 'C', 'N', 'X', 'C', 'A', 'T', 'C'};
+constexpr std::size_t kMaxSealFrame = 1u << 26;
+
+Bytes sealFrame(std::uint64_t height, const Bytes& seal) {
+    Writer w;
+    w.varint(height);
+    w.bytes(seal);
+    Bytes frame;
+    putU64(frame, w.data().size());
+    const Hash256 lh = sha3(frame);
+    frame.insert(frame.end(), lh.begin(), lh.begin() + 8);
+    frame.insert(frame.end(), w.data().begin(), w.data().end());
+    const Hash256 h = sha3(w.data());
+    frame.insert(frame.end(), h.begin(), h.end());
+    return frame;
+}
+
+bool preadAll(int fd, std::uint8_t* data, std::size_t size, std::uint64_t at) {
+    std::size_t done = 0;
+    while (done < size) {
+        const ssize_t n = ::pread(fd, data + done, size - done, static_cast<off_t>(at + done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        done += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+}  // namespace
+
+bool SealFile::open(const std::string& directory, std::string& error) {
+    dir_ = directory;
+    index_.clear();
+    end_ = 0;
+    const std::string path = dir_ + "/" + kSealName;
+    std::error_code ec;
+    if (!fs::exists(path, ec)) return true;  // created by the first append
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { error = "cannot open " + path + ": " + std::strerror(errno); return false; }
+    struct stat st{};
+    ::fstat(fd, &st);
+    const std::uint64_t size = static_cast<std::uint64_t>(st.st_size);
+    std::uint64_t pos = 0;
+    std::optional<std::uint64_t> last;
+    while (pos < size) {
+        if (size - pos < 16) break;  // an incomplete final frame
+        std::uint8_t head[16];
+        if (!preadAll(fd, head, 16, pos)) { error = "read " + path; ::close(fd); return false; }
+        const std::uint64_t n = getU64(head);
+        const Hash256 lh = sha3(Bytes(head, head + 8));
+        if (!std::equal(lh.begin(), lh.begin() + 8, head + 8) || n == 0 || n > kMaxSealFrame) {
+            error = "corrupt seal file " + path + ": bad frame length at offset " + std::to_string(pos);
+            ::close(fd);
+            return false;
+        }
+        if (size - pos - 16 < n + 32) break;  // an incomplete final frame
+        Bytes body(n + 32);
+        if (!preadAll(fd, body.data(), body.size(), pos + 16)) { error = "read " + path; ::close(fd); return false; }
+        const Bytes payload(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(n));
+        const Hash256 h = sha3(payload);
+        Reader r(payload, 64);
+        std::uint64_t height = 0;
+        Bytes raw;
+        if (!std::equal(h.begin(), h.end(), body.begin() + static_cast<std::ptrdiff_t>(n)) || !r.varint(height) ||
+            !r.bytes(raw, n) || !r.done() || (last && height <= *last)) {
+            error = "corrupt seal file " + path + ": bad frame at offset " + std::to_string(pos);
+            ::close(fd);
+            return false;
+        }
+        index_[height] = {pos, 16 + n + 32};
+        last = height;
+        pos += 16 + n + 32;
+    }
+    ::close(fd);
+    if (pos < size && ::truncate(path.c_str(), static_cast<off_t>(pos)) != 0) {  // an interrupted append
+        error = "truncate " + path + ": " + std::strerror(errno);
+        return false;
+    }
+    end_ = pos;
+    return true;
+}
+
+bool SealFile::readRaw(std::uint64_t height, Bytes& seal, std::string& error) const {
+    const auto it = index_.find(height);
+    if (it == index_.end()) { error = "no seal for height " + std::to_string(height); return false; }
+    const std::string path = dir_ + "/" + kSealName;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { error = "cannot open " + path + ": " + std::strerror(errno); return false; }
+    Bytes frame(it->second.second);
+    const bool ok = preadAll(fd, frame.data(), frame.size(), it->second.first);
+    ::close(fd);
+    if (!ok || frame.size() < 16 + 32) { error = "read " + path; return false; }
+    const std::uint64_t n = getU64(frame.data());
+    if (n + 48 != frame.size()) { error = "corrupt seal file " + path + " at height " + std::to_string(height); return false; }
+    const Bytes body(frame.begin() + 16, frame.begin() + 16 + static_cast<std::ptrdiff_t>(n));
+    const Hash256 h = sha3(body);
+    Reader r(body, 64);
+    std::uint64_t got = 0;
+    if (!std::equal(h.begin(), h.end(), frame.begin() + 16 + static_cast<std::ptrdiff_t>(n)) || !r.varint(got) ||
+        got != height || !r.bytes(seal, n) || !r.done()) {
+        error = "corrupt seal file " + path + " at height " + std::to_string(height);
+        return false;
+    }
+    return true;
+}
+
+bool SealFile::read(std::uint64_t height, Seal& out, std::string& error) const {
+    Bytes raw;
+    std::string inner;
+    if (!readRaw(height, raw, error)) return false;
+    if (!decode(raw, out, storedLimits(), inner)) {
+        error = "corrupt seal at height " + std::to_string(height) + ": " + inner;
+        return false;
+    }
+    return true;
+}
+
+bool SealFile::append(std::uint64_t height, const Seal& seal, std::string& error) {
+    if (const auto l = last(); l && height <= *l) { error = "seal heights must increase"; return false; }
+    const Bytes frame = sealFrame(height, encode(seal));
+    const std::string path = dir_ + "/" + kSealName;
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) { error = "open " + path + ": " + std::strerror(errno); return false; }
+    if (!writeAll(fd, frame.data(), frame.size(), error) || ::fdatasync(fd) != 0) {
+        if (error.empty()) error = "fsync " + path + ": " + std::strerror(errno);
+        ::close(fd);
+        return false;
+    }
+    ::close(fd);
+    index_[height] = {end_, frame.size()};
+    end_ += frame.size();
+    return true;
+}
+
+bool SealFile::compact(const std::function<bool(std::uint64_t)>& keep, std::string& error, bool force) {
+    std::size_t kept = 0;
+    for (const auto& [h, at] : index_) kept += keep(h) ? 1 : 0;
+    if (!force && index_.size() <= 2 * kept + 1000) return true;
+    Bytes all;
+    std::map<std::uint64_t, std::pair<std::uint64_t, std::uint64_t>> index;
+    for (const auto& [h, at] : index_) {
+        if (!keep(h)) continue;
+        Bytes raw;
+        if (!readRaw(h, raw, error)) return false;
+        const Bytes f = sealFrame(h, raw);
+        index[h] = {all.size(), f.size()};
+        all.insert(all.end(), f.begin(), f.end());
+    }
+    if (!replaceFile(dir_, kSealName, all, error)) return false;
+    index_ = std::move(index);
+    end_ = all.size();
+    return true;
+}
+
+bool writeCatchupMarker(const std::string& directory, const CatchupMarker& m, std::string& error) {
+    Writer w;
+    w.varint(1);
+    w.varint(m.fork);
+    w.varint(m.tip);
+    w.varint(m.keys.size());
+    for (const auto& k : m.keys) w.bytes(k);
+    w.hash(m.digest);
+    w.varint(m.set_change_heights.size());
+    for (const auto h : m.set_change_heights) w.varint(h);
+    Bytes file(kMarkerMagic, kMarkerMagic + 8);
+    putU64(file, w.data().size());
+    file.insert(file.end(), w.data().begin(), w.data().end());
+    const Hash256 h = sha3(w.data());
+    file.insert(file.end(), h.begin(), h.end());
+    return replaceFile(directory, kMarkerName, file, error);
+}
+
+bool readCatchupMarker(const std::string& directory, CatchupMarker& out, bool& found, std::string& error) {
+    out = {};
+    const std::string path = directory + "/" + kMarkerName;
+    std::error_code ec;
+    found = fs::exists(path, ec);
+    if (!found) return true;
+    Bytes file;
+    if (!readFile(path, file, error)) return false;
+    auto bad = [&](const std::string& why) {
+        error = "corrupt catch-up marker " + path + ": " + why + " (refusing to start)";
+        return false;
+    };
+    if (file.size() < 8 + 8 + 32 || std::memcmp(file.data(), kMarkerMagic, 8) != 0) return bad("bad header");
+    const std::uint64_t n = getU64(file.data() + 8);
+    if (n > (1u << 24) || file.size() != 16 + n + 32) return bad("bad length");
+    const Bytes body(file.begin() + 16, file.begin() + 16 + static_cast<std::ptrdiff_t>(n));
+    const Hash256 h = sha3(body);
+    if (!std::equal(h.begin(), h.end(), file.begin() + 16 + static_cast<std::ptrdiff_t>(n))) return bad("checksum mismatch");
+    Reader r(body, 64);
+    std::uint64_t version = 0, count = 0;
+    if (!r.varint(version) || version != 1 || !r.varint(out.fork) || !r.varint(out.tip) || !r.varint(count) || count > n)
+        return bad("bad fields");
+    for (std::uint64_t i = 0; i < count; ++i) {
+        Bytes k;
+        if (!r.bytes(k, 4096)) return bad("bad key");
+        out.keys.push_back(std::move(k));
+    }
+    if (!r.hash(out.digest) || !r.varint(count) || count > n) return bad("bad digest");
+    for (std::uint64_t i = 0; i < count; ++i) {
+        std::uint64_t x = 0;
+        if (!r.varint(x)) return bad("bad set change height");
+        out.set_change_heights.insert(x);
+    }
+    if (!r.done()) return bad("trailing bytes");
+    return true;
+}
+
+bool removeCatchupMarker(const std::string& directory, std::string& error) {
+    const std::string path = directory + "/" + kMarkerName;
+    if (::unlink(path.c_str()) != 0 && errno != ENOENT) {
+        error = "remove " + path + ": " + std::strerror(errno);
+        return false;
+    }
+    return syncDirectory(directory, error);
+}
+
+bool DurableFile::reset(const Durable& d, std::string& error) {
+    if (!compact(d, error)) return false;
+    Bytes body = encodeDurable(d);
+    Bytes file(kMagic, kMagic + 8);
+    file.push_back(kFileVersion);
+    putU64(file, body.size());
+    file.insert(file.end(), body.begin(), body.end());
+    const Hash256 h = sha3(body);
+    file.insert(file.end(), h.begin(), h.end());
+    if (!replaceFile(dir_, kStateName, file, error)) return false;
+    last_ = std::move(body);
+    ++writes_;
+    return true;
+}
+
+}  // namespace primechain::next::consensus

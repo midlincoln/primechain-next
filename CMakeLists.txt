@@ -466,7 +466,8 @@ if(PRIMECHAIN_BUILD_NEXT)
     if(NOT PRIMECHAIN_NEXT_BUILD)
         set(PRIMECHAIN_NEXT_BUILD "unknown")
     endif()
-    add_executable(primechain-next-validator next/validator/main.cpp next/validator/config.cpp next/validator/daemon.cpp)
+    add_executable(primechain-next-validator next/validator/main.cpp next/validator/config.cpp next/validator/daemon.cpp
+                   next/validator/blocks.cpp)
     set_target_properties(primechain-next-validator PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(primechain-next-validator PRIVATE primechain_next)
     target_compile_definitions(primechain-next-validator PRIVATE PRIMECHAIN_NEXT_BUILD="${PRIMECHAIN_NEXT_BUILD}")
@@ -509,6 +510,21 @@ if(PRIMECHAIN_BUILD_NEXT)
     add_test(NAME next_net_public_backoff COMMAND primechain-next-net-tests backoff ${PCNEXT_PUBLIC_ARGS} 19480)
     add_test(NAME next_net_public_wallet COMMAND primechain-next-net-tests wallet ${PCNEXT_PUBLIC_ARGS} 19490)
     add_test(NAME next_net_public_mempool COMMAND primechain-next-net-tests mempool)
+    # A3.2 N4: catch-up from block files and follower mode. Links 19700 and up, public ports 100 above,
+    # block-file ports 100 below (19600 and up).
+    add_test(NAME next_net_catchup COMMAND primechain-next-net-tests catchup ${PCNEXT_PUBLIC_ARGS} 19700)
+    add_test(NAME next_net_catchup_behind COMMAND primechain-next-net-tests catchup_behind ${PCNEXT_PUBLIC_ARGS} 19710)
+    add_test(NAME next_net_catchup_resume COMMAND primechain-next-net-tests catchup_resume ${PCNEXT_PUBLIC_ARGS} 19720)
+    add_test(NAME next_net_catchup_badpeer COMMAND primechain-next-net-tests catchup_badpeer ${PCNEXT_PUBLIC_ARGS} 19730)
+    add_test(NAME next_net_catchup_rollback COMMAND primechain-next-net-tests catchup_rollback ${PCNEXT_PUBLIC_ARGS} 19740)
+    add_test(NAME next_net_catchup_maximal COMMAND primechain-next-net-tests catchup_maximal)
+    add_test(NAME next_net_catchup_speed COMMAND primechain-next-net-tests catchup_speed ${PCNEXT_PUBLIC_ARGS} 19750)
+    add_test(NAME next_net_follow COMMAND primechain-next-net-tests follow ${PCNEXT_PUBLIC_ARGS} 19760)
+    add_test(NAME next_net_catchup_setchange COMMAND primechain-next-net-tests catchup_setchange ${PCNEXT_PUBLIC_ARGS} 19770)
+    set_tests_properties(next_net_catchup next_net_catchup_behind next_net_catchup_resume next_net_catchup_badpeer
+                         next_net_catchup_rollback next_net_catchup_maximal next_net_follow next_net_catchup_setchange
+                         PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+    set_tests_properties(next_net_catchup_speed PROPERTIES TIMEOUT 2400 RUN_SERIAL TRUE)
     # The N1 carry-overs: items per block and the builders' size stop (engine), the ring batch's size stop.
     add_test(NAME next_net_caps COMMAND primechain-next-tests caps)
     add_test(NAME next_net_ring_size COMMAND primechain-next-ring-mine-tests size

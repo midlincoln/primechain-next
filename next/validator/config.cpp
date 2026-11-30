@@ -52,9 +52,10 @@ bool parseEndpoint(const std::string& text, Endpoint& out, std::string& error) {
     return true;
 }
 
-bool readConfig(const std::string& path, Config& out, std::string& error) {
+bool readConfig(const std::string& path, Config& out, std::string& error, bool follow) {
     out = Config{};
     out.path = path;
+    out.follow = follow;
     std::string text;
     if (!readTextFile(path, text, error)) return false;
     std::istringstream in(text);
@@ -127,10 +128,63 @@ bool readConfig(const std::string& path, Config& out, std::string& error) {
         } else if (key == "public_idle_ms") {
             if (!parseU64(value, n) || n < 1000 || n > 86400000) return bad("bad public_idle_ms (1 s - 1 day)");
             out.public_idle_ms = n;
+        } else if (key == "blocks_listen") {
+            Endpoint e;
+            if (!parseEndpoint(value, e, error)) return bad(error);
+            out.blocks_listen = e;
+        } else if (key == "block_peer") {
+            Endpoint e;
+            if (!parseEndpoint(value, e, error)) return bad(error);
+            out.block_peers.push_back(e);
+        } else if (key == "upstream") {
+            Endpoint e;
+            if (!parseEndpoint(value, e, error)) return bad(error);
+            out.upstream = e;
+        } else if (key == "blocks_chunk_bytes") {
+            if (!parseU64(value, n) || n < (64u << 10) || n > (64u << 20)) return bad("bad blocks_chunk_bytes (64 KB - 64 MB)");
+            out.blocks_chunk_bytes = n;
+        } else if (key == "blocks_serve_bytes") {
+            if (!parseU64(value, n) || n < (64u << 10) || n > (1u << 30)) return bad("bad blocks_serve_bytes (64 KB - 1 GB)");
+            out.blocks_serve_bytes = n;
+        } else if (key == "blocks_idle_ms") {
+            if (!parseU64(value, n) || n < 1000 || n > 86400000) return bad("bad blocks_idle_ms (1 s - 1 day)");
+            out.blocks_idle_ms = n;
+        } else if (key == "catchup_gap") {
+            if (!parseU64(value, n) || n < 1 || n > 1000000) return bad("bad catchup_gap (1 - 1,000,000)");
+            out.catchup_gap = n;
+        } else if (key == "catchup_batch") {
+            if (!parseU64(value, n) || n < 1 || n > 1000) return bad("bad catchup_batch (1 - 1,000)");
+            out.catchup_batch = n;
+        } else if (key == "catchup_timeout_ms") {
+            if (!parseU64(value, n) || n < 1000 || n > 600000) return bad("bad catchup_timeout_ms (1 s - 10 min)");
+            out.catchup_timeout_ms = n;
+        } else if (key == "catchup_ban_s") {
+            if (!parseU64(value, n) || n < 1 || n > 86400) return bad("bad catchup_ban_s (1 s - 1 day)");
+            out.catchup_ban_s = n;
+        } else if (key == "catchup_poll_ms") {
+            if (!parseU64(value, n) || n < 50 || n > 600000) return bad("bad catchup_poll_ms (50 ms - 10 min)");
+            out.catchup_poll_ms = n;
+        } else if (key == "catchup_apply_ms") {
+            if (!parseU64(value, n) || n < 1 || n > 10000) return bad("bad catchup_apply_ms (1 ms - 10 s)");
+            out.catchup_apply_ms = n;
         } else return bad("unknown key '" + key + "'");
     }
-    if (out.network_id.empty() || out.data_dir.empty() || out.genesis_path.empty() || !has_listen) {
+    if (follow) {
+        if (out.network_id.empty() || out.data_dir.empty() || out.genesis_path.empty() || out.block_peers.empty()) {
+            error = path + ": a follower needs network, data_dir, genesis and at least one block_peer";
+            return false;
+        }
+        if (has_listen || !out.peers.empty() || out.dev_miner) {
+            error = path + ": a follower takes no listen, peer or dev_miner lines (it is not a validator)";
+            return false;
+        }
+        if (!out.public_listen) out.public_listen = Endpoint{"127.0.0.1", 9339};
+        out.listen = Endpoint{"0.0.0.0", 0};
+    } else if (out.network_id.empty() || out.data_dir.empty() || out.genesis_path.empty() || !has_listen) {
         error = path + ": network, data_dir, genesis and listen are required";
+        return false;
+    } else if (out.upstream) {
+        error = path + ": upstream is for followers only";
         return false;
     }
     // Rule 5: never v1's ports, whatever the config says.
@@ -143,6 +197,14 @@ bool readConfig(const std::string& path, Config& out, std::string& error) {
         error = path + ": public_listen and listen must be different ports (rule 7)";
         return false;
     }
+    if (out.blocks_listen && (v1(out.blocks_listen->port) || out.blocks_listen->port == out.listen.port ||
+                              (out.public_listen && out.blocks_listen->port == out.public_listen->port))) {
+        error = path + ": blocks_listen must differ from listen and public_listen, and is never 8339-8341";
+        return false;
+    }
+    for (const auto& e : out.block_peers)
+        if (v1(e.port)) { error = path + ": ports 8339-8341 belong to v1 and are refused"; return false; }
+    if (out.upstream && v1(out.upstream->port)) { error = path + ": ports 8339-8341 belong to v1 and are refused"; return false; }
     // Test networks only: an in-process miner (it signs submissions with its own key, miner.key).
     if (out.dev_miner && out.network_id.rfind("test-", 0) != 0) {
         error = path + ": dev_miner is allowed only on networks whose ID starts with 'test-'";

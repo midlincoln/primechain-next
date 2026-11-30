@@ -44,9 +44,29 @@ struct Config {
     std::size_t public_read_bytes{1u << 20};    // bytes read from all public connections per turn
     std::size_t public_send_bytes{1u << 20};    // replies waiting per public connection, at most
     std::uint64_t public_idle_ms{120000};       // a public connection silent this long is closed
+    // A3.2 N4: block files and catch-up (docs/validator-program.md). The block-file port serves certified
+    // blocks by height (9341 on the real hosts, rule 5; 19600 and up in tests); block peers are where this
+    // node fetches them when it is behind. All local settings: they change nothing anyone may send.
+    std::optional<Endpoint> blocks_listen;
+    std::vector<Endpoint> block_peers;
+    std::size_t blocks_chunk_bytes{4u << 20};   // a chunk served holds about this much (at least one height)
+    std::size_t blocks_serve_bytes{8u << 20};   // chunks served per loop turn, at most (bytes)
+    std::uint64_t blocks_idle_ms{120000};       // a block-file connection silent this long is closed
+    std::uint64_t catchup_gap{3};               // blocks behind a block peer before catching up by block files
+    std::uint64_t catchup_batch{128};           // heights asked per request
+    std::uint64_t catchup_timeout_ms{15000};    // a catch-up session without progress this long fails
+    std::uint64_t catchup_ban_s{600};           // a peer that served a bad block is not used this long
+    std::uint64_t catchup_poll_ms{1000};        // the block peers' heights are asked this often
+    std::uint64_t catchup_apply_ms{50};         // verified heights are applied for at most this long per turn
+    // A3.2 N4: follower mode (`follow`): no consensus key; it syncs by block files, keeps following, serves
+    // its public port (127.0.0.1:9339 unless public_listen says otherwise) and forwards submissions to
+    // `upstream`, a validator's public port.
+    bool follow{false};
+    std::optional<Endpoint> upstream;
 };
-// Lines "key = value"; '#' starts a comment. Unknown keys are refused.
-bool readConfig(const std::string& path, Config& out, std::string& error);
+// Lines "key = value"; '#' starts a comment. Unknown keys are refused. `follow`: the config of a follower
+// (no `listen`, `peer` or dev miner; at least one `block_peer`).
+bool readConfig(const std::string& path, Config& out, std::string& error, bool follow = false);
 
 // The genesis file (text): "network <id>", then "validator <hex of the canonical record>" lines and
 // optional "parameter <id> <value>" lines (starting values of the table, D20).

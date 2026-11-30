@@ -38,6 +38,17 @@ public:
     std::uint64_t height(std::uint64_t index) const { return frames_.at(index).second; }
     bool append(std::uint64_t open_height, const Bytes& batch, std::string& error);  // fsynced
     bool read(std::uint64_t index, Bytes& batch, std::string& error) const;
+    // A3.2 N4: the frame holding the batch of this open height, if any (heights strictly increase).
+    std::optional<std::uint64_t> find(std::uint64_t open_height) const {
+        std::uint64_t lo = 0, hi = frames_.size();
+        while (lo < hi) {
+            const std::uint64_t mid = lo + (hi - lo) / 2;
+            if (frames_[mid].second < open_height) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < frames_.size() && frames_[lo].second == open_height) return lo;
+        return std::nullopt;
+    }
     std::uint64_t bytes() const { return end_; }
 
 private:

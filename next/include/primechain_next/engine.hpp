@@ -212,6 +212,19 @@ public:
     std::size_t ringValueLimit(std::uint64_t height) const;
     Bytes stateEncoding() const { return encodeState(); }  // the snapshot encoding (tests compare it)
 
+    // A3.2 N4: catch-up by block files. The stored encodings of height h (from the Store; false without
+    // persistence or past the tip): its block, and the ring batch applied before it, if any.
+    bool storedHeight(std::uint64_t h, Bytes& block, std::optional<Bytes>& ring_batch, std::string& error) const;
+    // A height fetched by catch-up, whose header the caller has bound to a certificate (its seal, or the
+    // hash chain to a later sealed height): the ring batch (as a certified batch, the hashes of the works
+    // its groups name) and the block (as in a replay: every range and divisor, key, transfer, the rewards
+    // and the header with its state root) are checked together in a dry run, and only then applied and
+    // persisted. A batch identical to the one already applied for this height (a reopened store holds the
+    // batch of its open block) is not applied again; a different one, or none where one was applied, is
+    // refused as a conflict (`conflict` set).
+    bool applyFetchedHeight(const std::optional<RingBatch>& batch, const Block& block, std::string& error,
+                            bool* conflict = nullptr);
+
     // Rebuild from genesis and verify every block again; the result must match bit for bit.
     static std::optional<Engine> replay(const Policy& policy, const Genesis& genesis,
                                         const std::vector<Block>& blocks, std::string& error);
@@ -408,6 +421,11 @@ private:
         MapUndo<std::map<AssetId, Hash256>> ring_asset_hashes;
         MapUndo<std::map<Address, Bytes>> keys;
         MapUndo<std::map<Address, std::uint64_t>> nonces;
+        // A3.2 N4: a dry run that applies ranges (a fetched block) inserts into the divisor map in place and
+        // erases those keys afterwards, instead of copying the map (which grows with the frontier) on the
+        // first write. Only when the dry run's savepoint is the map's only other owner.
+        bool divisors_active{false};
+        std::vector<Integer> divisors_added;
     };
     Undo undo_;
     bool copy_dry_runs_{false};

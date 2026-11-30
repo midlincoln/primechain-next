@@ -404,7 +404,9 @@ BlocksChunk makeChunk(const World& w) {
         ChainItem item;
         item.block = makeBlock(w, h);
         if (h == 41) item.ring_batch = makeBatch(makeWork(w));
-        item.certificates = {makeCertificate(w, {h, 2}, 0, hashOf(200 + static_cast<int>(h)))};
+        // A3.2 N4: the seal of the prime decision (h, 2); height 40 is served without one.
+        if (h == 41) item.seal = consensus::Seal{makeCertificate(w, {h, 2}, 0, hashOf(200 + static_cast<int>(h))), makePrime(w),
+                                                 makeCertificate(w, {h, 1}, 0, hashOf(100 + static_cast<int>(h)))};
         c.items.push_back(std::move(item));
     }
     return c;
@@ -499,7 +501,9 @@ bool verifySignatures(const World& w, const Message& m) {
             } else if constexpr (std::is_same_v<T, BlocksChunk>) {
                 bool ok = true;
                 for (const auto& item : x.items)
-                    for (const auto& c : item.certificates) ok = verifyCert(w, c) && ok;
+                    if (item.seal)
+                        ok = verifyCert(w, item.seal->certificate) && (!item.seal->previous || verifyCert(w, *item.seal->previous)) &&
+                             key(item.seal->prime.public_key, primeSigningPayload(item.seal->prime), item.seal->prime.signature) && ok;
                 return ok;
             } else if constexpr (std::is_same_v<T, RangeSubmission>) {
                 return key(x.public_key, rangeSigningPayload(x), x.signature);

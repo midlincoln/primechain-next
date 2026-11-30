@@ -23,6 +23,8 @@ int usage() {
                  "  init --data-dir DIR --network ID       new keys (consensus, payout, miner) and the validator record\n"
                  "  genesis --network ID --out FILE RECORD...   a genesis file from validator record files\n"
                  "  run --config FILE                      run the validator\n"
+                 "  follow --config FILE                   run a follower: no consensus key; it syncs and follows the\n"
+                 "                                         chain by block files and serves a local public port\n"
                  "  status --config FILE                   status, over the local operator socket\n"
                  "  stop --config FILE                     stop it, over the local operator socket\n"
                  "  version                                the build commit\n";
@@ -140,15 +142,17 @@ int main(int argc, char** argv) {
         if (!options.count("network") || !options.count("out") || rest.empty()) return usage();
         return genesis(options["network"], options["out"], rest);
     }
-    if (command == "run" || command == "status" || command == "stop") {
+    if (command == "run" || command == "follow" || command == "status" || command == "stop") {
         if (!options.count("config")) return usage();
         Config config;
         std::string error;
-        if (!readConfig(options["config"], config, error)) {
+        // status and stop work with a validator's or a follower's config (only data_dir is used)
+        if (!readConfig(options["config"], config, error, command == "follow") &&
+            (command == "run" || command == "follow" || !readConfig(options["config"], config, error, true))) {
             std::cerr << "config: " << error << "\n";
             return 1;
         }
-        if (command == "run") return runValidator(config);
+        if (command == "run" || command == "follow") return runValidator(config);
         return controlCommand(config, command);
     }
     return usage();

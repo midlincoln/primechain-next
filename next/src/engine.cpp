@@ -299,8 +299,15 @@ std::optional<AcceptedRange> Engine::decideNextRange() {
 
 void Engine::applyAccepted(const AcceptedRange& range) {
     Integer n = range.accepted_start;
-    DivisorMap& divisors = divisorsForWrite();
-    for (const auto& d : range.divisors) divisors.emplace(n++, d);
+    if (undo_.divisors_active) {  // A3.2 N4: journaled in a dry run (see Undo)
+        for (const auto& d : range.divisors) {
+            if (divisors_->emplace(n, d).second) undo_.divisors_added.push_back(n);
+            ++n;
+        }
+    } else {
+        DivisorMap& divisors = divisorsForWrite();
+        for (const auto& d : range.divisors) divisors.emplace(n++, d);
+    }
     accepted_frontier_ = range.end;
     open_ranges_.push_back(range);
 }
@@ -893,6 +900,58 @@ bool Engine::applyBlock(const Block& b, std::string& error) {
     return true;
 }
 
+// ---------------------------------------------------------------- catch-up by block files (A3.2 N4)
+
+bool Engine::storedHeight(std::uint64_t h, Bytes& block, std::optional<Bytes>& ring_batch, std::string& error) const {
+    if (!store_) { error = "no store"; return false; }
+    if (h < 1 || h > height_ || h > store_->blockCount()) { error = "height " + std::to_string(h) + " is not stored"; return false; }
+    if (!store_->read(h - 1, block, error)) return false;  // frame i holds height i + 1 (the two genesis seeds first)
+    ring_batch.reset();
+    if (const auto i = store_->rings().find(h)) {
+        Bytes raw;
+        if (!store_->rings().read(*i, raw, error)) return false;
+        ring_batch = std::move(raw);
+    }
+    return true;
+}
+
+bool Engine::applyFetchedHeight(const std::optional<RingBatch>& batch, const Block& block, std::string& error, bool* conflict) {
+    if (conflict) *conflict = false;
+    const std::uint64_t h = height_ + 1;
+    if (block.header.height != h) {
+        error = "fetched block " + std::to_string(block.header.height) + " is not the next height " + std::to_string(h);
+        return false;
+    }
+    if (block.header.previous_hash != tip_) {
+        error = "fetched block " + std::to_string(h) + " does not follow the local tip";
+        if (conflict) *conflict = true;
+        return false;
+    }
+    const bool applied = last_ring_batch_ == h;  // the batch of the open block, from the rings file
+    if (applied && (!batch || ring_batches_.empty() || encode(ring_batches_.back()) != encode(*batch))) {
+        error = "the ring batch applied locally for height " + std::to_string(h) + " differs from the fetched one";
+        if (conflict) *conflict = true;
+        return false;
+    }
+    std::vector<Hash256> hashes;
+    if (batch && !applied) {
+        std::set<Hash256> seen;
+        for (const auto& b : batch->blocks)
+            for (const auto& g : b.groups)
+                if (seen.insert(g.work_hash).second) hashes.push_back(g.work_hash);
+    }
+    auto step = [&](Engine& e) {
+        if (batch && !applied && !e.applyCertifiedRingBatch(*batch, hashes, error)) {
+            error = "ring batch for height " + std::to_string(h) + ": " + error;
+            return false;
+        }
+        return e.applyBlock(block, error);
+    };
+    if (!dryRun(step)) return false;
+    if (!step(*this)) throw std::logic_error("a fetched height that passed its dry run does not apply: " + error);
+    return true;
+}
+
 std::optional<Engine> Engine::replay(const Policy& policy, const Genesis& genesis, const std::vector<Block>& blocks,
                                      std::string& error) {
     Engine e(policy, genesis);
@@ -1236,7 +1295,13 @@ bool Engine::dryRun(const std::function<bool(Engine&)>& f) const {
     self.undo_.ring_asset_hashes.begin();
     self.undo_.keys.begin();
     self.undo_.nonces.begin();
+    self.undo_.divisors_added.clear();
+    self.undo_.divisors_active = self.divisors_.use_count() == 2;  // this engine and the savepoint only
     auto restore = [&] {
+        if (self.undo_.divisors_active)
+            for (const auto& key : self.undo_.divisors_added) self.divisors_->erase(key);
+        self.undo_.divisors_active = false;
+        self.undo_.divisors_added.clear();
         self.ledger_.rollbackJournal();
         self.registry_.rollbackJournal();
         self.undo_.primes.rollback(self.primes_);
