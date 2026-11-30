@@ -46,7 +46,7 @@ so far. The rest is designed or planned.
 | | **Transfers** | | |
 | 5 | minimum fee (micro-units), paid by transfers and ring commits | 1 | D16, engine, votable |
 | 6 | outputs per transfer, at most | 1,000 | D16, engine |
-| 7 | inputs per transfer, at most | to be set | A3.2 |
+| 7 | inputs per transfer, at most (prime assets one transfer spends; the wallet splits larger payments, `t1b-commands.md`) | 256 (proposed 2026-11-30) | A3.2, T1b |
 | 8 | transfers per block and waiting, at most; the same bound applies to each of a block's governance, ring-commit and ring-payee lists (proposed, A3.2 N2) | 10,000 (rule 6, agreed 2026-11-29); bounds 1 – 10⁶. Per block from A3.2 N2: the proposer stops at it, a block over it is refused, and decoders refuse a longer list from its count. Waiting from A3.2 N3: at most [8] transfers wait in a validator's mempool (and as many governance transactions, ring commits and ring payees, each list on its own); one more is refused as busy before its signature is checked, and after every block the oldest [8] are kept | A3.2 N2/N3, engine table |
 | 9 | fee by size | to be set | A3.2 |
 | 80 | **memo bytes per transfer, at most** (T1-0): checked against the value in force at submission and at inclusion; a waiting transfer whose memo a vote now refuses is dropped from the mempool. The fee does not depend on the memo | 64 (agreed 2026-11-30); 0 turns memos off; bounds 0 – 1,024 (the decoders' hard bound) | D16, engine table, `wire-format.md` |

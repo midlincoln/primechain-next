@@ -34,6 +34,7 @@ Nothing is built yet. Output below is illustrative.
 | `balance` | as now, plus `--all`: every asset you hold, with totals |
 | `transfer --to A --amount X [--asset p61] [--fee X] [--memo TEXT] [--wait S]` | as now; the memo is T1-0 |
 | `send-many --file payouts.csv [--asset p61] [--fee X] [--memo TEXT] [--dry-run]` | several outputs in one signed transfer. The CSV has one `address,amount` per line, and `#` lines are comments. Up to the outputs cap (parameter 9); a longer file is split into several transfers with consecutive nonces. `--dry-run` prints the totals and the transfers it would send, and sends nothing |
+| `bulk-send --to A --amount X [--fee X] [--execute]` | v1's name, kept for v1 users: pay one receiver X prime from any mix of your primes. In Next this is one transfer (many inputs, one fee, one signature) instead of v1's one transaction per prime. Like v1, it shows the plan and sends only with `--execute` |
 | `history [--asset p61] [--since DATE] [--page N]` | received, sent, fees and rewards, newest first, with a running balance |
 | `tx HASH` | pending in this wallet, included (height, time, outputs, memo), or unknown |
 | `pending` | your sent transfers not yet included, from `sent.log`; with `--forget HASH` to drop one you know will never land (its nonce is reused only after the wallet checks the chain) |
@@ -46,6 +47,17 @@ Nothing is built yet. Output below is illustrative.
 2026-12-02T22:03:10Z  h 17201  sent       -2.000000 p61   to pcpq1_e780…                       bal  7.000000
                                 fee        -0.000001 p61
 ```
+
+**Paying from a mix of primes (from v1's `bulk-send`, 2026-11-30):**
+- **The plan is shown first.** `transfer`, `bulk-send` and `send-many` print the primes they will
+  use (fewest assets, largest holdings first), the amount from each, the fee and the nonce.
+  - `transfer` and `send-many` ask "send? [y/N]" unless `--yes` is given.
+  - `bulk-send` sends only with `--execute`, as in v1.
+- **Inputs per transfer:** at most parameter 7, starting at 256 (proposed). If an amount needs more
+  primes, the wallet splits it into several transfers with consecutive nonces, like v1's `--max-tx`.
+  The batch rules below keep a rerun from paying twice.
+- **Better than v1:** one fee and one signature per transfer instead of one per prime, and a record
+  of what went out (v1 paid the sent part again when a failed run was repeated).
 
 **`send-many` for payout runs (the founder's first use: paying the v1 crowd, or any large list).**
 - **No one is paid twice:** each file gets a batch ID (the hash of the file). `sent.log` records which
