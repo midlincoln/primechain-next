@@ -348,22 +348,52 @@ only to meet the rules, which are the same for every bank. This supersedes "regi
 at its validator" above: with the regional model dropped (2026-11-30), a bank registers with the
 system, not with one validator.
 
-1. **`BANK_REGISTER`** (a chain record): the bank ID (the hash of the record), an optional name, a
-   **control key** (the bank's master key, kept offline; it signs later changes), and its **role
-   addresses**: deposit, operations and cash, any number of each.
-   - **Every listed address signs it**, so no bank can claim another person's address (whose
+1. **`BANK_FOUND`** (a chain record, one transaction): the bank ID (the hash of the record), an
+   optional name, the **founders**, the **charter** (below) and the **role addresses**: deposit,
+   operations and cash, any number of each.
+   - **Founders:** one or more addresses, each with a **contribution** (for example A 400 P,
+     B 350 P, C 250 P). Every founder signs, and the contributions move into the bank's operations
+     addresses in the same transaction: all of it happens or none of it does, so no founder pays in
+     while another backs out. The **total** must reach the minimum capital; no single founder must.
+     One founder is the case of a group of one.
+   - **Every listed role address signs it**, so no bank can claim another person's address (whose
      incoming payments would then count as deposits).
    - An address belongs to at most one bank, in one role.
 2. **All validators check it** like any transaction: the signatures, that no address is taken, and
-   that the operations addresses hold at least the **minimum capital** (parameter 83).
+   that the contributions reach the **minimum capital** (parameter 83). That is the only admission
+   requirement: no deposits are needed.
 3. **Registered:** the bank is visible on chain for a waiting period (parameter 84) before it may take
-   deposits, so anyone can look at it first.
+   deposits, so anyone can look at it first. The owners may already lend the bank's own capital by
+   buying notes (anyone may buy notes).
 4. **Active,** automatically when the wait ends: the chain creates its **reserve account** (keyless,
    its ID derived from the bank ID); deposits count toward its deposit total; the reserve rule and the
-   prudential rules apply; proofs of liabilities are due every interval.
+   prudential rules apply; proofs of liabilities are due every interval. The ratios bind once the bank
+   uses other people's money (deposits, its own notes, Fed loans); lending only its own capital, it
+   cannot lend more than it has.
 
-**Later changes:** `BANK_UPDATE` (add or remove addresses, change the control key) is signed by the
-control key and takes effect after notice. Leaving pays customers out first. Freezing and wind-down are
+**Owners and the charter (agreed 2026-12-01, the founder's idea: founding together, like a co-op).**
+- **Ownership table on chain:** each founder receives shares in proportion to their contribution;
+  anyone can see who owns the bank.
+- **The charter,** chosen at founding and enforced by the chain:
+
+  | Rule | Choices | Default |
+  |---|---|---|
+  | **Voting** | by shares (a company) or one member, one vote (a co-op) | by shares; "co-op" is one switch |
+  | **What passes** | a share of the votes | more than half; two thirds to close the bank |
+  | **New members** | allowed or not, at what price | allowed, at the book value per share |
+  | **Leaving** | redeem shares at book value, with notice, only if the bank still meets the minimum capital and the ratios afterwards | allowed, with notice |
+  | **Selling shares** | transferable or not | not transferable at first: ownership changes only by joining and leaving |
+
+- **The owners together are the control key:** an owner action (change addresses or operators' keys,
+  admit members, pay out profits, close the bank) is valid when signed by enough owners under the
+  charter. Everyday work (deposits, notes, FX) is done by the operators' role addresses.
+- **Profits** are paid by shares, or, in a co-op, by use, as the charter says; each payout is checked
+  against the minimum capital and the ratios, so members cannot drain the capital.
+- **Owners take the first loss:** a loss reduces the capital, the owners' shares, before it can reach
+  any depositor.
+
+**Later changes:** `BANK_UPDATE` (add or remove addresses, change operators' keys) is signed by the
+owners under the charter and takes effect after notice. Leaving pays customers out first. Freezing and wind-down are
 as above.
 
 **Validators have no say over who becomes a bank;** they only enforce the rules. A change of the
