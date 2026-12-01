@@ -1,6 +1,6 @@
 # The local testnet (A3.2 N5, 2026-11-30)
 
-**Status: built for review; the 24-hour run is in progress** (branch `a3.2-n5`). Code:
+**Status: built; the 24-hour run passed (2026-12-01).** Code:
 `next/tools/relay.cpp` (the relay, `primechain-next-relay`), `next/tools/testnet/` (`testnet.py`, the
 testnet; `scenarios.py`, the scenario tests; `longrun.py` with `run24.sh`, `stop.sh`, `summary.sh`, the
 long run). Tests: `ctest -R next_testnet`. It follows the N5 row of `a3.2-plan.md`.
@@ -133,14 +133,9 @@ restarts) and starts the runner detached (`setsid nohup`). The nodes' data lives
   RSS (MB) and CPU (% of one core over the minute) of every process, transfers, unexpected exits (a process
   that died untold is logged with its last lines and restarted), faults, heals, data on disk.
 
-The 24-hour run started on 2026-11-30 is in `/tmp/claude-1000/-home-primechain/8a55765b-2248-475b-b2dd-8347ea7276d6/scratchpad/n5/run24/`
-(results: N5 section of `next/README.md` once it ends).
-
-**It needs the user's systemd manager to live.** `loginctl` shows `Linger=no` for this user, so if the last
-login session of `primechain` ends, systemd stops the user manager and with it every user scope, this run
-included (the validators get SIGTERM and save their state; the runner may not write its summary, but
-`summary.sh` works from the CSV). Enabling linger (`loginctl enable-linger primechain`) would let it run on
-after a logout; that is a host setting, left to the founder.
+The 24-hour run passed (results below). Earlier attempts stopped at their memory floor: one beside a
+build, one on a v1 memory spike; the passing run paused val1 (founder's OK) and checked v1 on val2
+(`--v1-status`). Linger is on for this user, so a run survives a logout.
 
 ## Measured (this host, 2026-11-30)
 
@@ -152,4 +147,3 @@ after a logout; that is a host setting, left to the founder.
 | trial long runs (12 and 15 min, a fault every 1–2 min) | 9 faults (relay and follower SIGKILL, loss, clean stops, SIGKILL, 2\|1 blackhole), all healed; all five nodes agreed 10–20 s after each heal; no disagreement, no stall; a stopped validator 33–41 s behind caught up by block files |
 | 24-hour run, first 10 minutes (4 s miner pace) | 8 blocks per minute (about 480 per hour, a decision every ~4 s); all five nodes on one tip in every sample; validators 13 MB RSS and 1.2% CPU each; follower 8.8 MB, 0.15%; relay 3.2 MB, 0.25%; miners 7.5 MB, under 0.1%; whole scope 39 MB |
 
-The 24-hour figures are completed by `summary.sh` when the run ends.

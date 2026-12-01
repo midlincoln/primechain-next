@@ -720,10 +720,7 @@ Results (this host, one vCPU shared with the live v1 validator, 2026-11-30):
 - Trial long runs (15 and 12 minutes, a fault every 1–2 minutes, faster pace): 9 faults (relay and follower
   SIGKILL, loss, clean stops, SIGKILL, 2|1 blackhole partitions), all healed, agreement 10–20 s after each
   heal, no disagreement, no stall, transfers included.
-- The 24-hour run (pace 4 s per miner, started 08:57 UTC): first 10 minutes, 8 blocks per minute (about
-  480 per hour), all five nodes on one tip in every sample, validators 13 MB RSS and 1.2% CPU each, follower
-  8.8 MB and 0.15%, relay 3.2 MB and 0.25%, miners 7.5 MB and under 0.1%, the whole scope 39 MB. Final
-  numbers: `summary.sh` in the run directory (`docs/local-testnet.md`).
+- The 24-hour run (pace 4 s per miner) passed: 24 hours (2026-11-30 16:32 to 2026-12-01 16:32 UTC, val1 paused for the run, v1 checked on val2): 11,586 blocks (483 per hour); 57 faults (13 SIGKILL, 1 stop, 7 outages, 12 two-one and 4 one-one-one partitions, 7 loss, 5 relay, 8 follower), all 57 healed, agreement a median 10 s and at most 26 s after each heal; 0 disagreements, 0 stalls, 0 unexpected exits; 136 of 136 transfers included (every other with a memo); validators 37-43 MB RSS mean (61-67 max), about 1.9% CPU; follower 24 MB mean (39 max), growing about 1 MB an hour (to be explained with T1a); relay 5 MB; miners 8.6 MB; whole scope 201 MB mean, 336 MB max; host available memory at least 1,076 MB; 119 MB on disk; v1 status never failed.
 
 ## Deferred
 
