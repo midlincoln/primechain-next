@@ -165,12 +165,17 @@ public:
 
     bool open(const std::string& path, const std::string& network_id, std::string& error);
     void poll(std::vector<pollfd>& fds) const;  // appends the listener and each client
-    // Serves the fds appended by poll() (from `first`); answers at most `max_per_turn` requests.
-    void serve(const std::vector<pollfd>& fds, std::size_t first, const QueryEnv& env, std::size_t max_per_turn);
+    // Serves the fds appended by poll() (from `first`); answers at most `max_per_turn` requests, and starts no
+    // new answer once `budget_ms` of this turn is spent (at least one answer per turn). Clients take turns
+    // going first, so one busy client cannot hold the others back.
+    void serve(const std::vector<pollfd>& fds, std::size_t first, const QueryEnv& env, std::size_t max_per_turn,
+               double budget_ms);
     std::size_t clients() const { return clients_.size(); }
     bool waiting() const;  // a whole request waits for its answer (the loop should not sleep)
     struct Stats {
         std::uint64_t connections{0}, refused_connections{0}, requests{0}, answers{0}, refused{0}, bad_frames{0}, bytes_out{0};
+        std::uint64_t over_budget_turns{0};  // turns that stopped early on the time budget
+        double answer_ms{0}, max_answer_ms{0};  // time spent answering, in all and for the slowest single answer
     };
     const Stats& stats() const { return stats_; }
 
@@ -196,6 +201,7 @@ private:
     wire::Context context_;
     int fd_{-1};
     std::vector<std::unique_ptr<Client>> clients_;
+    std::size_t turn_{0};  // which client goes first this turn (round robin)
     Stats stats_;
 };
 

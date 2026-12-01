@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <map>
@@ -554,7 +555,8 @@ bool QuerySocket::waiting() const {
     return false;
 }
 
-void QuerySocket::serve(const std::vector<pollfd>& fds, std::size_t first, const QueryEnv& env, std::size_t max_per_turn) {
+void QuerySocket::serve(const std::vector<pollfd>& fds, std::size_t first, const QueryEnv& env, std::size_t max_per_turn,
+                        double budget_ms) {
     if (fd_ < 0 || first >= fds.size() || fds[first].fd != fd_) return;
     const std::size_t polled = std::min(clients_.size(), fds.size() - first - 1);
     for (std::size_t i = 0; i < polled; ++i) {
@@ -566,14 +568,28 @@ void QuerySocket::serve(const std::vector<pollfd>& fds, std::size_t first, const
     }
     // Answers between block applications: at most max_per_turn in this turn, one per client at a time
     // (the next request of a client is answered once its previous answer is sent).
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
     std::size_t answered = 0;
-    for (auto& c : clients_) {
+    const std::size_t n = clients_.size();
+    for (std::size_t k = 0; k < n; ++k) {
         if (answered >= max_per_turn) break;
-        if (c->dead || !c->out.empty() || !complete(*c)) continue;
-        answerNext(*c, env);
+        const double spent = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        if (answered > 0 && spent >= budget_ms) {
+            ++stats_.over_budget_turns;
+            break;
+        }
+        Client& c = *clients_[(turn_ + k) % n];
+        if (c.dead || !c.out.empty() || !complete(c)) continue;
+        const auto t0 = Clock::now();
+        answerNext(c, env);
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        stats_.answer_ms += ms;
+        stats_.max_answer_ms = std::max(stats_.max_answer_ms, ms);
         ++answered;
-        if (!c->dead) flush(*c);
+        if (!c.dead) flush(c);
     }
+    if (n > 0) turn_ = (turn_ + 1) % n;
     if (fds[first].revents & POLLIN) accept();
     std::erase_if(clients_, [](const std::unique_ptr<Client>& c) { return c->dead; });
 }

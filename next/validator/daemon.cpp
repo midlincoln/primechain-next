@@ -78,6 +78,7 @@ constexpr std::size_t kMaxUnauthenticated = 16;      // inbound links still in t
 constexpr std::size_t kReadChunk = 1u << 16;
 constexpr std::size_t kReadPerWake = 4u << 20;       // per link per loop turn, for fairness
 constexpr std::size_t kQueriesPerTurn = 8;           // T1a: query answers per loop turn, at most
+constexpr double kQueryBudgetMs = 20.0;              // T1a: and no new answer after 20 ms of the turn
 
 volatile std::sig_atomic_t g_signal = 0;
 void onSignal(int) { g_signal = 1; }
@@ -2432,7 +2433,10 @@ std::string Daemon::statusText() const {
           << "query_answers: " << q.answers << "\n"
           << "query_refused: " << q.refused << "\n"
           << "query_bad_frames: " << q.bad_frames << "\n"
-          << "query_bytes_out: " << q.bytes_out << "\n";
+          << "query_bytes_out: " << q.bytes_out << "\n"
+          << "query_answer_ms: " << static_cast<std::uint64_t>(q.answer_ms) << "\n"
+          << "query_max_answer_ms: " << static_cast<std::uint64_t>(q.max_answer_ms) << "\n"
+          << "query_over_budget_turns: " << q.over_budget_turns << "\n";
     }
     return s.str();
 }
@@ -2777,7 +2781,7 @@ void Daemon::loop() {
                 if (up_.fd >= 0 && (re & (POLLIN | POLLHUP | POLLERR))) readUpstream(now);
             }
         }
-        if (index_) query_.serve(fds, first_query, queryEnv(), kQueriesPerTurn);
+        if (index_) query_.serve(fds, first_query, queryEnv(), kQueriesPerTurn, kQueryBudgetMs);
         if (blocks_fd_ >= 0) {
             if (rc > 0) {
                 for (std::size_t i = 0; i < blocks_polled.size(); ++i) {
