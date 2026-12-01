@@ -63,6 +63,8 @@ so far. The rest is designed or planned.
 | 80 | **memo bytes per transfer, at most** (T1-0): checked against the value in force at submission and at inclusion; a waiting transfer whose memo a vote now refuses is dropped from the mempool. The fee does not depend on the memo | 64 (agreed 2026-11-30); 0 turns memos off; bounds 0 – 1,024 (the decoders' hard bound) | D16, engine table, `wire-format.md` |
 | 81 | **monetary notice** (blocks): the notice for changes of 1, 17, 19 and 25 (`monetary-layer.md`, "The Fed's reward numbers") | 10,000 (proposed 2026-11-30; recalibrate to about one week of blocks) | T2 |
 | 82 | **largest step of a reward vote**: one vote moves 1 or 17 by at most this share of its current value; one waiting change each | 25% (proposed 2026-11-30) | T2 |
+| 83 | **minimum capital of a new bank** (units it owns in its operations addresses, checked at `BANK_REGISTER`); applies to new registrations only | 1,000 P (proposed 2026-12-01, testnet) | monetary-layer, "Onboarding a bank" |
+| 84 | **waiting period of a registered bank** before it may take deposits, in blocks | 1,000 (proposed) | monetary-layer, "Onboarding a bank" |
 | | **Validators and consensus** | | |
 | 10 | epoch length (fee pool payout) | 100 blocks | D17, engine |
 | 11 | notice for voted changes | 100 blocks | A3-2, engine |

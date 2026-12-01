@@ -341,6 +341,34 @@ at 0%. A run of 80% of demand deposits in five days needs no Fed help at full re
 deposits costs about 3 points of return. Off-chain consumer loans and the borrower's
 currency risk: `experiments/lending/offchain_loan.py`.
 
+### Onboarding a bank (agreed 2026-12-01)
+
+**Automatic, with no vote (the founder, 2026-12-01).** A bank needs no one's approval; it needs
+only to meet the rules, which are the same for every bank. This supersedes "registers its addresses
+at its validator" above: with the regional model dropped (2026-11-30), a bank registers with the
+system, not with one validator.
+
+1. **`BANK_REGISTER`** (a chain record): the bank ID (the hash of the record), an optional name, a
+   **control key** (the bank's master key, kept offline; it signs later changes), and its **role
+   addresses**: deposit, operations and cash, any number of each.
+   - **Every listed address signs it**, so no bank can claim another person's address (whose
+     incoming payments would then count as deposits).
+   - An address belongs to at most one bank, in one role.
+2. **All validators check it** like any transaction: the signatures, that no address is taken, and
+   that the operations addresses hold at least the **minimum capital** (parameter 83).
+3. **Registered:** the bank is visible on chain for a waiting period (parameter 84) before it may take
+   deposits, so anyone can look at it first.
+4. **Active,** automatically when the wait ends: the chain creates its **reserve account** (keyless,
+   its ID derived from the bank ID); deposits count toward its deposit total; the reserve rule and the
+   prudential rules apply; proofs of liabilities are due every interval.
+
+**Later changes:** `BANK_UPDATE` (add or remove addresses, change the control key) is signed by the
+control key and takes effect after notice. Leaving pays customers out first. Freezing and wind-down are
+as above.
+
+**Validators have no say over who becomes a bank;** they only enforce the rules. A change of the
+minimum capital applies only to new registrations (parameters are never retroactive).
+
 ### Prudential rules for banks (agreed 2026-11-27)
 
 **All the usual measures of bank safety, enforced by the chain from chain data.** Both
