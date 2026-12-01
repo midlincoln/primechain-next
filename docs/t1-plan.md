@@ -1,9 +1,7 @@
 # T1 work plan: wallet and explorer basics (agreed 2026-11-30)
 
-**Status: agreed by the founder, 2026-11-30, with the memo added now (T1-0).** T1-0 is built for
-review (branch `t1-0-memo`); the chain and fuzz tests wait for a val1 pause. T1a is **written, not yet
-built** (branch `t1a-index`): written during the N5 24-hour run, when nothing could be compiled; it is
-built and its tests run after the run (`validator-program.md`, "Index and query socket").
+**Status: agreed by the founder, 2026-11-30.** T1-0 (the memo) is pushed. **T1a is built and tested
+(2026-12-01)**; T1b is next.
 
 T1 is the first step of the T-track, the everyday tools around the chain:
 - **T1:** wallet and explorer basics;
@@ -191,6 +189,26 @@ exchange can use one deposit address for everyone and tell deposits apart by mem
 
 Each step is built by one worker, reviewed, shown to the founder, run past the val1-pause tests,
 then pushed. **Estimate: three sessions, T1-0 included.**
+
+## T1a measured (this host, 2026-12-01)
+
+- **Tests:** the five T1a tests pass (`next_index_codec`, `next_index_rebuild` with 2,000 blocks,
+  `next_index_crash`, `next_index_factor`, `next_net_index`), and all 76 Next tests pass. The chain and fuzz
+  tests passed in a val1 pause (18:17–18:21 UTC).
+- **Catch-up with the index (the 20% target):** a fresh follower caught up the 11,588 blocks of the N5
+  24-hour run in 250 and 256 s without the index, and in 258 and 243 s with it. Indexing took 1.1 s of
+  that (about 0.5%). Follower memory was 42 MB either way.
+- **Size:** 23,714 events; 4.1 MB on disk; 0.3 MB in memory.
+- **Queries:** the socket answers at most 8 requests per loop turn, and starts none after 20 ms of the
+  turn. Clients take turns going first. `status` reports the answer times and the turns cut short.
+- **Times are local:** block times are this follower's own clock (`local_time`), approximate and
+  different on every follower. Blocks carry no time.
+- **Repair:** a damaged index is cut back to its last complete height and continues from there. Heights
+  after the store's snapshot are indexed from the replay the follower does anyway at startup. Only a gap
+  below that snapshot needs a replay from genesis, because the engine keeps no older state.
+- **Open:** HISTORY and REWARDS read all of an address's events (fine at testnet scale; a sorted
+  index comes when the 50 MB trigger is reached). The follower's slow memory growth in the 24-hour run
+  (index off) is looked at separately.
 
 ## Not in T1
 
