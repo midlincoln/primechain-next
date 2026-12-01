@@ -371,14 +371,15 @@ system, not with one validator.
    uses other people's money (deposits, its own notes, Fed loans); lending only its own capital, it
    cannot lend more than it has.
 
-**Owners and the charter (agreed 2026-12-01, the founder's idea: founding together, like a co-op).**
+**Owners and the charter (agreed 2026-12-01, the founder's idea: founding together). Voting is by
+shares (the founder, 2026-12-01; no one-member-one-vote option).**
 - **Ownership table on chain:** each founder receives shares in proportion to their contribution;
   anyone can see who owns the bank.
 - **The charter,** chosen at founding and enforced by the chain:
 
   | Rule | Choices | Default |
   |---|---|---|
-  | **Voting** | by shares (a company) or one member, one vote (a co-op) | by shares; "co-op" is one switch |
+  | **Voting** | by shares, always | — |
   | **What passes** | a share of the votes | more than half; two thirds to close the bank |
   | **New members** | allowed or not, at what price | allowed, at the book value per share |
   | **Leaving** | redeem shares at book value, with notice, only if the bank still meets the minimum capital and the ratios afterwards | allowed, with notice |
@@ -387,7 +388,7 @@ system, not with one validator.
 - **The owners together are the control key:** an owner action (change addresses or operators' keys,
   admit members, pay out profits, close the bank) is valid when signed by enough owners under the
   charter. Everyday work (deposits, notes, FX) is done by the operators' role addresses.
-- **Profits** are paid by shares, or, in a co-op, by use, as the charter says; each payout is checked
+- **Profits** are paid by shares; each payout is checked
   against the minimum capital and the ratios, so members cannot drain the capital.
 - **Owners take the first loss:** a loss reduces the capital, the owners' shares, before it can reach
   any depositor.
@@ -398,6 +399,22 @@ as above.
 
 **Validators have no say over who becomes a bank;** they only enforce the rules. A change of the
 minimum capital applies only to new registrations (parameters are never retroactive).
+
+### The Fed fund: banks buy Fed shares (agreed 2026-12-01)
+
+Since the validators' issuance share was dropped (2026-11-25), the Fed has no income of its own. **Its
+money comes from shares that banks buy (the founder, 2026-12-01)**, as member banks buy stock in the
+real Fed.
+- **The Fed fund** is a keyless protocol account, moved only by the chain's rules.
+- **Fed shares:** at founding a bank subscribes for Fed shares worth a share of its capital and pays part
+  in, into the Fed fund (parameter 43: 6% subscribed, half paid in, as at the Fed). The subscription is
+  recomputed when the bank's capital moves (as in "Membership stock" below). The shares are held at
+  par, cannot be sold, and are refunded when the bank leaves; they pay a capped dividend from the Fed's
+  income. They are held in the system, not in one validator (the regional model was dropped).
+- **The fund lends** to banks (the discount window, with notes) and receives the interest.
+- **Open:** whether the Fed also keeps a cut of the income on reserves (parameter 47); whether it may
+  create units in an emergency beyond its fund (option B), with a cap and a supermajority; the voice the
+  shares give banks in nominating the board.
 
 ### Prudential rules for banks (agreed 2026-11-27)
 
