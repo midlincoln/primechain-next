@@ -222,6 +222,17 @@ a bank owes, and to whom, is on chain.
   - **Depositing:** a transfer of prime units to a bank's deposit address credits the sender the same
     amount of "deposit at X" in the same transaction; the prime units become the bank's assets. Cash and
     FX-desk deposits: the bank credits the deposit asset itself, against what it received.
+  - **Accounts (the founder, 2026-12-02):** a customer must be registered with the bank. An account is
+    a chain record (bank, customer address), opened by the customer's own first deposit or by
+    `ACCOUNT_OPEN`, signed by the customer and the bank (the bank may ask for whatever it needs first,
+    such as a name). Each bank decides whom it accepts.
+  - **Beneficiary (agreed 2026-12-02):** a transfer to a deposit address may name a beneficiary ("for
+    Bob"); the bank then credits the beneficiary instead of the sender. **It is valid only if the
+    beneficiary has an account at that bank;** otherwise it is refused, so no payment gets stuck. With no
+    beneficiary named, the sender is credited (and the sender's account opened). Example: Alice redeems
+    600 at X, "pay to Y's deposit address, for Bob"; X pays 600 prime units to Y's deposit address with
+    beneficiary Bob; Bob's balance at Y goes from 1,000 to 1,600 (in note terms: his note for 1,000 is
+    replaced by one for 1,600). Still only primes move between banks.
   - **Not transferable between customers (the founder, 2026-12-02):** a customer pays by redeeming,
     not by passing bank money on. Example: Alice holds 1,000 "deposit at X"; she redeems 600 with the
     instruction "pay Bob"; X pays Bob 600 in prime units; Alice's balance is 400. Bob receives primes
