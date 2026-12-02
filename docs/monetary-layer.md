@@ -403,6 +403,25 @@ it (unsecured loans, dollar desks). The
   plan of hidden amounts with proofs. A shielded pool (hidden parties and amounts, with
   ring income paid to the pool's public totals) stays a later option. Cash is separate.
 
+### The FX desk (agreed 2026-12-02: the simple model first)
+
+**Banks trade their own bitcoin; they do not hold customers' bitcoin** (the founder, 2026-12-02).
+- **Customer sells BTC:** the customer sends BTC to the bank's bitcoin address; the bitcoin is now the
+  bank's own; the bank pays primes from its operations address (or credits the customer's checking
+  account), tagged as an FX trade.
+- **Customer buys BTC (the reverse):** the customer pays primes to the bank; the bank sends BTC from its
+  own holdings to the customer's bitcoin address.
+- **The rate is each bank's own:** a buy and a sell price, posted on chain (`FX_QUOTE`: pair, buy, sell,
+  largest amount, valid until a height), so anyone sees every bank's prices and the explorer can show
+  the best; the gap is the bank's margin. The quotes also give a public price history for primes.
+- **Trust:** whoever pays first trusts the other side (the customer sending BTC, or the bank when it
+  sends BTC first). Every quote and trade is public, so a bank that cheats is seen. Trust-free trades
+  come later with hash-and-time-locked swaps.
+- **The bank's bitcoin is its own business risk:** the chain cannot see Bitcoin, so BTC does not count
+  toward capital, reserves or liquidity.
+- **Later:** customer bitcoin held in custody as "BTC at bank X" deposits, with observers checking the
+  bank's bitcoin addresses against what it owes; and hash-lock swaps.
+
 **Two kinds of depositors (agreed 2026-11-27):**
 
 1. **On-chain depositors** (for example a miner) deposit micro-units. The chain sees the
