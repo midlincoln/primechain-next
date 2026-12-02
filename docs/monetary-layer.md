@@ -421,6 +421,25 @@ real Fed.
   7 seats, 14-year terms), banks nominate candidates, weighted by their Fed shares. Who confirms the
   nominees is open (proposed earlier: the observers, who have no money stake in policy).
 
+### Deposit insurance (agreed 2026-12-02: designed now, built after the testnet)
+
+Like the FDIC, but paid for by the banks and never backed by new money.
+- **The insurance fund:** a keyless protocol account.
+- **Premiums:** every proof interval each bank pays a share of its deposits into the fund, computed by
+  the chain. The share is **risk-based**: higher for lower capital and leverage ratios and for overdue
+  notes, so insured banks still pay for their own risk.
+- **Payout, automatic:** when a bank is wound down and its reserves and other assets do not cover its
+  customers, the fund pays each customer the shortfall, **up to a cap per customer key**, directly to
+  the entries of the bank's last proof of liabilities.
+- **Target size:** a share of insured deposits (the FDIC aims at about 1.35–2%). Until it is reached
+  the fund only grows.
+- **Limits, stated openly:**
+  - without names the cap is per key, so large depositors could split across keys; banks may limit it;
+  - a failure larger than the fund is paid pro rata from what the fund holds, since nothing creates
+    money (the FDIC has a government credit line; this fund does not).
+- **Numbers** (premium rates, the cap, the target) are parameters, proposed from testnet data.
+- **Later:** the same fund machinery may serve crypto-security insurance (below).
+
 ### Prudential rules for banks (agreed 2026-11-27)
 
 **All the usual measures of bank safety, enforced by the chain from chain data.** Both

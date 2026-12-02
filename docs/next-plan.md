@@ -65,7 +65,8 @@ first discussed (deposits, reserves and interest, then cash and loans).
 | **T2** | governance and validator commands; parameters 7, 81 and 82; the bounds |
 | **Testnet** | invited: main chain, rings, wallet, banks with deposits and interest, notes; first outside observers |
 
-**After the launch:** cash (blind signatures) as the first upgrade at a set height; then privacy
+**After the launch:** cash (blind signatures) as the first upgrade at a set height, with deposit
+insurance (designed 2026-12-02, `monetary-layer.md`); then privacy
 level 2 and observer recovery.
 
 ## Decision gates
