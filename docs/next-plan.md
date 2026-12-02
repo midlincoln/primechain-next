@@ -59,9 +59,9 @@ first discussed (deposits, reserves and interest, then cash and loans).
 | N5 | the 24-hour local testnet run; push with its results |
 | **T1** | index and query socket (T1a); wallet, explorer, status file and signed observer checkpoints (T1b) |
 | **M1 Banks: design refresh** | design only, alongside T1: banks connect to the validators as a whole, not to one regional validator (the regional model was dropped on 2026-11-30) |
-| **M2 Deposits and interest** | bank registration and address roles, deposit totals, reserve accounts held by the Fed, the reserve ratio, interest on reserves, proof of liabilities, withdrawal claims and freezes (`monetary-layer.md`) |
-| **FX desk** | the bank's reference tool: quote, sell micro-units from stock for outside money, record the deposit. No protocol change |
-| **M3 Notes** | promissory notes (veksels): `NOTE_ISSUE`, `NOTE_ENDORSE`, `NOTE_PAY`, overdue status, the three schedules, note series; then the discount window on eligible notes |
+| **M2 Notes** | promissory notes (veksels): `NOTE_ISSUE`, `NOTE_ENDORSE`, `NOTE_SPLIT`, `NOTE_PRESENT`, `NOTE_PAY`, overdue status, the three schedules and sight notes, note series. Notes come first because deposits are notes (2026-12-02) |
+| **M3 Banks** | `BANK_FOUND` and onboarding, the ownership table and charter, deposits as notes (term and sight), reserve accounts held by the Fed, the reserve ratio, interest on reserves, the Fed fund and Fed shares, the prudential ratios, freezes; then the discount window on eligible notes (`monetary-layer.md`) |
+| **FX desk** | the bank's reference tool: quote, sell micro-units from stock for outside money, issue the sight note. No protocol change |
 | **T2** | governance and validator commands; parameters 7, 81 and 82; the bounds |
 | **Testnet** | invited: main chain, rings, wallet, banks with deposits and interest, notes; first outside observers |
 

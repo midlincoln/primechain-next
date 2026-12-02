@@ -196,7 +196,45 @@ rate it is worth about 29 years of that income.
 emergency: there is no money but primes and cash. The Fed lends only what its fund holds (the
 banks' paid-in Fed shares and its cut of the income on reserves). B is dropped.
 
+### Deposits are notes (agreed 2026-12-02)
+
+**The founder's point: a deposit is the bank's veksel to the customer.** Every deposit is a
+promissory note issued by the bank and held by the customer, on chain. This supersedes the parts of
+"Deposits, reserves and the Fed's view" below that keep customer balances inside the bank (the proof of
+liabilities as a fingerprint of hidden balances, and the withdrawal claim built on it). Reason: with
+balances inside the bank, the bank could keep its books as it liked; with deposits as notes, everything
+a bank owes, and to whom, is on chain.
+
+- **Term deposit = a term note:** "the bank pays the holder A at height H" (or a coupon schedule), as
+  in "Loans as promissory notes".
+- **Current deposit = a sight note:** payable whenever the holder presents it (a veksel "at sight").
+  Historically this is where banknotes came from.
+- **Depositing:** a transfer to a bank's deposit address issues, in the same transaction, a sight note
+  of the same amount to the sender's address. Cash and FX-desk deposits: the bank issues the sight note
+  itself, against the cash or outside money it received.
+- **Paying inside a bank:** Alice passes part of her sight note to Bob. This needs one new note action,
+  **`NOTE_SPLIT`** (one note becomes two of the same issuer and terms, amounts summing to the original),
+  followed by an endorsement. It is a chain transaction with a fee; banks may batch.
+- **Paying a customer of another bank:** Alice passes a sight note of bank A to Carol; Carol (or her
+  bank B) presents it to A. Banks collect each other's notes and settle the net between their reserve
+  accounts, like the old clearing houses.
+- **Withdrawing:** the holder presents a sight note (`NOTE_PRESENT`); the bank must pay within N blocks
+  (parameter 50). An unpaid presentation is an **overdue note**, visible to all: the Fed pays the
+  holder from the bank's reserve account and the bank is frozen (the freeze rules below). This replaces
+  the withdrawal claim and its rebuttal.
+- **The bank's liabilities are computed:** sight notes outstanding are its demand deposits; term notes
+  its term deposits. The reserve rule (parameters 44, 45) and the prudential rules apply to them. A
+  proof of liabilities for deposits is no longer needed.
+- **Interest on current deposits:** a sight note may carry a rate set by the bank; the chain computes
+  what is due, as for floaters. Interest on term deposits is in the note's schedule.
+- **Takeovers:** the notes pass to the buyer with the bank; no customer list is needed.
+- **Privacy:** amounts and holders are public on the testnet (level 1, as agreed); at launch, hidden
+  amounts with proofs (level 2) cover notes and so deposits.
+
 ### Deposits, reserves and the Fed's view (2026-11-27)
+
+**Partly superseded on 2026-12-02 by "Deposits are notes" above:** customer balances are no
+longer kept inside the bank. Kept for the reserve, freeze and Fed rules, and for history.
 
 **Principle (the founder, 2026-11-27): the protocol sets the rules for banks; banks build
 their own software.** As with mining clients, we specify what the chain checks (bank
