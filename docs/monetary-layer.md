@@ -406,6 +406,8 @@ it (unsecured loans, dollar desks). The
 ### The FX desk (agreed 2026-12-02: the simple model first)
 
 **Banks trade their own bitcoin; they do not hold customers' bitcoin** (the founder, 2026-12-02).
+- **Crypto only (the founder, 2026-12-02):** the desk trades primes against bitcoin, dollar
+  stablecoins (USDT, USDC) and other crypto; no fiat dollars or bank transfers.
 - **Customer sells BTC:** the customer sends BTC to the bank's bitcoin address; the bitcoin is now the
   bank's own; the bank pays primes from its operations address (or credits the customer's checking
   account), tagged as an FX trade.
@@ -428,8 +430,8 @@ it (unsecured loans, dollar desks). The
 1. **On-chain depositors** (for example a miner) deposit micro-units. The chain sees the
    deposit transfer, then only the bank's own activity. Hiding the entry as well is a job
    for the privacy layer.
-2. **Off-chain depositors** bring dollars, bitcoin or USDT; the customer never appears on
-   chain. Order:
+2. **Off-chain depositors** bring bitcoin, USDT or other crypto (no fiat, 2026-12-02); the
+   customer never appears on chain. Order:
    - **Testnet:** the bank converts at its **FX desk** (sells micro-units from its own
      stock at its quoted price) and records a micro-unit deposit. No protocol change.
    - **Next (not planned since 2026-12-02: only an FX desk, see "The FX desk"):** **bank-issued tokens** (for example "Bank X USD", "Bank X BTC"), backed 1:1:
