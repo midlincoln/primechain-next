@@ -183,7 +183,7 @@ rate it is worth about 29 years of that income.
   Accepting more rings raises the yield and so the rates, the reverse of a real Fed,
   because new money reaches holders as income rather than as cheap credit.
 
-**Where the Fed's micro-units come from** (open):
+**Where the Fed's micro-units come from** (decided 2026-12-01: **A only**):
 
 | | A. Fed lends its reserves | B. Fed creates the units |
 |---|---|---|
@@ -192,9 +192,9 @@ rate it is worth about 29 years of that income.
 | like | a credit union | the real Fed |
 | limit | the size of the reserves | haircuts, rate, a voted cap |
 
-Proposed: **A at the testnet; B modelled next.** B gives the Fed a second lever (rings
-set long-term growth, the discount rate sets short-term credit) but changes the supply
-rule (loans outstanding count), so it needs a model before a decision.
+**Decided (the founder, 2026-12-01): A only. The Fed never creates units,** not even in an
+emergency: there is no money but primes and cash. The Fed lends only what its fund holds (the
+banks' paid-in Fed shares and its cut of the income on reserves). B is dropped.
 
 ### Deposits, reserves and the Fed's view (2026-11-27)
 
@@ -412,9 +412,12 @@ real Fed.
   par, cannot be sold, and are refunded when the bank leaves; they pay a capped dividend from the Fed's
   income. They are held in the system, not in one validator (the regional model was dropped).
 - **The fund lends** to banks (the discount window, with notes) and receives the interest.
-- **Open:** whether the Fed also keeps a cut of the income on reserves (parameter 47); whether it may
-  create units in an emergency beyond its fund (option B), with a cap and a supermajority; the voice the
-  shares give banks in nominating the board.
+- **The Fed's cut of the income on reserves (agreed 2026-12-01):** the Fed keeps 10% of the ring income
+  earned by reserves and pays 90% to the banks as interest on reserves (parameter 47), so its fund grows
+  beyond the shares.
+- **No money creation (decided 2026-12-01):** the Fed lends only what its fund holds; it never creates
+  units (option B above is dropped).
+- **Open:** the voice the shares give banks in nominating the board.
 
 ### Prudential rules for banks (agreed 2026-11-27)
 
@@ -443,8 +446,9 @@ so no bank reports and every customer and the Fed see the same figures.
 
 **Limits:** concentration is per address, and a borrower can use many addresses; banks
 judge that risk themselves. With low reserves, the withdrawal claim is no longer fully
-covered by reserves at the Fed; covering a run beyond them needs the discount window, the
-Fed creating units (option B) or a deposit insurance fund paid by banks (open).
+covered by reserves at the Fed; a run beyond them is covered by the discount window up to the
+Fed fund, then by the freeze and wind-down (customers paid from the bank's reserves and other assets),
+or by a deposit insurance fund paid by banks (open). The Fed never creates units (2026-12-01).
 
 All numbers are parameters (D20); their values are open and a later model will propose
 ranges.
