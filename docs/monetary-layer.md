@@ -257,8 +257,8 @@ checks and customer service stay in client apps.
   (for example to pay depositors of a failed bank).
   - **Rule:** reserves ≥ ρ · demand deposits + ρ_term · term deposits. **The reserve
     ratio is a policy tool of the Fed** (agreed 2026-11-27; parameters 44 and 45, voted
-    like any parameter). **Starting values are open** (100% on demand deposits was only
-    proposed). Below 100%, banks lend from demand deposits and so create deposit money;
+    like any parameter). **Starting values (agreed 2026-12-01): 10% on demand deposits, 0% on
+    term deposits;** with capital ratio k = 8% and leverage ratio ℓ = 4% (parameters 57, 59). Below 100%, banks lend from demand deposits and so create deposit money;
     the other prudential rules below then carry the safety.
     A deposit must be matched by the bank's transfer to its reserve account within a
     grace period (a parameter); until then the bank can move nothing else out.
