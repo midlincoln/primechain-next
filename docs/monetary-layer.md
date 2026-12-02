@@ -419,8 +419,9 @@ it (unsecured loans, dollar desks). The
   come later with hash-and-time-locked swaps.
 - **The bank's bitcoin is its own business risk:** the chain cannot see Bitcoin, so BTC does not count
   toward capital, reserves or liquidity.
-- **Later:** customer bitcoin held in custody as "BTC at bank X" deposits, with observers checking the
-  bank's bitcoin addresses against what it owes; and hash-lock swaps.
+- **Only an FX desk: no deposits in other currencies (the founder, 2026-12-02), if ever.** Customer
+  bitcoin in custody ("BTC at bank X") and bank-issued currency tokens are not planned. Trust-free
+  hash-lock swaps remain a later option.
 
 **Two kinds of depositors (agreed 2026-11-27):**
 
@@ -431,7 +432,7 @@ it (unsecured loans, dollar desks). The
    chain. Order:
    - **Testnet:** the bank converts at its **FX desk** (sells micro-units from its own
      stock at its quoted price) and records a micro-unit deposit. No protocol change.
-   - **Next:** **bank-issued tokens** (for example "Bank X USD", "Bank X BTC"), backed 1:1:
+   - **Next (not planned since 2026-12-02: only an FX desk, see "The FX desk"):** **bank-issued tokens** (for example "Bank X USD", "Bank X BTC"), backed 1:1:
      a new asset type on the ledger, with proof of backing (BTC from the bank's public
      bitcoin addresses, dollars by attestation). Micro-units and tokens can then be
      exchanged on chain, with banks as market makers.
