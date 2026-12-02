@@ -153,6 +153,9 @@ Fed, but with no president appointing the board. Who takes the president's place
     in 1936).
   - Terms are counted in calendar dates, set in the board's charter.
   - Seats may stay empty until suitable people are found.
+- **Nominations (agreed 2026-12-02):** after the founder's first board, banks nominate candidates for
+  each seat that comes up, weighted by their Fed shares (`monetary-layer.md`, "The Fed fund"). Who
+  confirms them is open.
 
 ## Observers and recovery (agreed 2026-11-30)
 

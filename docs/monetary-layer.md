@@ -417,7 +417,9 @@ real Fed.
   beyond the shares.
 - **No money creation (decided 2026-12-01):** the Fed lends only what its fund holds; it never creates
   units (option B above is dropped).
-- **Open:** the voice the shares give banks in nominating the board.
+- **Banks nominate board members (agreed 2026-12-02):** when a board seat comes up (`next-plan.md`:
+  7 seats, 14-year terms), banks nominate candidates, weighted by their Fed shares. Who confirms the
+  nominees is open (proposed earlier: the observers, who have no money stake in policy).
 
 ### Prudential rules for banks (agreed 2026-11-27)
 
