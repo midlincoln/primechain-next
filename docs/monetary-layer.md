@@ -247,7 +247,29 @@ a bank owes, and to whom, is on chain.
     holders. The chain keeps a growth index per bank (as lending protocols do): balances are stored
     divided by the index at crediting, so interest accrues without touching accounts, and the bank's
     total is one multiplication, cheap to check against the ratios every block.
-- **Term deposits stay note objects:** each has its own amount, date and schedule.
+- **Term deposits (agreed 2026-12-02): a note issued by the bank to the customer,** "bank X pays the
+  holder 1,050 at height H", an ordinary note with the bank as issuer.
+  1. **Offers on chain:** the bank posts its term offers (`TERM_OFFER`: term in blocks, rate, minimum
+     amount; for example 10,000 blocks at 3%, 50,000 at 4%, minimum 100). It changes or withdraws them
+     at will; notes already issued keep their terms.
+  2. **Opening without the bank signing each time:** the customer accepts an offer by paying in (prime
+     units to the deposit address, or from their checking balance); in the same transaction the chain
+     issues the note on exactly those terms.
+  3. **The rate is fixed at opening,** unlike a checking account, whose rate the bank may change after
+     notice.
+  4. **One payment at maturity** (principal and interest) by default; coupon schedules if the bank
+     offers them.
+  5. **No early withdrawal by right;** that is what lets the bank lend the money (reserves on term
+     deposits are 0%, parameter 45). The holder can **sell the note** (term notes are transferable, like
+     negotiable certificates of deposit, unlike checking money) or ask the bank to **buy it back** at a
+     price the bank sets.
+  6. **At maturity** the bank pays the holder by height H, by default into the holder's checking account
+     at the bank, or to any address the holder names. **Automatic renewal** at the bank's offer of that
+     time, if chosen at opening.
+  7. **Not paid on time:** the note is overdue; the Fed pays the holder from the bank's reserves and the
+     bank is frozen, as for checking accounts.
+  8. **Protection:** the liquidity rule counts term notes falling due soon, so the bank must hold enough
+     before a wave of maturities; deposit insurance, once built, covers term deposits too.
 - **The bank's liabilities are computed:** sight notes outstanding are its demand deposits; term notes
   its term deposits. The reserve rule (parameters 44, 45) and the prudential rules apply to them. A
   proof of liabilities for deposits is no longer needed.
