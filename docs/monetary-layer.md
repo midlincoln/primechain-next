@@ -209,25 +209,35 @@ a bank owes, and to whom, is on chain.
   in "Loans as promissory notes".
 - **Current deposit = a sight note:** payable whenever the holder presents it (a veksel "at sight").
   Historically this is where banknotes came from.
-- **Depositing:** a transfer to a bank's deposit address issues, in the same transaction, a sight note
-  of the same amount to the sender's address. Cash and FX-desk deposits: the bank issues the sight note
-  itself, against the cash or outside money it received.
-- **Paying inside a bank:** Alice passes part of her sight note to Bob. This needs one new note action,
-  **`NOTE_SPLIT`** (one note becomes two of the same issuer and terms, amounts summing to the original),
-  followed by an endorsement. It is a chain transaction with a fee; banks may batch.
-- **Paying a customer of another bank:** Alice passes a sight note of bank A to Carol; Carol (or her
-  bank B) presents it to A. Banks collect each other's notes and settle the net between their reserve
-  accounts, like the old clearing houses.
-- **Withdrawing:** the holder presents a sight note (`NOTE_PRESENT`); the bank must pay within N blocks
-  (parameter 50). An unpaid presentation is an **overdue note**, visible to all: the Fed pays the
-  holder from the bank's reserve account and the bank is frozen (the freeze rules below). This replaces
-  the withdrawal claim and its rebuttal.
+- **Only active banks issue sight notes** (agreed 2026-12-02): they are deposits, so they need the
+  reserve account and the bank rules behind them. Everyone else issues notes as in "Loans as promissory
+  notes" (discount, fixed schedule, floater, series).
+- **How sight notes are kept (agreed 2026-12-02): one asset per bank, "deposit at bank X",** in the
+  existing asset ledger (balances per asset and address). Each unit is the bank's promise to pay one
+  micro-unit on demand; the bookkeeping is pooled per bank instead of one object per note. A customer's
+  checking account at X is their balance of that asset; the wallet shows it like any asset.
+  - **Depositing:** a transfer of prime units to a bank's deposit address credits the sender the same
+    amount of "deposit at X" in the same transaction; the prime units become the bank's assets. Cash and
+    FX-desk deposits: the bank credits the deposit asset itself, against what it received.
+  - **Paying:** an ordinary `transfer` of "deposit at X" (several inputs and outputs, memo). No split or
+    merge actions are needed.
+  - **Paying a customer of another bank:** Carol receives "deposit at X"; she redeems it at X, or hands
+    it to her bank Y, which redeems it. Banks settle the net between their reserve accounts, like the
+    old clearing houses.
+  - **Withdrawing (presenting):** the holder redeems an amount; the chain removes those units and records
+    a pending withdrawal that the bank must pay in prime units within N blocks (parameter 50).
+  - **Unpaid in time:** the withdrawal is overdue, visible to all; the Fed pays the holder from the bank's
+    reserve account and the bank is frozen. This replaces the withdrawal claim and its rebuttal.
+  - **Interest on checking accounts:** each bank posts one rate, changed after notice for all its
+    holders. The chain keeps a growth index per bank (as lending protocols do): balances are stored
+    divided by the index at crediting, so interest accrues without touching accounts, and the bank's
+    total is one multiplication, cheap to check against the ratios every block.
+- **Term deposits stay note objects:** each has its own amount, date and schedule.
 - **The bank's liabilities are computed:** sight notes outstanding are its demand deposits; term notes
   its term deposits. The reserve rule (parameters 44, 45) and the prudential rules apply to them. A
   proof of liabilities for deposits is no longer needed.
-- **Interest on current deposits:** a sight note may carry a rate set by the bank; the chain computes
-  what is due, as for floaters. Interest on term deposits is in the note's schedule.
-- **Takeovers:** the notes pass to the buyer with the bank; no customer list is needed.
+- **Takeovers:** the deposit asset and the term notes pass to the buyer with the bank; no customer list
+  is needed.
 - **Privacy:** amounts and holders are public on the testnet (level 1, as agreed); at launch, hidden
   amounts with proofs (level 2) cover notes and so deposits.
 
