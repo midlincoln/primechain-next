@@ -198,6 +198,9 @@ banks' paid-in Fed shares and its cut of the income on reserves). B is dropped.
 
 ### Deposits are notes (agreed 2026-12-02)
 
+**Why banks (the founder, 2026-12-02):** on chain anyone sends money anywhere, so payments are no
+reason for banks. Their key services are **FX trade and loans**; taking deposits is their choice.
+
 **The founder's point: a deposit is the bank's veksel to the customer.** Every deposit is a
 promissory note issued by the bank and held by the customer, on chain. This supersedes the parts of
 "Deposits, reserves and the Fed's view" below that keep customer balances inside the bank (the proof of
@@ -219,14 +222,15 @@ a bank owes, and to whom, is on chain.
   - **Depositing:** a transfer of prime units to a bank's deposit address credits the sender the same
     amount of "deposit at X" in the same transaction; the prime units become the bank's assets. Cash and
     FX-desk deposits: the bank credits the deposit asset itself, against what it received.
-  - **Paying:** an ordinary `transfer` of "deposit at X" (several inputs and outputs, memo). No split or
-    merge actions are needed.
-  - **Paying a customer of another bank:** Carol receives "deposit at X"; she redeems it at X, or hands
-    it to her bank Y, which redeems it. Banks settle the net between their reserve accounts, like the
-    old clearing houses.
-  - **Withdrawing (presenting):** the holder redeems an amount; the chain removes those units and records
-    a pending withdrawal that the bank must pay in prime units within N blocks (parameter 50).
-  - **Unpaid in time:** the withdrawal is overdue, visible to all; the Fed pays the holder from the bank's
+  - **Not transferable between customers (the founder, 2026-12-02):** a customer pays by redeeming,
+    not by passing bank money on. Example: Alice holds 1,000 "deposit at X"; she redeems 600 with the
+    instruction "pay Bob"; X pays Bob 600 in prime units; Alice's balance is 400. Bob receives primes
+    and needs no account anywhere. So no bank ever holds another bank's deposits, and **no clearing
+    between banks is needed.**
+  - **Redeeming (presenting):** the holder redeems an amount, naming any address to be paid (their own,
+    or a payee); the chain removes those units and records a pending payment that the bank must make in
+    prime units within N blocks (parameter 50). The rest of the balance stays.
+  - **Unpaid in time:** the payment is overdue, visible to all; the Fed pays the named address from the bank's
     reserve account and the bank is frozen. This replaces the withdrawal claim and its rebuttal.
   - **Interest on checking accounts:** each bank posts one rate, changed after notice for all its
     holders. The chain keeps a growth index per bank (as lending protocols do): balances are stored
