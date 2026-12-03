@@ -412,6 +412,21 @@ it (unsecured loans, dollar desks). The
   transfers happen (about a minute to final, roughly $1–2 per transfer, paid in TRX). Other networks
   (USDC on Ethereum or a cheaper Ethereum network) can be added later. The desk always names the
   network, so nobody sends to the wrong one. Known risk: Tether can freeze any address.
+- **Banks run their own services (agreed 2026-12-03, the founder: the organic path).** Each bank runs its
+  own TCP service speaking a standard PrimeChain **bank protocol** (the N1 frame format, with new message
+  types), at an endpoint listed in its bank record. Wallets, observers, explorers and validators reach any
+  bank through it, the same way for every bank.
+  - **First use, live FX prices:** a wallet asks for a price and gets a **quote signed with the bank's
+    key** ("I buy 1 BTC for X primes, valid until height H"). A trade carries the signed quote in its
+    memo; the chain checks the signature, so the bank must honour that price, and the price is public
+    afterwards. Nothing goes on chain until someone trades.
+  - **Reference quotes on chain:** every N blocks each bank posts an `FX_QUOTE`, binding for a minimum
+    amount; it prices the bank's currency holdings and the 20% limit, and gives the public price history.
+  - **Consensus never depends on a bank's server:** validators may query banks (for example to look at
+    quotes), but a block is valid only by what is on chain and signed. A bank's service being down or
+    slow can delay its customers, never the chain.
+  - **Later uses:** term offers, account opening, order status, and whatever else banks offer, as further
+    message types.
 - **What the bank runs:** a follower with the index (T1a); a Bitcoin node (pruned) or a trusted service;
   Tron access (a node or a service such as TronGrid) and a wallet holding USDT plus TRX for fees; a hot
   wallet for daily trades and the bulk kept offline; a fresh deposit address per order; the reference
