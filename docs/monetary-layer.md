@@ -403,6 +403,44 @@ it (unsecured loans, dollar desks). The
   plan of hidden amounts with proofs. A shielded pool (hidden parties and amounts, with
   ring income paid to the pool's public totals) stays a later option. Cash is separate.
 
+### The bank protocol, phase 1 (agreed 2026-12-03)
+
+**Transport:** TCP with the N1 frame format (length, type, payload) and a new range of message types for
+banks. Each bank lists its **endpoint** (host:port) in its bank record; a follower lists all active banks
+and their endpoints, so wallets find banks from the chain.
+
+**Identity:** the bank record also lists a **service key**, a hot key used only to sign the service's
+answers (the owners' control stays offline). On connecting, the bank sends `BANK_HELLO` (bank ID,
+service key, protocol version, features), signed; the client checks it against the bank record on
+chain, so nobody can impersonate a bank.
+
+**Messages** (public information only, so no encryption yet):
+
+| Request | Answer |
+|---|---|
+| `QUOTE_REQUEST` (currency, buy or sell, amount) | `QUOTE`: price, amount, valid until height H, quote ID, signed by the service key |
+| `TERM_OFFERS_REQUEST` | the bank's current term offers, signed |
+| `FX_ORDER` (the quote, the customer's prime address, their address on the other chain) | `ORDER_ACK`: order ID, a fresh deposit address on Bitcoin or Tron, the memo to use, expiry; signed |
+| `ORDER_STATUS` (order ID) | waiting, received or paid, with the transaction IDs on both chains |
+| any | `REFUSED` with a reason |
+
+Limits per client (requests per second, open connections), as on the public port (N3).
+
+**How far a signed quote is enforced (corrects 2026-12-03 earlier):** a signed quote is about 3.4 KB and
+the chain cannot see Bitcoin or Tron, so the chain cannot check a quote inside a trade or force a payout.
+- **The trade's memo carries 64 bytes:** the quote ID (32) and the other chain's transaction ID (32),
+  linking the two legs publicly.
+- **Disputes:** if the bank does not honour a quote, the customer posts `FX_DISPUTE` on chain with the
+  full signed quote and the other chain's transaction ID. Observers check the other chain and confirm in
+  their checkpoints; confirmed and unpaid, the bank's FX is frozen and the dispute is public.
+- Fully trust-free trades come later with hash-lock swaps.
+
+**Consensus never depends on a bank's server** (above).
+
+**Later phases:** phase 2, private requests (account opening, balances, a customer's own orders), needs
+encryption (TLS with a hybrid post-quantum key exchange) and requests signed by the customer's key;
+phase 3, whatever else banks offer.
+
 ### Exchanges through banks (noted 2026-12-03; details later)
 
 **No listing is needed at launch:** banks' FX desks are the way in and out. If primes are later listed on
@@ -431,9 +469,8 @@ an exchange (for example Binance), **a bank is the middleman**: the exchange nev
   types), at an endpoint listed in its bank record. Wallets, observers, explorers and validators reach any
   bank through it, the same way for every bank.
   - **First use, live FX prices:** a wallet asks for a price and gets a **quote signed with the bank's
-    key** ("I buy 1 BTC for X primes, valid until height H"). A trade carries the signed quote in its
-    memo; the chain checks the signature, so the bank must honour that price, and the price is public
-    afterwards. Nothing goes on chain until someone trades.
+    service key**. The customer keeps it as evidence; the trade links to it on chain (see "The bank
+    protocol, phase 1" for how far it can be enforced).
   - **Reference quotes on chain:** every N blocks each bank posts an `FX_QUOTE`, binding for a minimum
     amount; it prices the bank's currency holdings and the 20% limit, and gives the public price history.
   - **Consensus never depends on a bank's server:** validators may query banks (for example to look at
