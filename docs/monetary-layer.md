@@ -408,6 +408,15 @@ it (unsecured loans, dollar desks). The
 **Banks trade their own bitcoin; they do not hold customers' bitcoin** (the founder, 2026-12-02).
 - **Crypto only (the founder, 2026-12-02):** the desk trades primes against bitcoin, dollar
   stablecoins (USDT, USDC) and other crypto; no fiat dollars or bank transfers.
+- **First pairs (the founder, 2026-12-03): BTC and USDT on Tron.** Tron is where most everyday USDT
+  transfers happen (about a minute to final, roughly $1–2 per transfer, paid in TRX). Other networks
+  (USDC on Ethereum or a cheaper Ethereum network) can be added later. The desk always names the
+  network, so nobody sends to the wrong one. Known risk: Tether can freeze any address.
+- **What the bank runs:** a follower with the index (T1a); a Bitcoin node (pruned) or a trusted service;
+  Tron access (a node or a service such as TronGrid) and a wallet holding USDT plus TRX for fees; a hot
+  wallet for daily trades and the bulk kept offline; a fresh deposit address per order; the reference
+  desk tool. **On our chain:** `FX_QUOTE` and a fixed memo format (quote ID, the other chain's
+  transaction ID).
 - **Customer sells BTC:** the customer sends BTC to the bank's bitcoin address; the bitcoin is now the
   bank's own; the bank pays primes from its operations address (or credits the customer's checking
   account), tagged as an FX trade.
