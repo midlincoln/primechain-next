@@ -228,7 +228,20 @@ used for every key in the chain, is a structured lattice scheme.
 3. **An emergency scheme ready:** SLH-DSA (SPHINCS+, FIPS 205), which rests only on hash functions;
    large signatures (about 8–17 KB), so for validator keys, cold keys and emergency migration.
 
-To do: review the code and formats for (1) and propose (2) and (3) concretely, before the testnet.
+4. **Keys always derive from the 24-word seed in one standard way** (T1b), so an owner can later
+   prove ownership by a zero-knowledge proof of the seed, built only on hash functions (a STARK), even
+   after the signature scheme is broken and even for keys already used.
+5. **A migration path with a deadline,** decided by validator vote: the new scheme is added, holders move
+   their funds by height H, and after H old-scheme signatures are no longer accepted.
+6. **Rescue after the deadline:** funds not moved in time stay claimable by a seed proof (4) or by
+   commit, delay and reveal (the owner first posts a hash committing to the move, waits, then reveals the
+   old signature; an attacker cannot jump ahead). Lost access is the exception, not the rule.
+
+Old blocks need no new signatures: final history rests on hashes and finality, not on old signatures
+staying unforgeable (signatures may even be pruned after finality, D15).
+
+To do: review the code and formats for (1) and propose (2), (3) and (4)–(6) concretely, before the
+testnet.
 
 ## Alongside
 
