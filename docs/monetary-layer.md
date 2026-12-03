@@ -794,6 +794,38 @@ pledged ring cannot be sold; one lien per ring at first. Rates, schedules, hairc
 loan books stay in client apps; the chain only records the lien. This is a ring record,
 not bank logic, so it fits "banking is client side" (2026-11-25).
 
+### Leasing rings (agreed 2026-12-03)
+
+**The founder's view:** few owners will sell a ring unless they must; renting it out is the sensible
+middle way. Anyone can find a ring, but **banks are natural tenants:** they have capital, can mine, and
+want steady income to match their term deposits.
+
+**Why a tenant mines:** a ring pays only when its rows are recorded; each row's issuance goes 50% to the
+miner who recorded it, 35% to holders of the main-chain prime below, 15% to whoever is the ring's payee at
+that block (R11; ring records §4). A tenant that also mines a ring gets 65% of what it records; one that
+popularises mining gets 15% of what others record. Rows recorded after the lease pay the owner again, so a
+tenant wants the ring mined during the lease. Leases pass the reason to keep a ring mined from an idle
+owner to an active tenant.
+
+**`RING_LEASE`** (a ring record transaction), signed by the owner and the tenant: the ring, the tenant,
+the end height, and the rent (an amount paid in the same transaction, and/or a rent note with a schedule).
+- **Effect:** the payee is the tenant until the end height, then the owner again, automatically (a
+  planned entry in the payee history).
+- **Up-front rent** sells the next stretch of income while keeping the ring: cash for the owner with no
+  risk of losing the ring. **Periodic rent** is a note from the tenant; if it goes overdue, the lease ends
+  and the payee returns to the owner from the next block.
+- **Nobody's share changes but the owner's:** miners keep their 50%, holders their 35%; the tenant gets
+  the 15% for rows recorded during the lease; the owner gets the rent, then the 15% again.
+
+**Rules:**
+1. **Owner and payee become two fields** of the ring record (the same when there is no lease).
+2. **Sale does not break a lease:** the owner may sell during a lease; the buyer becomes owner and gets
+   the income when the lease ends.
+3. **No subletting at first:** the tenant cannot reassign the income during the lease.
+4. **Liens:** a lease on a mortgaged ring needs the lender's signature; an annuity lien and a lease cannot
+   overlap (the same 15% cannot go to two parties).
+5. **One lease per ring at a time;** ending early needs both signatures (or an overdue rent note).
+
 ## Cash (exploratory, 2026-11-23; still being thought through)
 
 **Decided (2026-11-25, replaces the class-group decision of 2026-11-24):** cash

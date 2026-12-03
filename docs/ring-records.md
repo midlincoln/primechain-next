@@ -16,6 +16,7 @@ come first. Rules: `rings-design.md`. Numbers marked * are starting values.
 | Ring batch, ring block | rings file | consensus |
 | `RING_PAYEE` | main block (transaction) | current payee |
 | `RING_LIEN`, `RING_LIEN_REPAY`, `RING_LIEN_CLAIM` (proposed) | main block (transaction) | payee and lender; payee; lender |
+| `RING_LEASE` (agreed 2026-12-03, `monetary-layer.md` "Leasing rings") | main block (transaction) | owner and tenant (and the lender, if the ring is mortgaged) |
 | Payout, claim | **not written: read from the rows** | — |
 
 ## 1. Names
