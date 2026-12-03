@@ -214,6 +214,22 @@ observer key. No protocol change.
   change of validator set without the old validators' signatures. Starting values (N, T, the window,
   the wait) are proposed then.
 
+## Security: never stuck with one signature scheme (agreed 2026-12-03)
+
+**The founder:** we must stay flexible in the key scheme, so that one compromised algorithm never traps
+the chain. Prompted by reports (Metzdowd cryptography list, 2026-12-01) of Anthropic results that are
+"not an immediate break" but "lower long-term confidence in structured lattices". ML-DSA-65 (Dilithium),
+used for every key in the chain, is a structured lattice scheme.
+1. **Scheme agility, checked end to end:** every key carries a scheme and version; an address holder can
+   move to a new scheme with one signed migration; validators can rotate their consensus keys likewise.
+   Addresses are hashes of keys, so a key is not exposed until its first use.
+2. **Hybrid signatures for the most valuable keys:** ML-DSA plus Ed25519 (a forger must break both; +64
+   bytes per signature), first for validator consensus keys.
+3. **An emergency scheme ready:** SLH-DSA (SPHINCS+, FIPS 205), which rests only on hash functions;
+   large signatures (about 8–17 KB), so for validator keys, cold keys and emergency migration.
+
+To do: review the code and formats for (1) and propose (2) and (3) concretely, before the testnet.
+
 ## Alongside
 
 - v3 position paper and a reply on Metzdowd, once A2–A4 have results.
