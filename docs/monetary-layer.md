@@ -247,6 +247,20 @@ a bank owes, and to whom, is on chain.
     holders. The chain keeps a growth index per bank (as lending protocols do): balances are stored
     divided by the index at crediting, so interest accrues without touching accounts, and the bank's
     total is one multiplication, cheap to check against the ratios every block.
+- **Banks in a signature compromise (agreed 2026-12-03).** After a deposit the primes are the bank's, in
+  its addresses: migrating them to a new signature scheme is the bank's job. What the depositor still
+  holds is the bank's note, registered to their address; their key matters for redeeming it. Two bank
+  powers protect it:
+  - **`ACCOUNT_RECOVER`:** the bank re-registers a customer's sight notes, and term notes still held by
+    the customer they were issued to, to a new address, after checking who the customer is by its own
+    means (a registered note can be re-issued by its issuer; a term note that was sold cannot). Signed by
+    the bank, public on chain, effective after a notice period during which the customer can object.
+  - **Emergency hold:** only while validators have declared a signature emergency, a bank may delay a
+    redemption by up to N blocks, stating a reason, to check with the customer. Public and time-limited,
+    so it cannot be used to stall withdrawals in normal times.
+
+  So a depositor has a line of defence that a bare address lacks: a bank that knows them can recover
+  their account and stop a thief. Abuse of either power is visible to customers, observers and the Fed.
 - **Term deposits (agreed 2026-12-02): a note issued by the bank to the customer,** "bank X pays the
   holder 1,050 at height H", an ordinary note with the bank as issuer.
   1. **Offers on chain:** the bank posts its term offers (`TERM_OFFER`: term in blocks, rate, minimum

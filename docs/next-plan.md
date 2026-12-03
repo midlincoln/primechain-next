@@ -237,6 +237,10 @@ used for every key in the chain, is a structured lattice scheme.
    commit, delay and reveal (the owner first posts a hash committing to the move, waits, then reveals the
    old signature; an attacker cannot jump ahead). Lost access is the exception, not the rule.
 
+7. **Banks as a further line of defence:** deposited primes are migrated by the bank; depositors' notes
+   are protected by `ACCOUNT_RECOVER` and the emergency hold (`monetary-layer.md`, "Banks in a signature
+   compromise"). A clear advantage of banks for the chain.
+
 Old blocks need no new signatures: final history rests on hashes and finality, not on old signatures
 staying unforgeable (signatures may even be pruned after finality, D15).
 
