@@ -403,6 +403,20 @@ it (unsecured loans, dollar desks). The
   plan of hidden amounts with proofs. A shielded pool (hidden parties and amounts, with
   ring income paid to the pool's public totals) stays a later option. Cash is separate.
 
+### Exchanges through banks (noted 2026-12-03; details later)
+
+**No listing is needed at launch:** banks' FX desks are the way in and out. If primes are later listed on
+an exchange (for example Binance), **a bank is the middleman**: the exchange never runs our software.
+- The bank runs everything on our chain and gives the exchange an API, as custodians do for exchanges
+  today.
+- **Deposits:** users send primes to the exchange's address at the bank with a memo carrying their
+  exchange ID (the T1-0 memo); the bank reports each deposit to the exchange. **Withdrawals:** the
+  exchange instructs the bank, which pays the user's address.
+- **Custody, not a deposit (proposed):** the exchange's primes stay its own, in addresses the bank
+  operates for it; they are neither the bank's assets nor its debts, so a bank failure does not touch
+  them. A small public record may show which addresses a bank operates for which client.
+- An exchange may also become a bank itself.
+
 ### The FX desk (agreed 2026-12-02: the simple model first)
 
 **Banks trade their own bitcoin; they do not hold customers' bitcoin** (the founder, 2026-12-02).
