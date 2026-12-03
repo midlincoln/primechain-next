@@ -65,6 +65,7 @@ so far. The rest is designed or planned.
 | 82 | **largest step of a reward vote**: one vote moves 1 or 17 by at most this share of its current value; one waiting change each | 25% (proposed 2026-11-30) | T2 |
 | 83 | **minimum capital of a new bank** (the founders' contributions together, checked at `BANK_FOUND`); applies to new registrations only | 1,000 P (proposed 2026-12-01, testnet) | monetary-layer, "Onboarding a bank" |
 | 84 | **waiting period of a registered bank** before it may take deposits, in blocks | 1,000 (proposed) | monetary-layer, "Onboarding a bank" |
+| 85 | **net open currency position of a bank, at most**, as a share of its capital (FX desk) | 20% (agreed 2026-12-03) | monetary-layer, "The FX desk" |
 | | **Validators and consensus** | | |
 | 10 | epoch length (fee pool payout) | 100 blocks | D17, engine |
 | 11 | notice for voted changes | 100 blocks | A3-2, engine |

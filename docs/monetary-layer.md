@@ -428,8 +428,23 @@ it (unsecured loans, dollar desks). The
 - **Trust:** whoever pays first trusts the other side (the customer sending BTC, or the bank when it
   sends BTC first). Every quote and trade is public, so a bank that cheats is seen. Trust-free trades
   come later with hash-and-time-locked swaps.
-- **The bank's bitcoin is its own business risk:** the chain cannot see Bitcoin, so BTC does not count
-  toward capital, reserves or liquidity.
+- **Foreign currencies (agreed 2026-12-03): BTC and USDT are treated as our foreign currencies, like
+  ordinary currencies under Basel, not as Basel's crypto category.** They count at market value, and the
+  bank's open position is limited. This supersedes "BTC does not count" (2026-12-02).
+  - **Which currencies, decided by validators:** a currency (with its network, such as USDT on Tron) can
+    be traded at a desk only once validators approve it by vote. To start: BTC and USDT on Tron.
+  - **The position, computed by the chain:** every FX trade carries in its memo the currency and amount
+    of the other leg; per bank and currency, position = bought − sold. Nothing is reported.
+  - **The price, from the bank's own quotes:** holdings are valued at the bank's own buy price (a binding
+    offer, for a minimum amount and recent), or the median of all banks' buy prices when there are
+    several. Inflating it to raise capital costs the bank money, since customers sell to it at that
+    price.
+  - **The limit:** net open position (the larger of all net long and all net short positions, in prime
+    value, as in Basel's shorthand method) ≤ 20% of capital (parameter 85). An FX trade that would breach
+    it is invalid: the chain refuses its prime leg. Trades that reduce the position are always allowed.
+  - **Holdings checked by observers:** the bank registers its bitcoin and Tron addresses on chain;
+    observers attest their balances in signed checkpoints (by hand at first). If holdings fall short of
+    the position, the bank's FX is frozen and its currency counts as zero until fixed.
 - **Only an FX desk: no deposits in other currencies (the founder, 2026-12-02), if ever.** Customer
   bitcoin in custody ("BTC at bank X") and bank-issued currency tokens are not planned. Trust-free
   hash-lock swaps remain a later option.
