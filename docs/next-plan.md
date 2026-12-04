@@ -223,8 +223,13 @@ used for every key in the chain, is a structured lattice scheme.
 1. **Scheme agility, checked end to end:** every key carries a scheme and version; an address holder can
    move to a new scheme with one signed migration; validators can rotate their consensus keys likewise.
    Addresses are hashes of keys, so a key is not exposed until its first use.
-2. **Hybrid signatures for the most valuable keys:** ML-DSA plus Ed25519 (a forger must break both; +64
-   bytes per signature), first for validator consensus keys.
+2. **Hybrid signatures for every key, no PQ-only (agreed 2026-12-04):** ML-DSA-65 plus Ed25519; a
+   signature is valid only if both parts check, so a forger must break both (a lattice break alone or a
+   quantum computer alone is not enough). Cost: +32 bytes of key and +64 bytes of signature, under 2% of
+   a transfer. Applies to validator consensus keys and to user keys from T1b on; both halves derive from
+   the same 24 words (4). Following the cryptography list (cirg.org statement 2026-11-30, Gutmann,
+   Fairbrother, 2026-12-02/03): "change to hybrid, no PQ-only allowed". Addresses carried over from v1
+   (ML-DSA only) keep working and move to hybrid with one signed migration (1).
 3. **An emergency scheme ready:** SLH-DSA (SPHINCS+, FIPS 205), which rests only on hash functions;
    large signatures (about 8–17 KB), so for validator keys, cold keys and emergency migration.
 

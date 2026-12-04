@@ -32,6 +32,7 @@ Nothing is built yet. Output below is illustrative.
 |---|---|
 | `keygen [--words]` | a new key from 24 backup words, shown once; the key file is locked with a passphrase (see "Keys and safety") |
 | `restore --words` | rebuild the key file from the 24 words, with a new passphrase |
+| `upgrade --key FILE` | move an old ML-DSA-only address to a hybrid one (one signed migration) |
 | `address` | as now |
 | `watch --address A` | add an address to watch: `balance`, `history` and `rewards` work for it with no key on the machine |
 | `balance` | as now, plus `--all`: every asset you hold, with totals |
@@ -83,7 +84,13 @@ Nothing is built yet. Output below is illustrative.
   - `keygen` makes the key from 24 words and shows them once; the user writes them down.
   - The words recreate the key (`restore --words`), so a lost key file or a forgotten passphrase is
     recovered from them. Without the words, a lost passphrase means a lost key, as in v1.
-  - The words stand for a 32-byte seed; the ML-DSA-65 key is derived from it deterministically.
+  - The words stand for a 32-byte seed. Two keys are derived from it deterministically, in one
+    standard way (domain-separated hashes of the seed): an ML-DSA-65 key and an Ed25519 key.
+  - **Hybrid keys (agreed 2026-12-04):** a new address is the hash of both public keys, and every
+    transfer carries both signatures; validators accept it only if both check (`next-plan.md`,
+    "Security", item 2). About 100 bytes more per transfer.
+  - Old ML-DSA-only keys (A3.2 test keys, addresses from v1) still sign as before; `upgrade --key FILE`
+    sends the one signed migration to a hybrid address.
 - **Passphrase on the key file.**
   - The key file is locked with a passphrase (scrypt + AES-GCM, as v1's miner identity file). A
     stolen file alone is useless.
