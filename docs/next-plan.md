@@ -158,6 +158,27 @@ Fed, but with no president appointing the board. Who takes the president's place
   each seat that comes up, weighted by their Fed shares (`monetary-layer.md`, "The Fed fund"). Who
   confirms them is open.
 
+**Validators' incentive to stay honest (parked deliberately by the founder, 2026-12-04):** a large,
+separate topic, to be designed on its own. Starting points (`foundations-notes.md`, sections 5–6):
+- **Accountability first:** two conflicting signed votes are their own proof; detection is certain.
+- **Bounded penalties:** with certain detection, a modest penalty deters (Becker 1968): the bond
+  (item 4) or the seat, never more. Transparency instead of severity.
+- **Stated openly:** BFT needs n ≥ 3f + 1. Today's 3 validators survive one crash but no dishonest
+  validator; 4 tolerate one, 7 tolerate two. Aim: at least 4 independent validators at mainnet launch,
+  7 later.
+
+**Voting (agreed 2026-12-04):**
+- **Institutions vote in public:** banks (nominations), validators (parameters, versions) and the board
+  sign their votes on the chain, so every vote can be checked and attributed, as with legislators'
+  recorded votes.
+- **One yes/no vote per nominee** (approval voting), not rankings; ranked rules can always be gamed
+  (Gibbard–Satterthwaite).
+- **No secret-ballot cryptography** unless individual holders ever vote; it would then be designed
+  separately (verifiable, receipt-free, coercion-resistant).
+- **A cap per bank** on the nomination weight (for example 20%) is to be decided with the Fed
+  ownership rules, so that one large bank cannot carry a nomination alone (the governance result in
+  `foundations-notes.md`, section 4).
+
 ## Observers and recovery (agreed 2026-11-30)
 
 **Observers:** like the Fed's examiners, they do not run payments; they check and report.
