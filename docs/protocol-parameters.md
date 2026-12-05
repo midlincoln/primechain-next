@@ -70,6 +70,7 @@ so far. The rest is designed or planned.
 | 87 | **FX dispute window** (blocks): a customer's locked primes go to the bank this long after `FX_FILL`, unless disputed | 2,880 (about 6 hours; proposed 2026-12-05) | monetary-layer, "FX details" |
 | 88 | **smallest FX trade counted for valuation** | 10 P (proposed 2026-12-05) | monetary-layer, "The FX desk" |
 | 89 | **FX valuation window** (blocks): banks' currency holdings are valued at the volume-weighted median price of trades in this window | 11,520 (about a day; proposed 2026-12-05) | monetary-layer, "The FX desk" |
+| 90 | **large exposure to one bank, at most**, as a share of the lending bank's capital (its loans to and notes of that bank, secured or not) | 25% (proposed 2026-12-05; Basel's large-exposure limit) | monetary-layer, "Interbank lending" |
 | | **Validators and consensus** | | |
 | 10 | epoch length (fee pool payout) | 100 blocks | D17, engine |
 | 11 | notice for voted changes | 100 blocks | A3-2, engine |

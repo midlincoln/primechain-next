@@ -432,6 +432,7 @@ chain, so nobody can impersonate a bank.
 
 | Request | Answer |
 |---|---|
+| `INTERBANK_RATES` (added 2026-12-05) | the rates at which the bank lends and borrows between banks, by term, signed |
 | `PRICES` (added 2026-12-05) | the bank's current buy and sell price per pair, with the largest amount at each, signed; live prices never go on chain |
 | `QUOTE_REQUEST` (currency, buy or sell, amount) | `QUOTE`: price, amount, valid until height H, quote ID, signed by the service key |
 | `TERM_OFFERS_REQUEST` | the bank's current term offers, signed |
@@ -717,6 +718,33 @@ follows it within one limit.
 **What the protocol needs:** the note table, `NOTE_LIEN` and the fund's balance (all existing); one new
 transaction, `FED_BORROW`, with eligibility checked from the note table and the bank records; and the
 automatic transfer of pledged notes on default.
+
+### Interbank lending (sketch agreed 2026-12-05)
+
+1. **Unsecured:** bank A buys bank B's short note (the overnight market, like US fed funds). For A an
+   asset with a low risk weight (20%, as Basel for claims on banks); for B a debt in its book.
+2. **Secured (repo):** A lends against notes B pledges (`NOTE_LIEN`, haircut agreed between them); if
+   B defaults, the pledged notes pass to A automatically.
+3. **Lending reserves:** a bank with reserves above its requirement lends the surplus to a bank that is
+   short: the reserve balance moves from A to B at the Fed together with B's note to A, in one
+   transaction. Reserves go where they are needed without the Fed lending anything, which spares the
+   limited purse.
+4. **Large exposures:** A's total loans to and notes of B, at most 25% of A's capital (Basel's
+   large-exposure rule, parameter 90), checked when a note is bought or pledged, so one failure does not
+   topple the next bank.
+5. **Rates offered over the bank protocol (the founder, 2026-12-05):** each bank may publish the rates
+   at which it lends and borrows between banks (`INTERBANK_RATES`, signed, as `PRICES` for FX); deals
+   are made bank to bank, and only the note and the payment go on chain.
+6. **A reference rate from the chain:** the volume-weighted median rate of short interbank notes over
+   the last day, computed from the note table: like SOFR or the former LIBOR, but from actual loans, not
+   from what banks report. Floaters may use it as their index.
+
+**Default:** an ordinary overdue note; A takes the loss or the pledged notes. If B is frozen, A's claim
+joins B's wind-down after depositors.
+
+**What the protocol needs:** notes, liens, bank records and reserve balances (existing); the paired
+reserve move with a note; the exposure check; the reference rate computed from the note table; and the
+`INTERBANK_RATES` message on the bank protocol (off chain).
 
 ### Deposit insurance (agreed 2026-12-02: designed now, built after the testnet)
 
