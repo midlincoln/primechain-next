@@ -454,6 +454,8 @@ private:
     // T1b: the status file
     std::unique_ptr<StatusTracker> status_;
     std::uint64_t status_written_ms_{0}, status_written_height_{UINT64_MAX};
+    std::uint64_t status_run_start_{0};              // unix seconds when this run started
+    std::uint64_t status_live_from_{UINT64_MAX};     // the height at which this run first caught up
     std::string status_error_;  // the last error written to the log (logged once)
 };
 
@@ -632,7 +634,10 @@ bool Daemon::startup(std::string& error) {
         engine_.emplace(std::move(*engine));
         mode_ = Mode::Follow;
         if (config_.index && !finishIndex(error)) return false;
-        if (config_.index && !config_.status_json.empty()) status_ = std::make_unique<StatusTracker>();  // T1b
+        if (config_.index && !config_.status_json.empty()) {  // T1b
+            status_ = std::make_unique<StatusTracker>();
+            status_run_start_ = static_cast<std::uint64_t>(std::time(nullptr));
+        }
         refreshContext();
         catchup_->setFetching(true, nowMs());
         logLine(std::string("start follow build=") + buildCommit() + " network=" + config_.network_id + " genesis=" + hex(genesis_hash_) +
@@ -2570,7 +2575,10 @@ void Daemon::statusFileTick(std::uint64_t now) {
     if (!index_ || !index_stopped_.empty()) return;
     const std::uint64_t wall = static_cast<std::uint64_t>(std::time(nullptr));
     std::string error;
-    if (!status_->advance(*index_, wall, 2000, error)) {
+    const std::uint64_t best = catchup_->bestPeerHeight();
+    const bool live = catchup_->caughtUp() && best > 0 && engine().height() + config_.catchup_gap >= best;
+    if (live && status_live_from_ == UINT64_MAX) status_live_from_ = engine().height();
+    if (!status_->advance(*index_, wall, status_run_start_, status_live_from_, 2000, error)) {
         if (error != status_error_) logLine("status file: cannot read the index: " + error);
         status_error_ = error;
         return;
@@ -2584,12 +2592,14 @@ void Daemon::statusFileTick(std::uint64_t now) {
     in.block_peers = catchup_->peerCount();
     in.block_peers_in_step = catchup_->peersInStep(std::max<std::uint64_t>(1, config_.catchup_gap));
     in.now = wall;
+    in.syncing = !live;
     if (!replaceFile(config_.status_json, status_->json(engine(), in), 0644, error)) {
         if (error != status_error_) logLine("status file: " + error);
         status_error_ = error;
-    } else {
-        status_error_.clear();
+        status_written_ms_ = now;  // retried in 60 s (the height is not marked written)
+        return;
     }
+    status_error_.clear();
     status_written_ms_ = now;
     status_written_height_ = index_->height();
 }

@@ -25,13 +25,20 @@ struct StatusInputs {
     std::size_t block_peers{0};          // the follower's block peers (the validators it follows)
     std::size_t block_peers_in_step{0};  // of them, those within catchup_gap of the highest reported height
     std::uint64_t now{0};                // unix seconds (local clock)
+    bool syncing{false};                 // not caught up with its block peers yet (the windows wait for it)
 };
 
 class StatusTracker {
 public:
     // Reads the heights after the last one read, up to the index's height, at most `max_heights`. False
     // (with `error`) if the index cannot be read; the tracker is then left as it was.
-    bool advance(const Index& index, std::uint64_t now, std::size_t max_heights, std::string& error);
+    //
+    // Heights a follower applied while catching up carry the time of that sync, not of their mining: a fresh
+    // follower would count the whole chain as "the last day". So a height applied in this run (local time >=
+    // `run_start`) and at or below `live_from` (the height at which this run first caught up; UINT64_MAX while
+    // it has not) stays out of the hour and day windows. It still counts in units_issued and last_prime.
+    bool advance(const Index& index, std::uint64_t now, std::uint64_t run_start, std::uint64_t live_from, std::size_t max_heights,
+                 std::string& error);
     bool caughtUp(const Index& index) const { return scanned_ >= index.height(); }
     std::uint64_t scanned() const { return scanned_; }
     // The index was cut back (a rollback of uncertified blocks): read it again from the start.
@@ -40,12 +47,14 @@ public:
     std::string json(const Engine& engine, const StatusInputs& in) const;
 
     static constexpr std::size_t kTopMiners = 5;
+    // Memory bounds of the windows (a day of fast blocks fits; beyond, the oldest are dropped).
+    static constexpr std::size_t kMaxBlocks = 200000, kMaxEarnings = 400000;
 
 private:
     void expire(std::uint64_t now);
 
     std::uint64_t scanned_{0};
-    Amount issued_;                         // range, prime and ring rewards so far (what was issued to holders)
+    Amount issued_;                         // range and prime rewards so far: the main-chain units issued
     struct Last {
         std::uint64_t height{0}, time{0};
         Integer prime{0};

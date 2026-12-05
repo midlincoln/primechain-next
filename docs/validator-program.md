@@ -710,11 +710,19 @@ Fields: `network`, `height`, `tip`, `time` (local apply time of the last block),
 `index_height`, `frontier`, `accepted_frontier`, `last_prime` (`prime`, `height`, `provider`),
 `blocks_last_hour`, `blocks_last_day`, `validators_active` (the set on chain), `validators_in_step`
 (block peers whose height is within `catchup_gap` of the highest reported) and `block_peers`, `fee_pool`
-(the largest 20 assets), `fee_pool_total`, `fee_pool_assets`, `units_issued` (range, prime and ring
-rewards so far: what was issued to holders), `top_miners_day` (5, by rewards, with primes and ranges),
-`version` (the build), `times` ("local, approximate").
+(the largest 20 assets), `fee_pool_total`, `fee_pool_assets`, `units_issued` (range and prime
+rewards so far: the main-chain units issued; ring awards are ring-asset units and not counted),
+`top_miners_day` (5, by range and prime rewards, with primes and ranges), `syncing` (true until the
+follower has caught up with its block peers), `version` (the build), `times` ("local, approximate").
 
 How: the follower reads its own index, at most 2,000 heights per loop turn, from the start after each
 (re)start; the first file appears once that reading has caught up (seconds for a young chain). The hour
 and day windows use the follower's local apply times, like every time in the index. After a rollback of
 uncertified blocks the reading starts again from the start.
+
+**Sync times are left out of the windows.** A height applied while the follower catches up is stamped
+with the time of that sync, not of its mining, so a fresh follower would count the whole chain as "the
+last day". Heights applied in the current run at or below the height where it first caught up stay out
+of `blocks_last_*` and `top_miners_day` (they still count in `units_issued` and `last_prime`). Heights
+indexed in an earlier run keep their stored times. The windows hold at most 200,000 blocks and 400,000
+rewards (the oldest are dropped beyond).

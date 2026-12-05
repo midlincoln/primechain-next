@@ -846,16 +846,19 @@ void handshakeTest(const std::string& binary, std::uint16_t base) {
         spit(net.configs[2], conf.substr(0, conf.find("genesis = ")) + "genesis = " + path + "\n" +
                                  conf.substr(conf.find('\n', conf.find("genesis = ")) + 1));
         net.procs[2] = spawn(binary, {"run", "--config", net.configs[2]}, net.log(2));
-        const double until = seconds() + 30;
-        while (seconds() < until && !(logHas(net, 0, "wrong genesis") && logHas(net, 2, "wrong genesis"))) sleepMs(200);
-        const std::string l0 = slurp(net.log(0)), l2 = slurp(net.log(2));
         auto count = [](const std::string& s, const std::string& what) {
             std::size_t c = 0;
             for (auto at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) ++c;
             return c;
         };
+        // Validator 0's log already has one "wrong genesis" (the hand-made handshake above): wait for a second,
+        // from the new process (validator 0 redials it after its back-off, up to 16 s).
+        const double until = seconds() + 60;
+        while (seconds() < until && !(count(slurp(net.log(0)), "wrong genesis") >= 2 && logHas(net, 2, "wrong genesis"))) sleepMs(200);
+        const std::string l0 = slurp(net.log(0)), l2 = slurp(net.log(2));
         require(count(l0, "wrong genesis") >= 2 && count(l2, "wrong genesis") >= 1,
-                "a validator with another genesis is refused, and refuses (logged on both sides)");
+                "a validator with another genesis is refused, and refuses (logged on both sides)\n--- log 0 (tail):\n" +
+                    l0.substr(l0.size() > 3000 ? l0.size() - 3000 : 0) + "\n--- log 2:\n" + l2.substr(0, 3000));
         net.kill(2);
         std::cout << "  refused: a validator process with another genesis\n";
     }

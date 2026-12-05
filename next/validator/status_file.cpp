@@ -30,7 +30,8 @@ void StatusTracker::expire(std::uint64_t now) {
     while (!earnings_.empty() && earnings_.front().time + kDay <= now) earnings_.pop_front();
 }
 
-bool StatusTracker::advance(const Index& index, std::uint64_t now, std::size_t max_heights, std::string& error) {
+bool StatusTracker::advance(const Index& index, std::uint64_t now, std::uint64_t run_start, std::uint64_t live_from,
+                            std::size_t max_heights, std::string& error) {
     std::vector<query::Event> events;
     for (std::size_t n = 0; n < max_heights && scanned_ < index.height(); ++n) {
         const std::uint64_t h = scanned_ + 1;
@@ -38,13 +39,19 @@ bool StatusTracker::advance(const Index& index, std::uint64_t now, std::size_t m
         events.clear();
         if (!index.entry(h, entry, error) || !index.eventsAt(h, events, error)) return false;
         const std::uint64_t t = entry.summary.local_time;
+        const bool synced = t >= run_start && h <= live_from;  // applied by this run's catch-up: its time is the sync's
+        const bool recent = t && !synced && t + kDay > now;
         for (const auto& e : events) {
+            // Main-chain issue only: range and prime rewards. Distributions move fees; ring awards are units of
+            // ring assets owed to holders, validators and payees (not miners' main-chain units).
             const bool range = e.kind == query::EventKind::RangeReward, prime = e.kind == query::EventKind::PrimeReward;
-            if (!range && !prime && e.kind != query::EventKind::RingAward) continue;  // distributions move fees: no issue
+            if (!range && !prime) continue;
             issued_ = *issued_.add(e.amount);
-            if (t && t + kDay > now) earnings_.push_back(Earning{t, e.address, e.amount, prime, range});
+            if (recent) earnings_.push_back(Earning{t, e.address, e.amount, prime, range});
         }
-        if (t && t + kDay > now) block_times_.push_back(t);
+        if (recent) block_times_.push_back(t);
+        while (block_times_.size() > kMaxBlocks) block_times_.pop_front();
+        while (earnings_.size() > kMaxEarnings) earnings_.pop_front();
         last_ = Last{h, t, entry.summary.prime, entry.summary.provider};
         scanned_ = h;
     }
@@ -104,7 +111,8 @@ std::string StatusTracker::json(const Engine& engine, const StatusInputs& in) co
     for (std::size_t i = 0; i < top.size(); ++i)
         o << (i ? "," : "") << "{\"address\":" << js(top[i].first) << ",\"rewards\":\"" << top[i].second.rewards.str()
           << "\",\"primes\":" << top[i].second.primes << ",\"ranges\":" << top[i].second.ranges << "}";
-    o << "],\"version\":" << js(in.status.build) << ",\"times\":\"local, approximate\"}\n";
+    o << "],\"syncing\":" << (in.syncing ? "true" : "false") << ",\"version\":" << js(in.status.build)
+      << ",\"times\":\"local, approximate\"}\n";
     return o.str();
 }
 
