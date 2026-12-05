@@ -765,6 +765,14 @@ Like the FDIC, but paid for by the banks and never backed by new money.
 - **Numbers** (premium rates, the cap, the target) are parameters, proposed from testnet data.
 - **Later:** the same fund machinery may serve crypto-security insurance (below).
 
+### Bank software is the bank's (agreed 2026-12-05)
+
+**The founder, 2026-12-05:** the banking client, the software a bank runs to manage itself (customers,
+deposits, loans, the FX desk, its TCP service), is **the bank's responsibility**. The protocol defines
+only the on-chain records and the bank protocol messages. We provide **reference tools**: a reference
+bank management app (internal books built from the chain, the bank protocol service, the FX desk tool),
+so a new bank can start with it and replace any part.
+
 ### When a bank fails (agreed 2026-12-05: learned on the testnet)
 
 **The founder, 2026-12-05:** build the banks first, run them, and decide what happens when banks fail
