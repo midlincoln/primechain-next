@@ -97,6 +97,9 @@ public:
     void pollNow() { next_poll_ = 0; }  // ask a peer at the next turn (a new block is known elsewhere)
 
     std::uint64_t bestPeerHeight() const;  // the highest height a usable peer reported (0: none)
+    // T1b status file: usable peers that reported a height within `gap` of the highest one.
+    std::size_t peersInStep(std::uint64_t gap) const;
+    std::size_t peerCount() const { return peers_.size(); }
     // Every usable peer answered (or failed) since the last applied height, and none is ahead.
     bool caughtUp() const;
     const std::optional<Anchor>& anchor() const { return anchor_; }

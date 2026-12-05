@@ -3,6 +3,7 @@
 
 #include "primechain_next/merkle.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
@@ -199,11 +200,17 @@ std::string primeText(const Amount& micro) {
     return Amount::fromRaw(v / 1000000).str() + "." + frac;
 }
 
+std::string walletConfPath() {
+    if (const char* p = std::getenv("PRIMECHAIN_NEXT_WALLET_CONF"); p && *p) return p;
+    const char* home = std::getenv("HOME");
+    return home ? std::string(home) + "/.primechain-next/wallet.conf" : std::string();
+}
+
 std::map<std::string, std::string> walletConf(std::string& error) {
     std::map<std::string, std::string> out;
-    const char* home = std::getenv("HOME");
-    if (!home) return out;
-    std::ifstream in(std::string(home) + "/.primechain-next/wallet.conf");
+    const std::string path = walletConfPath();
+    if (path.empty()) return out;
+    std::ifstream in(path);
     std::string line;
     while (std::getline(in, line)) {
         const auto hash = line.find('#');
@@ -216,6 +223,7 @@ std::map<std::string, std::string> walletConf(std::string& error) {
         };
         const std::string k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
         if (k == "query" || k == "network" || k == "connect" || k == "key" || k == "passphrase-file") out[k] = v;
+        else if (k == "watch") continue;  // watch-only addresses: watchedAddresses()
         else error = "wallet.conf: unknown key " + k;
     }
     return out;
@@ -400,6 +408,55 @@ std::optional<wire::Account> Connection::account(const Address& address, double 
         }
     }
     return std::nullopt;
+}
+
+std::vector<std::string> watchedAddresses() {
+    std::vector<std::string> out;
+    std::ifstream in(walletConfPath());
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto hash = line.find('#');
+        if (hash != std::string::npos) line.resize(hash);
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+        k.erase(std::remove_if(k.begin(), k.end(), [](unsigned char c) { return std::isspace(c); }), k.end());
+        v.erase(std::remove_if(v.begin(), v.end(), [](unsigned char c) { return std::isspace(c); }), v.end());
+        if (k == "watch" && !v.empty() && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+    }
+    return out;
+}
+
+bool validUtf8(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) { ++i; continue; }
+        std::size_t n = 0;
+        unsigned char lo = 0x80, hi = 0xbf;  // the allowed range of the second byte (RFC 3629)
+        if (c >= 0xc2 && c <= 0xdf) n = 1;
+        else if (c >= 0xe0 && c <= 0xef) { n = 2; if (c == 0xe0) lo = 0xa0; if (c == 0xed) hi = 0x9f; }
+        else if (c >= 0xf0 && c <= 0xf4) { n = 3; if (c == 0xf0) lo = 0x90; if (c == 0xf4) hi = 0x8f; }
+        else return false;
+        if (i + n >= s.size()) return false;
+        for (std::size_t k = 1; k <= n; ++k) {
+            const unsigned char d = static_cast<unsigned char>(s[i + k]);
+            if (k == 1 ? (d < lo || d > hi) : (d >> 6) != 2) return false;
+        }
+        i += n + 1;
+    }
+    return true;
+}
+
+std::string jsonString(const std::string& s) {
+    const bool utf8 = validUtf8(s);
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') { o += '\\'; o += static_cast<char>(c); }
+        else if (c < 0x20 || c == 0x7f || (c >= 0x80 && !utf8)) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); o += b; }
+        else o += static_cast<char>(c);
+    }
+    return o + "\"";
 }
 
 }  // namespace primechain::next::client

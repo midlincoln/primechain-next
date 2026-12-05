@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace primechain::next::client {
 
@@ -78,6 +79,16 @@ std::string primeText(const Amount& micro);
 
 // T1b: defaults from ~/.primechain-next/wallet.conf ("key = value" lines: query, network, connect, key,
 // passphrase-file; # comments). Options on the command line win.
+// The file is PRIMECHAIN_NEXT_WALLET_CONF if set (several wallets on one machine, tests).
+std::string walletConfPath();
 std::map<std::string, std::string> walletConf(std::string& error);
+// `watch = ADDRESS` lines of wallet.conf (t1b-commands.md, "Watch-only"), in file order, once each.
+std::vector<std::string> watchedAddresses();
+
+// T1b JSON output: a JSON string for any bytes. Text that is not valid UTF-8 (a memo may hold any
+// bytes: the engine checks only its length) has its bytes from 0x80 written as \u00XX, so a line is
+// always valid JSON; callers that need the exact bytes print them as hex.
+bool validUtf8(const std::string& s);
+std::string jsonString(const std::string& s);
 
 }  // namespace primechain::next::client

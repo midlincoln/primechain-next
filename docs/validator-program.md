@@ -546,7 +546,7 @@ the catch-up. Followers in the other tests stayed at 10–25 MB.
 
 ## Index and query socket (T1a)
 
-**Status: written, not yet built** (branch `t1a-index`; the code was written during the N5 24-hour run,
+**Status: built and pushed** (T1a, 2026-12-01; first written as branch `t1a-index` during the N5 24-hour run,
 when nothing could be compiled, and is built and tested after it). Plan: `t1-plan.md`. Code:
 `next/validator/index.hpp`, `index.cpp`, `query_socket.cpp`; the query messages in
 `next/include/primechain_next/query.hpp` and `next/src/query.cpp` (shared library, rule 3); the engine's
@@ -695,3 +695,26 @@ those tests do.
 ## Measured (this host, 2026-11-29)
 
 See the N2 section of `next/README.md` for the test results, memory and CPU per process.
+
+## Status file for a launch page (T1b)
+
+**Status: built** (2026-12-05). Code: `next/validator/status_file.hpp`, `status_file.cpp`; tested in
+`next_net_index`.
+
+A follower with `index = true` and `status_json = PATH` writes a JSON file a web page can serve as it
+is. It is replaced atomically (a temporary file, then rename; mode 0644): after new blocks at most every
+5 seconds, and every 60 seconds without one (so "blocks in the last hour" falls if the chain stalls).
+`status_json` without `index = true` is refused at startup.
+
+Fields: `network`, `height`, `tip`, `time` (local apply time of the last block), `written`,
+`index_height`, `frontier`, `accepted_frontier`, `last_prime` (`prime`, `height`, `provider`),
+`blocks_last_hour`, `blocks_last_day`, `validators_active` (the set on chain), `validators_in_step`
+(block peers whose height is within `catchup_gap` of the highest reported) and `block_peers`, `fee_pool`
+(the largest 20 assets), `fee_pool_total`, `fee_pool_assets`, `units_issued` (range, prime and ring
+rewards so far: what was issued to holders), `top_miners_day` (5, by rewards, with primes and ranges),
+`version` (the build), `times` ("local, approximate").
+
+How: the follower reads its own index, at most 2,000 heights per loop turn, from the start after each
+(re)start; the first file appears once that reading has caught up (seconds for a young chain). The hour
+and day windows use the follower's local apply times, like every time in the index. After a rollback of
+uncertified blocks the reading starts again from the start.

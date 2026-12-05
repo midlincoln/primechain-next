@@ -38,7 +38,9 @@ testnet). A miner submits to one validator at a time; the validator relays what 
 
 **T1b (2026-12-05):** the commands of `t1b-commands.md`, built except the explorer and status file.
 Amounts: `2.5` is prime (six decimals), `2500000u` micro-units; shown as `1.000000`. Defaults may be set
-in `~/.primechain-next/wallet.conf` (`query`, `network`, `connect`, `key`, `passphrase-file`).
+in `~/.primechain-next/wallet.conf` (`query`, `network`, `connect`, `key`, `passphrase-file`, `watch`);
+`PRIMECHAIN_NEXT_WALLET_CONF` names another file (several wallets on one machine). `--json` output is
+always valid JSON: a memo that is not UTF-8 is escaped (the explorer gives it as `memo_hex`).
 
 | Command | What |
 |---|---|
@@ -46,9 +48,10 @@ in `~/.primechain-next/wallet.conf` (`query`, `network`, `connect`, `key`, `pass
 | `restore --key FILE [--words-file F]` | the same key from the 24 words, with a new passphrase |
 | `lock --key FILE` | add a passphrase to a plain key file (in place, atomically) |
 | `address --key FILE` | the address (no passphrase needed) |
-| `balance --network ID --connect HOST:PORT (--key FILE \| --address ADDR)` | nonce, whether the key is registered, and every holding |
+| `balance --network ID --connect HOST:PORT (--key FILE \| --address ADDR) [--all]` | nonce, whether the key is registered, and every holding; `--all` adds every watched address and totals |
+| `watch [--address A \| --remove A]` | watch-only addresses (`watch = A` lines in `wallet.conf`); no key on the machine. `history`, `rewards` and `tx` take them with `--address`; transfers need the key |
 | `transfer ... --to ADDR --amount X [--asset P] [--fee X] [--memo TEXT] [--wait S] [--yes]` | pays X from any mix of main-chain primes; shows the plan and asks |
-| `send-many ... --file CSV [--dry-run] [--new-batch] [--query PATH] [--yes]` | a payout list, without paying anyone twice (below) |
+| `send-many ... --file CSV [--memo TEXT] [--dry-run] [--new-batch] [--query PATH] [--yes]` | a payout list, without paying anyone twice (below) |
 | `bulk-send ... --to ADDR --amount X [--execute]` | v1's name: one receiver from any mix of primes; plan only without `--execute` |
 | `upgrade ... --key OLD --to ADDR [--yes]` | moves an old (ML-DSA only) key's main-chain holdings to a hybrid address |
 | `history --query PATH --network ID (--key \| --address) [--asset P] [--since DATE] [--page N] [--before C] [--json]` | received, sent, fees and rewards, newest first, with the running balance |
@@ -107,6 +110,9 @@ lists; micro-unit amounts and integers as strings). Exit codes as the wallet.
 | `pool` | the fee pool per asset, the last distribution, the next |
 | `miners [--since DATE] [--blocks N]` | top 20 providers of the last N blocks (1,000) by integers covered, with primes and rewards |
 | `export --from H --to H` | JSON lines, one block per line (at most 100,000 per run) |
+
+`block --json` and `export` carry every item: ranges, new keys, transfers (outputs, memo), votes,
+ring commits and payees, and the ring batch's size and hash.
 
 **Not yet:** `prime P` does not list who holds units of pP (the index keeps history by address, not
 holders by asset); `status` does not show "validators in step" (a follower does not know it). Both come

@@ -1,7 +1,8 @@
 # T1b commands: what you type and what you read (2026-11-30)
 
 **Status:** chosen for the founder (who left the details to us), as the T1b part of `t1-plan.md`.
-Nothing is built yet. Output below is illustrative.
+Built 2026-12-05 (keys, wallet, explorer, status file; `miner-and-wallet.md`); signed observer checkpoints
+still to come. Output below is illustrative.
 
 ## Common rules
 
@@ -156,6 +157,7 @@ records: 6130 → divisor 2 (h 3012), 3065 → 5 (h 1507), 613 prime (h 302) …
 
 ## Status file for the launch page
 
+**Built 2026-12-05** (`validator-program.md`, "Status file for a launch page"; needs `index = true`).
 `status_json = PATH` in the follower's config. It is rewritten atomically after each block, at most
 once every 5 seconds. Its fields:
 - `network`, `height`, `tip`, `time`;

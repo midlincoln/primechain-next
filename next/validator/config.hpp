@@ -66,6 +66,8 @@ struct Config {
     // T1a: a follower keeps an index (<data_dir>/index/) and serves its local query socket
     // (<data_dir>/query.sock). Followers only: a validator refuses it (rule 7, F13: validators stay lean).
     bool index{false};
+    // T1b: with `index`, the status file for a launch page (status_file.hpp); empty: none.
+    std::string status_json;
 };
 // Lines "key = value"; '#' starts a comment. Unknown keys are refused. `follow`: the config of a follower
 // (no `listen`, `peer` or dev miner; at least one `block_peer`).

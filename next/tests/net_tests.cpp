@@ -2618,11 +2618,17 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         Config c;
         std::string error;
         require(!readConfig(net.root + "/validator-index.conf", c, error) && error.find("followers only") != std::string::npos,
-                "a validator refuses index = true: " + error);
+                "a validator refuses index = true: " + error);        // T1b: the status file is built from the index.
+        const std::string fconf = net.root + "/follower-noindex.conf";
+        spit(fconf, "network = " + net.network + "\ndata_dir = " + net.root + "/x\ngenesis = " + net.root + "/genesis.txt\n" +
+                        "block_peer = 127.0.0.1:" + std::to_string(net.blocksPort(0)) + "\nstatus_json = " + net.root + "/s.json\n");
+        Config c2;
+        require(!readConfig(fconf, c2, error, true) && error.find("status_json needs index = true") != std::string::npos,
+                "status_json without index is refused: " + error);
     }
     const auto follower_port = static_cast<std::uint16_t>(base + 105);
     Follower f = makeFollower(net, "follower", follower_port, {net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)},
-                              net.publicPort(1), "index = true\n");
+                              net.publicPort(1), "index = true\nstatus_json = " + net.root + "/status.json\n");
     startFollower(net, f);
     require(waitStatus(f.dir, f.proc, 120, [](const auto& s) { return num(s, "index_height") >= 40; }, f.log), "the follower indexes the chain");
     require(((fs::status(f.dir + "/query.sock").permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write |
@@ -2754,7 +2760,37 @@ void indexTest(const std::string& binary, std::uint16_t base) {
                 if (l.rfind("holding: prime ", 0) == 0) got = *got.add(Amount(std::stoull(l.substr(l.rfind(' ') + 1))));
         }
         require(rb2 == 0 && got == Amount(1500007), "the receiver holds 1.5 P plus the 7u of the payout run:\n" + b2);
-        std::cout << "  wallet: history, rewards, send-many (once only, report), tx, pending, bulk-send plan and a 1.5 P multi-prime payment\n";
+        // Watch-only addresses (in a wallet.conf of the test's own), balance --all, and a send-many memo.
+        const std::string conf = net.root + "/wallet.conf";
+        ::setenv("PRIMECHAIN_NEXT_WALLET_CONF", conf.c_str(), 1);
+        const auto [rw, wa] = w({"watch", "--address", to[2]}, "watch");
+        const auto [rw2, wl] = w({"watch"}, "watch-list");
+        require(rw == 0 && rw2 == 0 && wl.find(to[2]) != std::string::npos && slurp(conf).find("watch = " + to[2]) != std::string::npos,
+                "watch keeps the address in wallet.conf:\n" + wa + wl);
+        const auto [rall, all] = w({"balance", "--all", "--key", key, "--network", net.network, "--connect", pub, "--bind", "127.0.0.3"}, "all");
+        require(rall == 0 && all.find("total: 1.500007 P in") != std::string::npos && all.find("(watched)") != std::string::npos &&
+                    all.find("all 2 addresses: ") != std::string::npos,
+                "balance --all shows the key's and the watched address's totals:\n" + all);
+        const auto [rr2, wr] = w({"watch", "--remove", to[2]}, "unwatch");
+        require(rr2 == 0 && slurp(conf).find(to[2]) == std::string::npos, "watch --remove:\n" + wr);
+        ::unsetenv("PRIMECHAIN_NEXT_WALLET_CONF");
+        const std::string csv2 = net.root + "/memo.csv";
+        spit(csv2, to[1] + ",3u\n");
+        const auto [rmm, mm] = w({"send-many", "--key", key, "--file", csv2, "--memo", "payout Dec", "--network", net.network, "--connect", pub,
+                                  "--bind", "127.0.0.3", "--yes"},
+                                 "send-many-memo");
+        require(rmm == 0 && mm.find(": accepted") != std::string::npos, "send-many with a memo:\n" + mm);
+        const std::string mline = mm.substr(mm.find("\nnonce ", mm.find("transfer(s)")) + 1);
+        const std::string mhash = mline.substr(mline.find(' ', 6) + 1, 64);
+        bool memo_seen = false;
+        for (int i = 0; i < 240 && !memo_seen; ++i) {
+            const auto [rt, txo] = w({"tx", mhash, "--query", qs, "--network", net.network}, "tx-memo");
+            memo_seen = rt == 0 && txo.find("memo: \"payout Dec\"") != std::string::npos;
+            if (!memo_seen) sleepMs(500);
+        }
+        require(memo_seen, "the send-many memo is on chain (tx " + mhash + ")");
+        std::cout << "  wallet: history, rewards, send-many (once only, report, memo), tx, pending, bulk-send, a 1.5 P multi-prime "
+                     "payment, watch, balance --all\n";
     }
     // T1b: the explorer (next to the wallet binary) answers from the same follower.
     {
@@ -2794,9 +2830,55 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         require(rm == 0 && mi.find("ranges (") != std::string::npos && mi.find("rewards") != std::string::npos, "explorer miners:\n" + mi);
         const auto [rx, xp] = e({"export", "--from", "1", "--to", "4"}, "export");
         require(rx == 0 && std::count(xp.begin(), xp.end(), '\n') == 4 && xp.find("\"range_list\"") != std::string::npos, "explorer export:\n" + xp);
+        // Review fix: a memo that is not UTF-8 still gives valid JSON (as memo_hex).
+        {
+            const std::string out = net.root + "/w-binmemo.txt";
+            const int rt = runTool(g_wallet, {"transfer", "--yes", "--key", key, "--to", addressOf(net, key), "--amount", "1u", "--memo",
+                                              std::string("\xff\xfe"), "--network", net.network, "--connect",
+                                              "127.0.0.1:" + std::to_string(net.publicPort(0)), "--bind", "127.0.0.3", "--wait", "90"},
+                                   out, 150);
+            const std::string sent = slurp(out);
+            require(rt == 0 && sent.find("included by height") != std::string::npos, "a transfer with a binary memo:\n" + sent);
+            const auto hl = sent.find("nonce ", sent.find(" P from p"));
+            const std::string th = sent.substr(sent.find(' ', sent.find("nonce ", hl) + 6) + 1, 64);
+            std::string height;
+            for (int i = 0; i < 240 && height.empty(); ++i) {
+                const std::string o2 = net.root + "/w-binmemo-tx.txt";
+                if (runTool(g_wallet, {"tx", th, "--json", "--query", qs, "--network", net.network}, o2, 60) == 0) {
+                    const std::string j = slurp(o2);
+                    const auto k = j.find("\"height\":");
+                    if (k != std::string::npos) height = j.substr(k + 9, j.find(',', k) - k - 9);
+                }
+                if (height.empty()) sleepMs(500);
+            }
+            require(!height.empty(), "the binary-memo transfer is indexed");
+            const auto [rj, bj] = e({"block", height, "--json"}, "binmemo-block");
+            require(rj == 0 && bj.find("\"memo_hex\":\"fffe\"") != std::string::npos && bj.find('\xff') == std::string::npos,
+                    "block --json shows a non-UTF-8 memo as hex:\n" + bj);
+        }
         const auto [rn, nf] = e({"pratt", "91"}, "not-prime");
         require(rn == 1, "explorer pratt of a composite is refused:\n" + nf);
         std::cout << "  explorer: status, latest, block, factor, pratt, prime, address, validators, pool, miners, export\n";
+    }
+    // T1b: the status file for a launch page.
+    {
+        const std::string path = net.root + "/status.json";
+        std::string st;
+        for (int i = 0; i < 60; ++i) {
+            st = slurp(path);
+            if (st.find("\"top_miners_day\":[{") != std::string::npos && st.find("\"validators_in_step\":3") != std::string::npos) break;
+            sleepMs(500);
+        }
+        require(st.find("\"network\":\"" + net.network + "\"") != std::string::npos && st.find("\"top_miners_day\":[{") != std::string::npos &&
+                    st.find("\"validators_active\":3") != std::string::npos && st.find("\"validators_in_step\":3") != std::string::npos &&
+                    st.find("\"units_issued\":\"0\"") == std::string::npos && st.find("\"last_prime\":{\"prime\":") != std::string::npos &&
+                    st.find("\"blocks_last_hour\":0") == std::string::npos && st.back() == '\n',
+                "the status file has the network, last prime, blocks per hour, validators, units issued and top miners:\n" + st);
+        require(((fs::status(path).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write |
+                                                                       fs::perms::group_read | fs::perms::others_read)),
+                "status.json is 0644 (a public page reads it)");
+        if (std::getenv("PCNEXT_SHOW_EXPLORER")) std::cout << "--- status.json\n" << st;
+        std::cout << "  status file: written atomically, with every launch-page field\n";
     }
     // Test 5: query types on the public port and on a validator link are refused from the header.
     {

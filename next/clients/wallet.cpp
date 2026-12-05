@@ -41,13 +41,15 @@ int usage() {
                  "                                        terminal, standard input or F), with a new passphrase\n"
                  "  lock --key FILE                       add a passphrase to a plain key file\n"
                  "  address --key FILE                    the address of a key (no passphrase needed)\n"
-                 "  balance --network ID --connect HOST:PORT (--key FILE | --address ADDR)\n"
+                 "  balance --network ID --connect HOST:PORT (--key FILE | --address ADDR) [--all]\n"
+                 "                                        --all: also every watched address, with totals\n"
+                 "  watch [--address A | --remove A]      watch-only addresses in wallet.conf (no key needed)\n"
                  "  transfer --network ID --connect HOST:PORT --key FILE --to ADDR --amount X\n"
                  "           [--asset P] [--fee X (1u)] [--memo TEXT] [--wait SECONDS] [--yes]\n"
                  "                                        pay X from any mix of main-chain primes (or only p P);\n"
                  "                                        shows the plan, asks (or --yes); a memo is public and\n"
                  "                                        permanent (at most parameter 80 bytes, 64 at the start)\n"
-                 "  send-many --network ID --connect HOST:PORT --key FILE --file CSV [--fee X] [--asset P]\n"
+                 "  send-many --network ID --connect HOST:PORT --key FILE --file CSV [--fee X] [--asset P] [--memo TEXT]\n"
                  "           [--query PATH] [--dry-run] [--new-batch] [--yes] [--max-outputs N (100)]\n"
                  "                                        one address,amount per line (# comments); a rerun sends\n"
                  "                                        only lines not yet sent; writes CSV.report\n"
@@ -59,7 +61,8 @@ int usage() {
                  "  pending --query PATH --network ID --key FILE [--forget HASH]\n"
                  "  rewards --query PATH --network ID (--key FILE | --address A) [--since DATE] [--by day|kind] [--json]\n"
                  "  amounts: 2.5 is prime (6 decimals), 2500000u is micro-units; dates YYYY-MM-DD (UTC)\n"
-                 "  defaults: ~/.primechain-next/wallet.conf (query, network, connect, key, passphrase-file)\n"
+                 "  defaults: ~/.primechain-next/wallet.conf (query, network, connect, key, passphrase-file, watch;\n"
+                 "           PRIMECHAIN_NEXT_WALLET_CONF names another file)\n"
                  "  upgrade --network ID --connect HOST:PORT --key OLD --to ADDR [--fee F (1)] [--yes]\n"
                  "                                        move every main-chain holding of an old (ML-DSA only)\n"
                  "                                        key to a hybrid address; shows the plan, sends with --yes\n"
@@ -101,19 +104,91 @@ void print(const wire::Account& a) {
     std::cout << "(the validator's answer at its tip, not a proof)\n";
 }
 
+// The main-chain total and the number of assets of an account (ring holdings counted apart).
+Amount mainTotal(const wire::Account& a, std::size_t& assets) {
+    Amount t;
+    assets = 0;
+    for (const auto& h : a.holdings)
+        if (h.ring == 0 && h.amount != Amount(0)) {
+            t = *t.add(h.amount);
+            ++assets;
+        }
+    return t;
+}
+
+// balance: one address (--address, else the key's); with --all also every watched address of
+// wallet.conf, each with its total, then the total of all of them.
 int balance() {
     std::string error;
-    Address address = opt("address");
-    if (address.empty()) {
+    std::vector<Address> who;
+    if (!opt("address").empty()) who.push_back(opt("address"));
+    else if (!opt("key").empty()) {
         Bytes pub;
         if (!readPublicKey(opt("key"), pub, error)) { std::cerr << "balance: " << error << "\n"; return 1; }
-        address = addressOfKey(pub);
+        who.push_back(addressOfKey(pub));
     }
+    if (flag("all"))
+        for (const auto& w : watchedAddresses())
+            if (std::find(who.begin(), who.end(), w) == who.end()) who.push_back(w);
+    if (who.empty()) return usage();
     Connection conn(opt("network"));
-    if (!connect(conn, error)) { std::cerr << "balance: " << error << "\n"; return 1; }
-    const auto a = conn.account(address, 10, error);
-    if (!a) { std::cerr << "balance: " << error << "\n"; return 1; }
-    print(*a);
+    if (!connect(conn, error)) { std::cerr << "balance: " << error << "\n"; return 2; }
+    Amount grand;
+    for (std::size_t i = 0; i < who.size(); ++i) {
+        const auto a = conn.account(who[i], 10, error);
+        if (!a) { std::cerr << "balance: " << error << "\n"; return 2; }
+        if (i) std::cout << "\n";
+        print(*a);
+        if (!flag("all")) continue;
+        std::size_t n = 0;
+        const Amount t = mainTotal(*a, n);
+        grand = *grand.add(t);
+        std::cout << "total: " << primeText(t) << " P in " << n << " prime(s)" << (i ? " (watched)" : "") << "\n";
+    }
+    if (flag("all") && who.size() > 1) std::cout << "\nall " << who.size() << " addresses: " << primeText(grand) << " P\n";
+    return 0;
+}
+
+// watch: keep watch-only addresses in wallet.conf (`watch = A` lines). They need no key on the machine:
+// balance --all, history, rewards and tx take them with --address; transfers need the key, so they refuse.
+int watch() {
+    std::string error;
+    const std::string path = walletConfPath();
+    if (path.empty()) { std::cerr << "watch: no HOME and no PRIMECHAIN_NEXT_WALLET_CONF\n"; return 64; }
+    std::string text;
+    readTextFile(path, text, error);  // a missing file is an empty one
+    error.clear();
+    const std::string add = opt("address"), remove = opt("remove");
+    if (add.empty() && remove.empty()) {
+        const auto list = watchedAddresses();
+        if (list.empty()) std::cout << "no watched addresses (" << path << ")\n";
+        for (const auto& a : list) std::cout << a << "\n";
+        return 0;
+    }
+    const std::string target = add.empty() ? remove : add;
+    if (!isUserAddress(target)) { std::cerr << "watch: not an address: " << target << "\n"; return 64; }
+    const auto list = watchedAddresses();
+    const bool present = std::find(list.begin(), list.end(), target) != list.end();
+    if (!add.empty()) {
+        if (present) { std::cout << "already watched: " << target << "\n"; return 0; }
+        if (!text.empty() && text.back() != '\n') text += "\n";
+        text += "watch = " + target + "\n";
+    } else {
+        if (!present) { std::cerr << "watch: not watched: " << target << "\n"; return 1; }
+        std::istringstream in(text);
+        std::string line, kept;
+        while (std::getline(in, line)) {
+            std::string bare = line;
+            bare.erase(std::remove_if(bare.begin(), bare.end(), [](unsigned char c) { return std::isspace(c); }), bare.end());
+            if (bare == "watch=" + target) continue;
+            kept += line + "\n";
+        }
+        text = kept;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    if (!replaceFile(path, text, 0600, error)) { std::cerr << "watch: " << error << "\n"; return 1; }
+    std::cout << (add.empty() ? "no longer watched: " : "watching: ") << target << "\n";
     return 0;
 }
 
@@ -486,6 +561,11 @@ int sendMany() {
         }
     }
     if (lines.empty()) { std::cerr << "send-many: no payments in " << file << "\n"; return 1; }
+    if (opt("memo").size() > kMaxMemoBytes) {
+        std::cerr << "send-many: the memo is " << opt("memo").size() << " bytes; at most " << kMaxMemoBytes << " (and parameter 80)\n";
+        return 1;
+    }
+    if (!opt("memo").empty()) std::cerr << "send-many: warning: the memo is public and permanent; anyone can read it in the chain\n";
     SentLog log = readSentLog();
     const std::string abs = std::filesystem::absolute(file).string();
     if (log.files.count(abs) && log.files.at(abs) != batch && !flag("new-batch")) {
@@ -551,6 +631,8 @@ int sendMany() {
         p = plan(a->holdings, todo, fee, number("max-outputs", 100), number("max-inputs", 256), freeNonces(*a, log, todo.size()), me, opt("asset"),
                  error);
         if (p.empty()) { std::cerr << "send-many: " << error << "\n"; return 1; }
+        const std::string memo = opt("memo");  // the same memo on every transfer of the run
+        for (auto& x : p) x.t.memo.assign(memo.begin(), memo.end());
     }
     std::cout << "send-many " << file << " (batch " << batch << "): " << lines.size() << " lines, " << primeText(total) << " P; "
               << status.size() << " already sent, " << todo.size() << " to send in " << p.size() << " transfer(s)\n";
@@ -598,15 +680,7 @@ Address addressArg(std::string& error) {
     return addressOfKey(pub);
 }
 
-std::string jsonText(const std::string& s) {
-    std::string o = "\"";
-    for (unsigned char c : s) {
-        if (c == '"' || c == '\\') { o += '\\'; o += static_cast<char>(c); }
-        else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); o += b; }
-        else o += static_cast<char>(c);
-    }
-    return o + "\"";
-}
+std::string jsonText(const std::string& s) { return jsonString(s); }
 
 int history() {
     std::string error;
@@ -940,6 +1014,7 @@ int main(int argc, char** argv) {
         if (command == "keygen" && !opt("key").empty()) return keygen();
         if (command == "restore" && !opt("key").empty()) return restore();
         if (command == "lock" && !opt("key").empty()) return lock();
+        if (command == "watch") return watch();
         if (command == "address" && !opt("key").empty()) {
             Bytes pub;
             std::string error;

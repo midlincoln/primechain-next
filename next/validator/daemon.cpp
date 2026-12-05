@@ -24,6 +24,9 @@
 
 #include "blocks.hpp"
 #include "index.hpp"
+#include "status_file.hpp"
+
+#include "primechain_next/keyfile.hpp"
 
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/durable_file.hpp"
@@ -373,6 +376,7 @@ private:
     void onApplied(const Block& block, const std::optional<RingBatch>& batch);
     void stopIndexing(const std::string& why);
     QueryEnv queryEnv() const;
+    void statusFileTick(std::uint64_t now);  // T1b: the status file (status_json)
 
     Config config_;
     GenesisFile genesis_;
@@ -447,6 +451,10 @@ private:
     bool index_replay_checked_{false}; // the first such height follows the index's last hash
     bool index_replay_off_{false};     // it did not: the gap is left to finishIndex
     QuerySocket query_;
+    // T1b: the status file
+    std::unique_ptr<StatusTracker> status_;
+    std::uint64_t status_written_ms_{0}, status_written_height_{UINT64_MAX};
+    std::string status_error_;  // the last error written to the log (logged once)
 };
 
 Daemon::~Daemon() {
@@ -624,6 +632,7 @@ bool Daemon::startup(std::string& error) {
         engine_.emplace(std::move(*engine));
         mode_ = Mode::Follow;
         if (config_.index && !finishIndex(error)) return false;
+        if (config_.index && !config_.status_json.empty()) status_ = std::make_unique<StatusTracker>();  // T1b
         refreshContext();
         catchup_->setFetching(true, nowMs());
         logLine(std::string("start follow build=") + buildCommit() + " network=" + config_.network_id + " genesis=" + hex(genesis_hash_) +
@@ -920,6 +929,7 @@ bool Daemon::rollback(std::uint64_t fork, std::string& error) {
         std::string why;
         if (!index_->truncate(engine_->height(), why)) stopIndexing("cannot cut the index back to the fork: " + why);
         else logLine("index: cut back to height " + std::to_string(index_->height()));
+        if (status_) status_->reset();
     }
     context_height_ = UINT64_MAX;
     refreshContext();
@@ -2554,6 +2564,36 @@ void Daemon::stopIndexing(const std::string& why) {
             " (a bug: the follower keeps following; `primechain-next-validator reindex` rebuilds the index once fixed)");
 }
 
+// T1b: reads a bounded number of indexed heights per turn (2,000: a few ms), then rewrites the file when
+// caught up: after new heights at most every 5 s, and every 60 s regardless (the hour and day windows move).
+void Daemon::statusFileTick(std::uint64_t now) {
+    if (!index_ || !index_stopped_.empty()) return;
+    const std::uint64_t wall = static_cast<std::uint64_t>(std::time(nullptr));
+    std::string error;
+    if (!status_->advance(*index_, wall, 2000, error)) {
+        if (error != status_error_) logLine("status file: cannot read the index: " + error);
+        status_error_ = error;
+        return;
+    }
+    if (!status_->caughtUp(*index_)) return;
+    const bool fresh = status_written_height_ != index_->height();
+    if (now - status_written_ms_ < (fresh ? 5000u : 60000u) && status_written_ms_ != 0) return;
+    StatusInputs in;
+    in.network_id = config_.network_id;
+    in.status = statusMessage();
+    in.block_peers = catchup_->peerCount();
+    in.block_peers_in_step = catchup_->peersInStep(std::max<std::uint64_t>(1, config_.catchup_gap));
+    in.now = wall;
+    if (!replaceFile(config_.status_json, status_->json(engine(), in), 0644, error)) {
+        if (error != status_error_) logLine("status file: " + error);
+        status_error_ = error;
+    } else {
+        status_error_.clear();
+    }
+    status_written_ms_ = now;
+    status_written_height_ = index_->height();
+}
+
 QueryEnv Daemon::queryEnv() const {
     QueryEnv env;
     env.index = index_.get();
@@ -2621,6 +2661,7 @@ void Daemon::loop() {
         if (mode_ == Mode::Follow) {
             upstreamTick(now);
             expireForwarded(now);
+            if (status_) statusFileTick(now);
         }
         for (std::size_t i = 0; i < dials_.size(); ++i)
             // One link per pair of validators: the one with the smaller key ID dials (the other accepts).

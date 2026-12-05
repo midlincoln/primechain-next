@@ -473,7 +473,8 @@ if(PRIMECHAIN_BUILD_NEXT)
         set(PRIMECHAIN_NEXT_BUILD "unknown")
     endif()
     add_executable(primechain-next-validator next/validator/main.cpp next/validator/config.cpp next/validator/daemon.cpp
-                   next/validator/blocks.cpp next/validator/index.cpp next/validator/query_socket.cpp)
+                   next/validator/blocks.cpp next/validator/index.cpp next/validator/query_socket.cpp
+                   next/validator/status_file.cpp)
     set_target_properties(primechain-next-validator PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(primechain-next-validator PRIVATE primechain_next)
     target_compile_definitions(primechain-next-validator PRIVATE PRIMECHAIN_NEXT_BUILD="${PRIMECHAIN_NEXT_BUILD}")

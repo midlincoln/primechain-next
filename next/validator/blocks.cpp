@@ -99,6 +99,14 @@ std::uint64_t Catchup::bestPeerHeight() const {
     return best;
 }
 
+std::size_t Catchup::peersInStep(std::uint64_t gap) const {
+    const std::uint64_t best = bestPeerHeight();
+    std::size_t n = 0;
+    for (const auto& p : peers_)
+        if (p.known && p.banned_until == 0 && p.height + gap > best) ++n;
+    return n;
+}
+
 bool Catchup::caughtUp() const {
     if (halted_) return false;
     if (applying_ || !staged_.empty() || searching_ || fd_ >= 0) return false;

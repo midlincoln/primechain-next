@@ -140,6 +140,9 @@ bool readConfig(const std::string& path, Config& out, std::string& error, bool f
             Endpoint e;
             if (!parseEndpoint(value, e, error)) return bad(error);
             out.upstream = e;
+        } else if (key == "status_json") {
+            if (value.empty()) return bad("status_json needs a path");
+            out.status_json = value;
         } else if (key == "index") {
             if (value != "true" && value != "false") return bad("index is true or false");
             out.index = value == "true";
@@ -171,6 +174,10 @@ bool readConfig(const std::string& path, Config& out, std::string& error, bool f
             if (!parseU64(value, n) || n < 1 || n > 10000) return bad("bad catchup_apply_ms (1 ms - 10 s)");
             out.catchup_apply_ms = n;
         } else return bad("unknown key '" + key + "'");
+    }
+    if (!out.status_json.empty() && !out.index) {
+        error = path + ": status_json needs index = true (the status file is built from the index)";
+        return false;
     }
     if (follow) {
         if (out.network_id.empty() || out.data_dir.empty() || out.genesis_path.empty() || out.block_peers.empty()) {

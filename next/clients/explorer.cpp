@@ -96,19 +96,17 @@ std::uint64_t parseDate(const std::string& d) {
     return static_cast<std::uint64_t>(timegm(&tm));
 }
 
-std::string js(const std::string& s) {
-    std::string o = "\"";
-    for (unsigned char c : s) {
-        if (c == '"' || c == '\\') { o += '\\'; o += static_cast<char>(c); }
-        else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); o += b; }
-        else o += static_cast<char>(c);
-    }
-    return o + "\"";
-}
+std::string js(const std::string& s) { return jsonString(s); }
 std::string js(const Integer& n) { return "\"" + n.get_str() + "\""; }
 std::string js(const Amount& a) { return "\"" + a.str() + "\""; }
 std::string js(const Hash256& h) { return "\"" + hex(h) + "\""; }
 std::string memoText(const Bytes& m) { return std::string(m.begin(), m.end()); }
+// The memo as JSON fields: "memo" (text) when it is valid UTF-8, else "memo_hex".
+std::string memoJson(const Bytes& m) {
+    if (m.empty()) return "";
+    const std::string t = memoText(m);
+    return validUtf8(t) ? ",\"memo\":" + js(t) : ",\"memo_hex\":\"" + hex(m) + "\"";
+}
 
 std::string factorText(const std::vector<std::pair<Integer, std::uint64_t>>& fs) {
     std::string o;
@@ -149,7 +147,7 @@ int status() {
     if (!latest) return rc;
     const auto vals = askFor<query::ValidatorsAnswer>(query::ValidatorsRequest{}, rc);
     if (!vals) return rc;
-    const std::uint64_t now = latest->blocks.empty() ? 0 : latest->blocks.front().local_time;
+    const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));  // the follower runs on this machine: same clock
     std::uint64_t hour = 0, day = 0;
     for (const auto& b : latest->blocks) {
         if (!b.local_time || !now) continue;
@@ -181,6 +179,8 @@ int status() {
     if (last)
         std::cout << "last prime   " << last->prime.get_str() << " at h " << last->height << " by "
                   << (last->provider.empty() ? "(genesis)" : last->provider) << ", " << isoTime(last->local_time) << "\n";
+    if (last && last->local_time && now > last->local_time + 600)
+        std::cout << "WARNING      no new block for " << (now - last->local_time) / 60 << " min\n";
     std::cout << "blocks       " << hour << " in the last hour, " << day << (day_complete ? "" : "+") << " in the last day\n"
               << "validators   " << vals->validators.size() << " active, epoch " << vals->epoch << "\n"
               << "index        height " << s->index_height << ", " << (s->index_bytes >> 20) << " MB"
@@ -227,8 +227,7 @@ std::string transferJson(const Transfer& t) {
         o << (i ? "," : "") << "{\"receiver\":" << js(t.outputs[i].receiver) << ",\"asset\":" << js(t.outputs[i].asset)
           << ",\"amount\":" << js(t.outputs[i].amount) << "}";
     o << "]";
-    if (!t.memo.empty()) o << ",\"memo\":" << js(memoText(t.memo));
-    o << "}";
+    o << memoJson(t.memo) << "}";
     return o.str();
 }
 
@@ -244,7 +243,24 @@ std::string blockJson(const query::BlockAnswer& a, const Block& b) {
           << ",\"end\":" << js(b.ranges[i].end) << "}";
     o << "],\"transfer_list\":[";
     for (std::size_t i = 0; i < b.transfers.size(); ++i) o << (i ? "," : "") << transferJson(b.transfers[i]);
-    o << "],\"new_keys\":" << b.new_keys.size() << "}";
+    o << "],\"new_key_list\":[";
+    for (std::size_t i = 0; i < b.new_keys.size(); ++i) o << (i ? "," : "") << js(b.new_keys[i].address);
+    o << "],\"governance_list\":[";
+    for (std::size_t i = 0; i < b.governance.size(); ++i)
+        o << (i ? "," : "") << "{\"kind\":" << js(std::string(b.governance[i].kind == GovernanceTxKind::Vote ? "vote" : "ready"))
+          << ",\"proposal\":" << js(proposalId(b.governance[i].proposal)) << "}";
+    o << "],\"ring_commit_list\":[";
+    for (std::size_t i = 0; i < b.ring_commits.size(); ++i)
+        o << (i ? "," : "") << "{\"discoverer\":" << js(b.ring_commits[i].discoverer) << ",\"commitment\":" << js(b.ring_commits[i].commitment)
+          << ",\"deposit_asset\":" << js(b.ring_commits[i].deposit_asset) << ",\"deposit\":" << js(b.ring_commits[i].deposit) << "}";
+    o << "],\"ring_payee_list\":[";
+    for (std::size_t i = 0; i < b.ring_payees.size(); ++i)
+        o << (i ? "," : "") << "{\"ring\":" << b.ring_payees[i].ring << ",\"payee\":" << js(b.ring_payees[i].payee) << "}";
+    o << "]";
+    // The ring batch applied before the block (its reveals and ring works): its size and hash here;
+    // its items are certificate data, not listed.
+    if (a.ring_batch) o << ",\"ring_batch\":{\"bytes\":" << a.ring_batch->size() << ",\"sha3\":" << js(sha3(*a.ring_batch)) << "}";
+    o << "}";
     return o.str();
 }
 
@@ -282,7 +298,6 @@ int block() {
     if (b.prime) std::cout << "witness    " << b.prime->witness.get_str() << "\n";
     for (const auto& x : b.ranges)
         std::cout << "  range    [" << x.accepted_start.get_str() << ", " << x.end.get_str() << "] by " << x.provider << "\n";
-    if (!b.new_keys.empty()) std::cout << "  new keys " << b.new_keys.size() << "\n";
     for (const auto& t : b.transfers) {
         Amount total;
         for (const auto& o : t.outputs) total = *total.add(o.amount);
@@ -296,7 +311,8 @@ int block() {
         std::cout << "  " << (v.kind == GovernanceTxKind::Vote ? "vote" : "ready") << "     on proposal "
                   << hex(proposalId(v.proposal)).substr(0, 16) << "\n";
     for (const auto& c : b.ring_commits) std::cout << "  ring commit by " << c.discoverer << "\n";
-    if (!b.ring_payees.empty()) std::cout << "  ring payees " << b.ring_payees.size() << "\n";
+    for (const auto& x : b.ring_payees) std::cout << "  ring payee ring " << x.ring << " -> " << x.payee << "\n";
+    for (const auto& k : b.new_keys) std::cout << "  new key  " << k.address << "\n";
     if (a->ring_batch) std::cout << "  ring batch " << a->ring_batch->size() << " bytes, applied before this block\n";
     return 0;
 }
@@ -390,6 +406,10 @@ int prime() {
     const auto a = askFor<query::PrattAnswer>(query::PrattRequest{p}, rc);
     if (!a) return rc;
     if (a->nodes.empty() || a->nodes.back().p != p) { std::cerr << "explorer: " << p.get_str() << " is not a prime of the chain\n"; return 1; }
+    if (std::string why; !query::verifyPratt(*a, why)) {
+        std::cerr << "explorer: the follower's certificate of " << p.get_str() << " does NOT check: " << why << "\n";
+        return 1;
+    }
     const auto& node = a->nodes.back();
     query::BlockRequest r;
     r.height = node.height;
@@ -434,6 +454,7 @@ int address() {
         }
         if (!h->more) break;
         r.before = h->next_before;
+        if (page == 999) std::cerr << "explorer: stopped after 1,000,000 events; balances are right, first activity and totals cover only those\n";
     }
     Amount held;
     std::size_t assets = 0;
@@ -527,8 +548,13 @@ int miners() {
     std::uint64_t n = 1000;
     if (!opt("blocks").empty() && !wholeNumber(opt("blocks"), n)) return usage();
     const std::uint64_t since = parseDate(opt("since"));
+    if (!opt("since").empty() && !since) { std::cerr << "explorer: --since takes YYYY-MM-DD\n"; return 64; }
+    if (n > query::kMaxPage) {
+        std::cerr << "explorer: miners looks at most " << query::kMaxPage << " blocks\n";
+        n = query::kMaxPage;
+    }
     int rc = 0;
-    const auto latest = askFor<query::LatestAnswer>(query::LatestRequest{std::min<std::uint64_t>(n, query::kMaxPage)}, rc);
+    const auto latest = askFor<query::LatestAnswer>(query::LatestRequest{n}, rc);
     if (!latest) return rc;
     struct Row {
         std::uint64_t primes{0}, ranges{0};
@@ -561,15 +587,19 @@ int miners() {
         return x.second.integers != y.second.integers ? x.second.integers > y.second.integers : x.second.primes > y.second.primes;
     });
     if (sorted.size() > 20) sorted.resize(20);
-    if (!json()) std::cout << blocks << " blocks (h " << low << " to " << high << "), top " << sorted.size() << " providers:\n";
+    if (!json()) {
+        std::cout << blocks << " blocks (h " << low << " to " << high << "), top " << sorted.size() << " providers:\n";
+        if (since && blocks == latest->blocks.size() && blocks == query::kMaxPage)
+            std::cout << "(only the last " << query::kMaxPage << " blocks: --since reaches further back)\n";
+    }
     for (const auto& [who, row] : sorted) {
         query::RewardsRequest rr;
         rr.address = who;
         rr.from_local_time = since;
         const auto ra = askFor<query::RewardsAnswer>(rr, rc);
+        if (!ra) return rc;
         Amount rewards;
-        if (ra)
-            for (const auto& l : ra->totals) rewards = *rewards.add(l.total);
+        for (const auto& l : ra->totals) rewards = *rewards.add(l.total);
         if (json()) {
             std::cout << "{\"provider\":" << js(who) << ",\"ranges\":" << row.ranges << ",\"integers\":" << js(row.integers)
                       << ",\"primes\":" << row.primes << ",\"rewards\":" << js(rewards) << "}\n";
