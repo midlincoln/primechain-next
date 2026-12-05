@@ -881,6 +881,42 @@ take the ring. From commercial property comes a middle step before foreclosure:
 loan books stay in client apps; the chain only records the lien. This is a ring record,
 not bank logic, so it fits "banking is client side" (2026-11-25).
 
+### A mortgage on a ring, step by step (sketch agreed 2026-12-05)
+
+**Level of detail (the founder, 2026-12-05):** general rules for on-chain transactions like these, enough
+to be sure they work in our protocol; the details are refined later.
+
+1. **Borrowing, one transaction:** Alice (the ring's owner) and bank B sign together: `NOTE_ISSUE`
+   (Alice's promise, for example 12 monthly instalments, with B as first holder), the price (B pays
+   Alice), and `RING_LIEN` (ring R, mortgage type, the note's ID, grace period G). All or nothing.
+   The chain checks the owner's signature, no other lien and no conflicting lease or annuity, B's funds,
+   and B's capital rules after the loan (k and ℓ). The lien follows the note: whoever holds the note is
+   the lender.
+2. **Paying:** `NOTE_PAY` as for any note; Alice keeps the ring's income meanwhile.
+3. **Late:** the payment is overdue, visible to all. The lender may take the income until the arrears
+   are paid (`RING_LIEN_RENTS`, above).
+4. **Alice can always** repay in full, or sell the ring herself with the sale and `RING_LIEN_REPAY` in
+   one transaction (the buyer gets the ring free of the lien, the bank its money, Alice the rest).
+5. **Claim, after a payment has been overdue longer than G** (G chosen in the lien, at least 30 days by
+   protocol): `RING_LIEN_CLAIM`, signed by the lender, **starts an auction**, not a seizure.
+   - The auction runs a fixed period (for example a week); bids are in primes, locked when made.
+   - **The lender may bid the debt itself** without paying (a credit bid).
+   - **Proceeds:** the lender gets what it is owed, **Alice gets any surplus.** Below the debt, the
+     lender takes it all and the rest remains Alice's unsecured, overdue note.
+   - No other bid: the lender wins with its credit bid, takes the ring, and the debt is cancelled.
+   - Why: a 10,000 P ring is not lost over a 1,000 P debt, and lending a little against a valuable ring
+     in hope of a late payment does not pay.
+
+**No smart contracts:** each step is a fixed transaction type with one rule for everyone, checked by every
+validator from the chain's own state (the note table, the ring record, the height), versioned as any
+protocol change (D12). Banks choose prices and terms, not code.
+
+**What the protocol needs** (all deterministic, from state already committed in each block): the ring
+record's owner, payee and lien fields; the open-note table with overdue status (`finance_root`); one new
+state item, an open auction (ring, lender, debt, end height, best bid and bidder, locked funds); and the
+transactions `RING_LIEN`, `RING_LIEN_RENTS`, `RING_LIEN_REPAY`, `RING_LIEN_CLAIM` and `RING_BID`, the
+auction closing by rule at its end height.
+
 ### Leasing rings (agreed 2026-12-03)
 
 **The founder's view:** few owners will sell a ring unless they must; renting it out is the sensible
