@@ -432,6 +432,7 @@ chain, so nobody can impersonate a bank.
 
 | Request | Answer |
 |---|---|
+| `PRICES` (added 2026-12-05) | the bank's current buy and sell price per pair, with the largest amount at each, signed; live prices never go on chain |
 | `QUOTE_REQUEST` (currency, buy or sell, amount) | `QUOTE`: price, amount, valid until height H, quote ID, signed by the service key |
 | `TERM_OFFERS_REQUEST` | the bank's current term offers, signed |
 | `FX_ORDER` (the quote, the customer's prime address, their address on the other chain) | `ORDER_ACK`: order ID, a fresh deposit address on Bitcoin or Tron, the memo to use, expiry; signed |
@@ -442,8 +443,8 @@ Limits per client (requests per second, open connections), as on the public port
 
 **How far a signed quote is enforced (corrects 2026-12-03 earlier):** a signed quote is about 3.4 KB and
 the chain cannot see Bitcoin or Tron, so the chain cannot check a quote inside a trade or force a payout.
-- **The trade's memo carries 64 bytes:** the quote ID (32) and the other chain's transaction ID (32),
-  linking the two legs publicly.
+- **The trade is its own record, `FX_TRADE` (2026-12-05; replaces the 64-byte memo, which could not
+  also hold the currency and amount the chain needs):** see "FX details".
 - **Disputes:** if the bank does not honour a quote, the customer posts `FX_DISPUTE` on chain with the
   full signed quote and the other chain's transaction ID. Observers check the other chain and confirm in
   their checkpoints; confirmed and unpaid, the bank's FX is frozen and the dispute is public.
@@ -485,8 +486,9 @@ an exchange (for example Binance), **a bank is the middleman**: the exchange nev
   - **First use, live FX prices:** a wallet asks for a price and gets a **quote signed with the bank's
     service key**. The customer keeps it as evidence; the trade links to it on chain (see "The bank
     protocol, phase 1" for how far it can be enforced).
-  - **Reference quotes on chain:** every N blocks each bank posts an `FX_QUOTE`, binding for a minimum
-    amount; it prices the bank's currency holdings and the 20% limit, and gives the public price history.
+  - **No prices on chain (2026-12-05, replaces the earlier `FX_QUOTE`):** live buy and sell prices come
+    from each bank's service (`PRICES`); the public price history is the chain's record of actual
+    trades (`FX_TRADE`). See "FX details".
   - **Consensus never depends on a bank's server:** validators may query banks (for example to look at
     quotes), but a block is valid only by what is on chain and signed. A bank's service being down or
     slow can delay its customers, never the chain.
@@ -495,16 +497,16 @@ an exchange (for example Binance), **a bank is the middleman**: the exchange nev
 - **What the bank runs:** a follower with the index (T1a); a Bitcoin node (pruned) or a trusted service;
   Tron access (a node or a service such as TronGrid) and a wallet holding USDT plus TRX for fees; a hot
   wallet for daily trades and the bulk kept offline; a fresh deposit address per order; the reference
-  desk tool. **On our chain:** `FX_QUOTE` and a fixed memo format (quote ID, the other chain's
-  transaction ID).
+  desk tool. **On our chain:** `FX_TRADE` and `FX_FILL` ("FX details").
 - **Customer sells BTC:** the customer sends BTC to the bank's bitcoin address; the bitcoin is now the
   bank's own; the bank pays primes from its operations address (or credits the customer's checking
   account), tagged as an FX trade.
 - **Customer buys BTC (the reverse):** the customer pays primes to the bank; the bank sends BTC from its
   own holdings to the customer's bitcoin address.
-- **The rate is each bank's own:** a buy and a sell price, posted on chain (`FX_QUOTE`: pair, buy, sell,
-  largest amount, valid until a height), so anyone sees every bank's prices and the explorer can show
-  the best; the gap is the bank's margin. The quotes also give a public price history for primes.
+- **The rate is each bank's own:** a buy and a sell price, from the bank's service; the gap is the
+  bank's margin, and FX can be a large part of a bank's income, as at the many small desks of pre-euro
+  European banks (the founder, 2026-12-05). Customers compare banks through any wallet or web page
+  that asks every bank's `PRICES`, or use their own bank's app.
 - **Trust:** whoever pays first trusts the other side (the customer sending BTC, or the bank when it
   sends BTC first). Every quote and trade is public, so a bank that cheats is seen. Trust-free trades
   come later with hash-and-time-locked swaps.
@@ -513,12 +515,13 @@ an exchange (for example Binance), **a bank is the middleman**: the exchange nev
   bank's open position is limited. This supersedes "BTC does not count" (2026-12-02).
   - **Which currencies, decided by validators:** a currency (with its network, such as USDT on Tron) can
     be traded at a desk only once validators approve it by vote. To start: BTC and USDT on Tron.
-  - **The position, computed by the chain:** every FX trade carries in its memo the currency and amount
-    of the other leg; per bank and currency, position = bought − sold. Nothing is reported.
-  - **The price, from the bank's own quotes:** holdings are valued at the bank's own buy price (a binding
-    offer, for a minimum amount and recent), or the median of all banks' buy prices when there are
-    several. Inflating it to raise capital costs the bank money, since customers sell to it at that
-    price.
+  - **The position, computed by the chain:** every `FX_TRADE` and `FX_FILL` carries the currency and
+    amount of the other leg; per bank and currency, position = bought − sold. Nothing is reported.
+  - **The price, from actual trades (2026-12-05, replaces valuation at posted quotes):** holdings are
+    valued at the volume-weighted median price of all banks' FX trades in the last day (parameter 89),
+    counting only trades of at least parameter 88; never the last trade, so a few odd trades cannot
+    move it. With no such trades in the day, observers attest a reference price from the banks'
+    `PRICES` answers in their signed checkpoints.
   - **The limit:** net open position (the larger of all net long and all net short positions, in prime
     value, as in Basel's shorthand method) ≤ 20% of capital (parameter 85). An FX trade that would breach
     it is invalid: the chain refuses its prime leg. Trades that reduce the position are always allowed.
@@ -528,6 +531,59 @@ an exchange (for example Binance), **a bank is the middleman**: the exchange nev
 - **Only an FX desk: no deposits in other currencies (the founder, 2026-12-02), if ever.** Customer
   bitcoin in custody ("BTC at bank X") and bank-issued currency tokens are not planned. Trust-free
   hash-lock swaps remain a later option.
+
+### FX details (agreed 2026-12-05)
+
+**A dealer market, not an exchange (the founder, 2026-12-05).** Each bank runs its own desk with its own
+prices; there is no shared order book, which would make the banks' desks redundant. This is also how
+foreign exchange works today: customers choose a dealer.
+- **Limit orders,** if a bank offers them ("buy me 0.1 BTC if your price reaches X"), are that bank's
+  own service, held by it, not a shared book.
+- **Customers bring their own address.** A customer makes their key with their own wallet; a bank never
+  creates keys for customers (that would be custody of their keys). A bank may hand out a wallet app,
+  but the key is made on the customer's device.
+
+**The quote** (bank protocol, signed by the service key):
+- quote ID (the hash of its contents), pair (currency and network), side, price, amount, all-in (no
+  other fees), valid until a height;
+- **validity is the bank's choice;** about 8 blocks (a minute) is the advice, since crypto prices move
+  fast;
+- **the price is locked when the customer's payment is first seen** on the other chain (broadcast on
+  Bitcoin, in a block on Tron) before expiry, not at final confirmation.
+
+**Two records on chain:**
+
+| Record | Signed by | Fields | Effect |
+|---|---|---|---|
+| `FX_TRADE` | the payer of primes (bank or customer) | pair, side, the other leg's amount, quote ID, the other chain's transaction ID (zero if not yet paid), the prime transfer | moves or locks the primes; updates the bank's position |
+| `FX_FILL` | the bank | the `FX_TRADE` it fills, the other chain's transaction ID | records the bank's payment on the other chain |
+
+**Customer sells BTC (or USDT):**
+1. Quote and `FX_ORDER`; the bank answers `ORDER_ACK` with a fresh address and an expiry.
+2. The customer pays; the bank sees the payment before expiry.
+3. The bank waits for confirmations (its policy; the advice: 1 for small amounts, 3 for large; Tron
+   about a minute).
+4. The bank pays the primes in an `FX_TRADE` naming the Bitcoin or Tron transaction. The bank is long
+   the currency; a trade that would breach the 20% limit is refused, so the bank checks before quoting.
+- A payment that arrives late or for another amount: the customer chooses a refund (minus the network
+  fee) or the bank's new quote, within parameter 86.
+
+**Customer buys BTC (or USDT):**
+1. Quote; the customer pays primes in an `FX_TRADE` they sign. **The primes are locked,** not yet the
+   bank's.
+2. The bank sends the currency and posts `FX_FILL` with the transaction ID within parameter 86 (about
+   30 minutes). The bank is short; a fill that would breach the 20% limit is refused.
+3. **The primes go to the bank after the dispute window** (parameter 87, about 6 hours) unless the
+   customer posts `FX_DISPUTE`. With no `FX_FILL` by the deadline, the customer takes the primes back.
+- A confirmed dispute returns the primes and freezes the bank's FX (observers check the other chain).
+
+**What the bank chooses for itself:** quote validity, confirmations, sizes, and its hot wallet (the
+advice: about a day's volume hot, the rest offline). Hot and cold addresses are all registered, and
+observers attest the total.
+
+**Public price history:** the explorer shows recent `FX_TRADE`s per pair and per bank, with the price
+implied by the two amounts: real trades, not posted intentions. No prices are posted on chain; a
+reference quote every 30 minutes would cost each bank about 300 KB a day in signatures.
 
 **Two kinds of depositors (agreed 2026-11-27):**
 
