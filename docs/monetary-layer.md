@@ -688,6 +688,36 @@ real Fed.
   7 seats, 14-year terms), banks nominate candidates, weighted by their Fed shares. Who confirms the
   nominees is open (proposed earlier: the observers, who have no money stake in policy).
 
+### The discount window (sketch agreed 2026-12-05)
+
+**Bagehot's rule (1873):** in a crisis, lend freely, at a penalty rate, against good collateral. Ours
+follows it within one limit.
+
+1. **A limited purse (the founder, 2026-12-05):** the Fed lends only what the Fed fund holds (paid-in
+   Fed shares, the Fed's 10% of reserve income, interest earned). It never creates units and does not
+   lend out banks' reserves, so one bank's failure never lands on the others. **If the fund is empty,
+   the Fed cannot rescue anyone.** Open for later: whether the protocol again gives a share of rewards
+   to the Fed (as the validators' share did at the start) to fill the purse.
+2. **Borrowing, one transaction signed by the bank only (`FED_BORROW`);** the fund is keyless, so the
+   rules decide, not a person:
+   - the bank pledges eligible notes to the fund (`NOTE_LIEN`);
+   - the bank issues its own short note to the fund;
+   - the fund pays the bank the pledged notes' value (their remaining payments) minus the haircut.
+3. **Rules, set by the board's vote (parameter 49):**
+   - **rate:** above market rates, a penalty, so the window is a last resort;
+   - **haircut:** by kind of note (for example 30% ring-secured, 20% guaranteed by another bank);
+   - **eligible notes:** not overdue, maturing soon, and not issued by the borrowing bank's own
+     addresses;
+   - **term:** short (for example up to 30 days);
+   - **limit per bank:** in proportion to its Fed shares, so no bank drains the fund.
+4. **Repaid:** the bank pays its note; the liens on its pledged notes are released. **Not repaid:** the
+   pledged notes pass to the fund automatically and their payments flow to it; the bank is overdue to
+   the Fed and frozen (parameters 50 and 51).
+
+**What the protocol needs:** the note table, `NOTE_LIEN` and the fund's balance (all existing); one new
+transaction, `FED_BORROW`, with eligibility checked from the note table and the bank records; and the
+automatic transfer of pledged notes on default.
+
 ### Deposit insurance (agreed 2026-12-02: designed now, built after the testnet)
 
 Like the FDIC, but paid for by the banks and never backed by new money.
