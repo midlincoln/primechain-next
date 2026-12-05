@@ -132,6 +132,11 @@ std::optional<query::Answer> ask(const std::string& socket_path, const std::stri
     while (seconds() < until) {
         if (in.size() >= wire::kHeaderBytes && !want) {
             const std::uint32_t length = (std::uint32_t(in[0]) << 24) | (std::uint32_t(in[1]) << 16) | (std::uint32_t(in[2]) << 8) | in[3];
+            if (length > query::kMaxAnswerBytes + wire::kHeaderBytes) {
+                ::close(fd);
+                error = "the follower's answer is too large (" + std::to_string(length) + " bytes)";
+                return std::nullopt;
+            }
             want = 4 + static_cast<std::size_t>(length);
         }
         if (want && in.size() >= want) break;

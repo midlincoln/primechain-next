@@ -41,7 +41,7 @@ Nothing is built yet. Output below is illustrative.
 | `bulk-send --to A --amount X [--fee X] [--execute]` | v1's name, kept for v1 users: pay one receiver X prime from any mix of your primes. In Next this is one transfer (many inputs, one fee, one signature) instead of v1's one transaction per prime. Like v1, it shows the plan and sends only with `--execute` |
 | `history [--asset p61] [--since DATE] [--page N]` | received, sent, fees and rewards, newest first, with a running balance |
 | `tx HASH` | pending in this wallet, included (height, time, outputs, memo), or unknown |
-| `pending` | your sent transfers not yet included, from `sent.log`; with `--forget HASH` to drop one you know will never land (its nonce is reused only after the wallet checks the chain) |
+| `pending` | your sent transfers not yet included, from `sent.log`; with `--forget HASH` to drop one you know will never land (its nonce is reused by the next transfer, so only one of the two can land; a payout line is sent again only after the follower shows none of its transfers included) |
 | `rewards [--since DATE] [--by day\|kind]` | range rewards, prime rewards, distributions and ring awards, with totals |
 
 **Example `history`:**

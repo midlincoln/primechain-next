@@ -2706,6 +2706,20 @@ void indexTest(const std::string& binary, std::uint16_t base) {
                                    "send-many-again");
         require(r2 == 0 && again.find("3 already sent, 0 to send") != std::string::npos && slurp(csv + ".report").find("paid h ") != std::string::npos,
                 "a rerun pays no one twice and the report shows the lines paid:\n" + again + slurp(csv + ".report"));
+        // Review fix: forgetting an included transfer is refused, and a line whose transfer was forgotten
+        // (written into sent.log by hand here) is still seen as paid: any included transfer counts.
+        const auto [rf, forget] = w({"pending", "--key", key, "--query", qs, "--network", net.network, "--forget", hash}, "forget");
+        require(rf == 1 && forget.find("nothing to forget") != std::string::npos, "an included transfer cannot be forgotten:\n" + forget);
+        spit(key + ".sent.log", slurp(key + ".sent.log") + "forget " + hash + "\n");
+        const auto [r4, again2] = w({"send-many", "--key", key, "--file", csv, "--network", net.network, "--connect", pub, "--bind",
+                                     "127.0.0.3", "--query", qs, "--yes"},
+                                    "send-many-forgotten");
+        require(r4 == 0 && again2.find("3 already sent, 0 to send") != std::string::npos,
+                "a forgotten but included transfer is never paid again:\n" + again2);
+        const auto [rz, zero] = w({"transfer", "--yes", "--key", key, "--to", to[0], "--amount", "1u", "--fee", "0u", "--network",
+                                   net.network, "--connect", pub, "--bind", "127.0.0.3"},
+                                  "fee0");
+        require(rz == 64 && zero.find("at least 1u") != std::string::npos, "a zero fee is refused by the wallet:\n" + zero);
         spit(csv, slurp(csv) + to[0] + ",1u\n");
         const auto [r3, changed] = w({"send-many", "--key", key, "--file", csv, "--network", net.network, "--connect", pub, "--bind",
                                       "127.0.0.3", "--yes"},

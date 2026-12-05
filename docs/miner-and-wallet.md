@@ -67,14 +67,18 @@ before anything is sent.
 
 **`sent.log`** (`KEY.sent.log`, mode 0600): `tx HASH NONCE TIME TO AMOUNT ASSET` for each transfer,
 written before it is sent; `line BATCH N HASH` for each send-many line; `file BATCH PATH`; `forget HASH`.
-The next nonce is the chain's plus any of this wallet's transfers still waiting. A refused transfer is
-marked forgotten at once (its nonce is free again).
+The next nonce is the lowest above the chain's that no transfer of this wallet still waiting holds, so
+a forgotten transfer's nonce is reused first: a forgotten transfer and its replacement can never both
+land. A refused transfer is marked forgotten at once; one sent without an answer stays pending until
+included or forgotten. `pending --forget` refuses a transfer already included.
 
 **send-many.** The batch ID is a hash of the file. A rerun skips every line already sent in that batch
-(included, or still waiting unless forgotten) and sends only the rest; a file that changed since a batch
+(paid if any transfer that carried it is included; skipped while one is still waiting) and sends only
+the rest. A line whose transfers were all forgotten is sent again only with `--query`, after the
+follower has caught up with the validator and shows none of them included; a file that changed since a batch
 was sent from it is refused unless `--new-batch`. Every address and amount is checked, and repeated lines
-refused, before anything is sent. `CSV.report` lists each line as `paid h HEIGHT HASH`, `pending HASH` or
-`not-sent`.
+refused, before anything is sent. `CSV.report` (written also when a run stops part-way) lists each line as `paid h HEIGHT HASH`,
+`pending HASH`, `refused (REASON)` or `not-sent`. The fee comes from one holding and is at least 1u.
 
 **Memo (T1-0).** `--memo TEXT` puts the text's bytes in the transfer's memo (D16), signed with the rest.
 The wallet warns on stderr that a memo is public and permanent: anyone can read it in the chain. It
