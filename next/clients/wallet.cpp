@@ -34,7 +34,7 @@ namespace {
 
 int usage() {
     std::cerr << "usage: primechain-next-wallet <command> [options]\n"
-                 "  keygen --key FILE [--plain]           a new hybrid key (ML-DSA-65 + Ed25519) from 24 backup words,\n"
+                 "  keygen --key FILE [--plain]           a new hybrid key (ML-DSA-65 + Ed448) from 24 backup words,\n"
                  "                                        shown once; the file is locked with a passphrase\n"
                  "                                        (--plain: unlocked, for tests only)\n"
                  "  restore --key FILE [--words-file F]   rebuild the key file from the 24 words (read from the\n"
@@ -912,8 +912,8 @@ int lock() {
 int upgrade() {
     std::string error;
     const Address to = opt("to");
-    if (to.rfind("pchy1_", 0) != 0 || !isUserAddress(to)) {
-        std::cerr << "upgrade: --to must be a hybrid (pchy1_) address; make one with keygen\n";
+    if (!isHybridAddress(to)) {
+        std::cerr << "upgrade: --to must be a hybrid (" << kHybridAddressPrefix << ") address; make one with keygen\n";
         return 1;
     }
     KeyPair k;

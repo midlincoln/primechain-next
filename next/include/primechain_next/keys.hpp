@@ -3,13 +3,15 @@
 // "Keys and safety").
 //
 // One 32-byte seed, written as 24 BIP-39 English words, derives two keys in one standard way:
-//   ML-DSA-65 seed  = SHA3-256("primechain-next-key-mldsa65-v1" || seed)  (FIPS 204 KeyGen_internal)
-//   Ed25519 seed    = SHA3-256("primechain-next-key-ed25519-v1" || seed)  (RFC 8032 private key)
-// Formats (tag 0x03 marks hybrid):
-//   public key  = 0x03 || ML-DSA-65 public key (1952) || Ed25519 public key (32)   = 1985 bytes
-//   secret key  = 0x03 || seed (32)                                                = 33 bytes
-//   signature   = 0x03 || ML-DSA-65 signature (3309) || Ed25519 signature (64)    = 3374 bytes
-//   address     = "pchy1_" || first 40 hex of SHA3-256(public key)
+//   ML-DSA-65 seed  = SHA3-256("primechain-next-key-mldsa65-v1" || seed)          (FIPS 204 KeyGen_internal)
+//   Ed448 key       = SHAKE256("primechain-next-key-ed448-v1" || seed), 57 bytes  (RFC 8032 private key)
+// Formats (tag 0x04 marks hybrid; 2026-12-05: Ed448 replaced Ed25519, tag 0x03 and pchy1_, before any
+// network used them, after the December 2026 advisories on 256-bit curves; docs/next-plan.md, "Security"):
+//   public key  = 0x04 || ML-DSA-65 public key (1952) || Ed448 public key (57)   = 2010 bytes
+//   secret key  = 0x04 || seed (32)                                              = 33 bytes
+//   signature   = 0x04 || ML-DSA-65 signature (3309) || Ed448 signature (114)   = 3424 bytes
+//   address     = "pchy2_" || first 40 hex of SHA3-256(public key)
+// Ed448 is RFC 8032 "pure" Ed448 with an empty context (OpenSSL); the domain is in the message.
 // Both halves sign "primechain-next-hybrid-v1" || message; a hybrid signature is valid only if both
 // halves verify. Plain ML-DSA-65 keys (pcpq1_ addresses: A3.2 keys, addresses from v1) stay valid
 // everywhere and are handled by the shared v1 functions unchanged.
@@ -22,10 +24,11 @@
 
 namespace primechain::next {
 
-constexpr std::uint8_t kHybridTag = 0x03;
-constexpr std::size_t kHybridPublicKeyBytes = 1 + 1952 + 32;
+constexpr std::uint8_t kHybridTag = 0x04;
+constexpr std::size_t kHybridPublicKeyBytes = 1 + 1952 + 57;
 constexpr std::size_t kHybridSecretKeyBytes = 1 + 32;
-constexpr std::size_t kHybridSignatureBytes = 1 + 3309 + 64;
+constexpr std::size_t kHybridSignatureBytes = 1 + 3309 + 114;
+constexpr const char kHybridAddressPrefix[] = "pchy2_";
 
 using Seed = std::array<std::uint8_t, 32>;
 
@@ -42,7 +45,8 @@ bool isHybridSecretKey(const Bytes& secret_key);
 
 // Any protocol key, hybrid or plain ML-DSA-65.
 Address addressOfKey(const Bytes& public_key);
-bool isUserAddress(const Address& address);  // pchy1_ or pcpq1_
+bool isUserAddress(const Address& address);  // pchy2_ or pcpq1_
+bool isHybridAddress(const Address& address);
 std::optional<Bytes> signWithKey(const Bytes& secret_key, const Bytes& message, std::string& error);
 bool verifyWithKey(const Bytes& public_key, const Bytes& message, const Bytes& signature);
 

@@ -44,7 +44,7 @@ always valid JSON: a memo that is not UTF-8 is escaped (the explorer gives it as
 
 | Command | What |
 |---|---|
-| `keygen --key FILE [--plain]` | a hybrid key (ML-DSA-65 + Ed25519, `pchy1_`) from 24 words shown once; locked with a passphrase |
+| `keygen --key FILE [--plain]` | a hybrid key (ML-DSA-65 + Ed448, `pchy2_`) from 24 words shown once; locked with a passphrase |
 | `restore --key FILE [--words-file F]` | the same key from the 24 words, with a new passphrase |
 | `lock --key FILE` | add a passphrase to a plain key file (in place, atomically) |
 | `address --key FILE` | the address (no passphrase needed) |

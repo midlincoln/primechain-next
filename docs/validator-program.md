@@ -738,7 +738,7 @@ An **observer** is a follower run by a known, independent party with its own key
 signs blocks; it checks every block (catch-up verifies each block and its seal) and signs what it checked.
 No protocol change.
 
-- **Key:** `primechain-next-validator observer-key --key FILE` makes a hybrid key (ML-DSA-65 + Ed25519,
+- **Key:** `primechain-next-validator observer-key --key FILE` makes a hybrid key (ML-DSA-65 + Ed448,
   as wallet keys) in a plain file, mode 0600 (the observer runs unattended, like a validator's consensus
   key), and prints its address and 24 backup words (`primechain-next-wallet restore --plain` recreates it).
 - **Config (followers only; a validator refuses it):** `observer_key = FILE`, `checkpoint_every = N`
@@ -758,4 +758,3 @@ No protocol change.
 - **Not yet:** collecting observers' files (each publishes its own, for example next to its status page),
   a registry of observer keys, the recovery statement. A rollback of uncertified blocks after a checkpoint
   was signed is not retracted in the log (the explorer then shows a difference, which is what it is).
-- **Key format:** will follow the planned Ed25519 to Ed448 switch of hybrid keys.

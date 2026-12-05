@@ -244,10 +244,12 @@ used for every key in the chain, is a structured lattice scheme.
 1. **Scheme agility, checked end to end:** every key carries a scheme and version; an address holder can
    move to a new scheme with one signed migration; validators can rotate their consensus keys likewise.
    Addresses are hashes of keys, so a key is not exposed until its first use.
-2. **Hybrid signatures for every key, no PQ-only (agreed 2026-12-04):** ML-DSA-65 plus Ed25519; a
-   signature is valid only if both parts check, so a forger must break both (a lattice break alone or a
-   quantum computer alone is not enough). Cost: +32 bytes of key and +64 bytes of signature, under 2% of
-   a transfer. Applies to validator consensus keys and to user keys from T1b on; both halves derive from
+2. **Hybrid signatures for every key, no PQ-only (agreed 2026-12-04):** ML-DSA-65 plus Ed448 (Ed25519
+   until 2026-12-05: moved to the 448-bit curve after the December 2026 advisories on 256-bit curves,
+   before any network used it; `t1b-commands.md`); a signature is valid only if both parts check, so a
+   forger must break both (a lattice break alone or a quantum computer alone is not enough). Cost: +57
+   bytes of key and +114 bytes of signature, about 3% of a transfer. ML-DSA-65 -> ML-DSA-87 is held
+   until the advisory's details are public. Applies to validator consensus keys and to user keys from T1b on; both halves derive from
    the same 24 words (4). Following the cryptography list (cirg.org statement 2026-11-30, Gutmann,
    Fairbrother, 2026-12-02/03): "change to hybrid, no PQ-only allowed". Addresses carried over from v1
    (ML-DSA only) keep working and move to hybrid with one signed migration (1).

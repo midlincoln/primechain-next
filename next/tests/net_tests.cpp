@@ -1663,7 +1663,7 @@ void walletTest(const std::string& binary, std::uint16_t base) {
     require(runTool(g_wallet, {"keygen", "--key", bob_key, "--passphrase-file", pass}, net.root + "/bob-keygen.txt") == 0,
             "wallet keygen");
     const std::string bob = addressOf(net, bob_key);
-    require(bob.rfind("pchy1_", 0) == 0 && slurp(bob_key).rfind("PCNXKEY2", 0) == 0, "Bob's key is hybrid and locked: " + bob);
+    require(bob.rfind("pchy2_", 0) == 0 && slurp(bob_key).rfind("PCNXKEY2", 0) == 0, "Bob's key is hybrid and locked: " + bob);
     {
         std::istringstream in(slurp(net.root + "/bob-keygen.txt"));
         std::string tok, words;
@@ -2639,7 +2639,7 @@ void indexTest(const std::string& binary, std::uint16_t base) {
     {
         const std::string out = net.root + "/observer-key.txt";
         require(runTool(binary, {"observer-key", "--key", net.root + "/observer.key"}, out, 60) == 0 &&
-                    slurp(out).find("observer pchy1_") != std::string::npos,
+                    slurp(out).find("observer pchy2_") != std::string::npos,
                 "observer-key makes a hybrid observer key:\n" + slurp(out));
     }
     const auto follower_port = static_cast<std::uint16_t>(base + 105);

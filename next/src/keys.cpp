@@ -20,10 +20,11 @@ constexpr const char* kWords[2048] = {
 };
 
 constexpr const char kMldsaLabel[] = "primechain-next-key-mldsa65-v1";
-constexpr const char kEd25519Label[] = "primechain-next-key-ed25519-v1";
+constexpr const char kEd448Label[] = "primechain-next-key-ed448-v1";
+constexpr std::size_t kEdKey = 57, kEdSig = 114;  // Ed448 (RFC 8032)
 constexpr const char kSignDomain[] = "primechain-next-hybrid-v1";
 constexpr std::size_t kMlPk = MLDSA65_PUBLICKEYBYTES, kMlSk = MLDSA65_SECRETKEYBYTES, kMlSig = MLDSA65_BYTES;
-static_assert(kHybridPublicKeyBytes == 1 + kMlPk + 32 && kHybridSignatureBytes == 1 + kMlSig + 64);
+static_assert(kHybridPublicKeyBytes == 1 + kMlPk + kEdKey && kHybridSignatureBytes == 1 + kMlSig + kEdSig);
 
 // Wipes a buffer of secret material on scope exit.
 struct Wipe {
@@ -51,13 +52,47 @@ bool mldsaFromSeed(const Bytes& ml_seed, Bytes& pk, Bytes& sk) {
     return MLD_API_NAMESPACE(keypair_internal)(pk.data(), sk.data(), ml_seed.data()) == 0;
 }
 
-bool ed25519PublicFromSeed(const Bytes& ed_seed, Bytes& pk) {
-    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
-        EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, ed_seed.data(), ed_seed.size()), EVP_PKEY_free);
+// The Ed448 private key: 57 bytes of SHAKE256(label || seed).
+Bytes ed448Private(const std::uint8_t* seed) {
+    Bytes in(kEd448Label, kEd448Label + std::strlen(kEd448Label));
+    in.insert(in.end(), seed, seed + 32);
+    Bytes out(kEdKey, 0);
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    const bool ok = ctx && EVP_DigestInit_ex(ctx.get(), EVP_shake256(), nullptr) == 1 &&
+                    EVP_DigestUpdate(ctx.get(), in.data(), in.size()) == 1 && EVP_DigestFinalXOF(ctx.get(), out.data(), out.size()) == 1;
+    OPENSSL_cleanse(in.data(), in.size());
+    if (!ok) out.clear();
+    return out;
+}
+
+using PKey = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+
+bool ed448PublicFromPrivate(const Bytes& priv, Bytes& pk) {
+    if (priv.size() != kEdKey) return false;
+    PKey key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED448, nullptr, priv.data(), priv.size()), EVP_PKEY_free);
     if (!key) return false;
-    pk.assign(32, 0);
+    pk.assign(kEdKey, 0);
     std::size_t n = pk.size();
-    return EVP_PKEY_get_raw_public_key(key.get(), pk.data(), &n) > 0 && n == 32;
+    return EVP_PKEY_get_raw_public_key(key.get(), pk.data(), &n) > 0 && n == kEdKey;
+}
+
+std::optional<Bytes> ed448Sign(const Bytes& priv, const Bytes& msg) {
+    if (priv.size() != kEdKey) return std::nullopt;
+    PKey key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED448, nullptr, priv.data(), priv.size()), EVP_PKEY_free);
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!key || !ctx || EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) != 1) return std::nullopt;
+    Bytes sig(kEdSig, 0);
+    std::size_t n = sig.size();
+    if (EVP_DigestSign(ctx.get(), sig.data(), &n, msg.data(), msg.size()) != 1 || n != kEdSig) return std::nullopt;
+    return sig;
+}
+
+bool ed448Verify(const Bytes& pk, const Bytes& msg, const Bytes& sig) {
+    if (pk.size() != kEdKey || sig.size() != kEdSig) return false;
+    PKey key(EVP_PKEY_new_raw_public_key(EVP_PKEY_ED448, nullptr, pk.data(), pk.size()), EVP_PKEY_free);
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!key || !ctx || EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) != 1) return false;
+    return EVP_DigestVerify(ctx.get(), sig.data(), sig.size(), msg.data(), msg.size()) == 1;
 }
 
 bool sha256(const std::uint8_t* data, std::size_t n, std::uint8_t out[32]) {
@@ -71,12 +106,12 @@ bool isHybridPublicKey(const Bytes& k) { return k.size() == kHybridPublicKeyByte
 bool isHybridSecretKey(const Bytes& k) { return k.size() == kHybridSecretKeyBytes && k[0] == kHybridTag; }
 
 std::optional<SigningKey> hybridKeyFromSeed(const Seed& seed, std::string& error) {
-    Bytes ml_seed = labelled(kMldsaLabel, seed.data()), ed_seed = labelled(kEd25519Label, seed.data());
-    Wipe w1{ml_seed}, w2{ed_seed};
+    Bytes ml_seed = labelled(kMldsaLabel, seed.data()), ed_priv = ed448Private(seed.data());
+    Wipe w1{ml_seed}, w2{ed_priv};
     Bytes ml_pk, ml_sk, ed_pk;
     Wipe w3{ml_sk};
     if (!mldsaFromSeed(ml_seed, ml_pk, ml_sk)) { error = "ML-DSA-65 key derivation failed"; return std::nullopt; }
-    if (!ed25519PublicFromSeed(ed_seed, ed_pk)) { error = "Ed25519 key derivation failed"; return std::nullopt; }
+    if (!ed448PublicFromPrivate(ed_priv, ed_pk)) { error = "Ed448 key derivation failed"; return std::nullopt; }
     SigningKey key;
     key.public_key.reserve(kHybridPublicKeyBytes);
     key.public_key.push_back(kHybridTag);
@@ -90,29 +125,30 @@ std::optional<SigningKey> hybridKeyFromSeed(const Seed& seed, std::string& error
 Address addressOfKey(const Bytes& public_key) {
     if (isHybridPublicKey(public_key)) {
         const Hash256 h = sha3(public_key);
-        return "pchy1_" + hex(h).substr(0, 40);
+        return kHybridAddressPrefix + hex(h).substr(0, 40);
     }
     return primechain::crypto::addressFromProtocolPublicKey(public_key);
 }
 
-bool isUserAddress(const Address& a) {
-    if (primechain::crypto::isProtocolSignatureAddress(a)) return true;
-    if (a.size() != 6 + 40 || a.compare(0, 6, "pchy1_") != 0) return false;
+bool isHybridAddress(const Address& a) {
+    if (a.size() != 6 + 40 || a.compare(0, 6, kHybridAddressPrefix) != 0) return false;
     return std::all_of(a.begin() + 6, a.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
+bool isUserAddress(const Address& a) { return primechain::crypto::isProtocolSignatureAddress(a) || isHybridAddress(a); }
+
 std::optional<Bytes> signWithKey(const Bytes& secret_key, const Bytes& message, std::string& error) {
     if (!isHybridSecretKey(secret_key)) return primechain::crypto::signProtocolMessage(secret_key, message, error);
-    Bytes ml_seed = labelled(kMldsaLabel, secret_key.data() + 1), ed_seed = labelled(kEd25519Label, secret_key.data() + 1);
-    Wipe w1{ml_seed}, w2{ed_seed};
+    Bytes ml_seed = labelled(kMldsaLabel, secret_key.data() + 1), ed_priv = ed448Private(secret_key.data() + 1);
+    Wipe w1{ml_seed}, w2{ed_priv};
     Bytes ml_pk, ml_sk;
     Wipe w3{ml_sk};
     if (!mldsaFromSeed(ml_seed, ml_pk, ml_sk)) { error = "ML-DSA-65 key derivation failed"; return std::nullopt; }
     const Bytes m = domainMessage(message);
     auto ml_sig = primechain::crypto::signProtocolMessage(ml_sk, m, error);
     if (!ml_sig || ml_sig->size() != kMlSig) { if (error.empty()) error = "ML-DSA-65 signing failed"; return std::nullopt; }
-    auto ed_sig = primechain::crypto::ed25519Sign(ed_seed, m, error);
-    if (!ed_sig || ed_sig->size() != 64) { if (error.empty()) error = "Ed25519 signing failed"; return std::nullopt; }
+    auto ed_sig = ed448Sign(ed_priv, m);
+    if (!ed_sig) { error = "Ed448 signing failed"; return std::nullopt; }
     Bytes sig;
     sig.reserve(kHybridSignatureBytes);
     sig.push_back(kHybridTag);
@@ -132,8 +168,7 @@ bool verifyWithKey(const Bytes& public_key, const Bytes& message, const Bytes& s
     const Bytes ed_pk(public_key.begin() + 1 + kMlPk, public_key.end());
     const Bytes ml_sig(signature.begin() + 1, signature.begin() + 1 + kMlSig);
     const Bytes ed_sig(signature.begin() + 1 + kMlSig, signature.end());
-    return primechain::crypto::verifyProtocolMessageSignature(ml_pk, m, ml_sig, ignored) &&
-           primechain::crypto::ed25519Verify(ed_pk, m, ed_sig, ignored);
+    return primechain::crypto::verifyProtocolMessageSignature(ml_pk, m, ml_sig, ignored) && ed448Verify(ed_pk, m, ed_sig);
 }
 
 std::vector<std::string> seedToWords(const Seed& seed) {

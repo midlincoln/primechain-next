@@ -2,6 +2,7 @@
 // Usage: primechain-next-tests codec|engine|chain [limit]
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/engine.hpp"
+#include "primechain_next/keyfile.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/wire.hpp"
@@ -71,7 +72,7 @@ Bytes sign(const Miner& m, const Bytes& payload) {
     return *signature;
 }
 
-// T1b: a miner with a hybrid key (ML-DSA-65 + Ed25519) from a fresh seed.
+// T1b: a miner with a hybrid key (ML-DSA-65 + Ed448) from a fresh seed.
 Miner newHybridMiner(const Seed* fixed = nullptr) {
     std::string error;
     Seed seed{};
@@ -1320,9 +1321,20 @@ void keysTests() {
     require(k1->public_key.size() == kHybridPublicKeyBytes && k1->secret_key.size() == kHybridSecretKeyBytes &&
                 isHybridPublicKey(k1->public_key) && isHybridSecretKey(k1->secret_key), "hybrid sizes and tags");
     const Address a1 = addressOfKey(k1->public_key);
-    require(a1.rfind("pchy1_", 0) == 0 && a1.size() == 46 && isUserAddress(a1), "a hybrid address: " + a1);
+    require(a1.rfind("pchy2_", 0) == 0 && a1.size() == 46 && isUserAddress(a1), "a hybrid address: " + a1);
     // Pinned: the derivation is a standard; a change here would orphan every backup.
-    require(a1 == "pchy1_99b7c53852782c62e60462acd33034d0a2195cb9", "the pinned address of seed 0x42..: " + a1);
+    require(a1 == "pchy2_a052e674cd594b45b5f8275419dd5ffd78889fb4", "the pinned address of seed 0x42..: " + a1);
+    // The Ed448 half, cross-checked outside this code: Python's `cryptography` (41.0.7), Ed448 private key =
+    // SHAKE256("primechain-next-key-ed448-v1" || seed, 57 bytes), its raw public key.
+    require(primechain::next::hex(Bytes(k1->public_key.end() - 57, k1->public_key.end())) ==
+                "66f68b9a7b1d7562111a5af77193f2c14df09e37cbe56b1f1924e5c3c3049386f5c30e833c68cf5df8b72fb8252b445b9d705229bbc61f5b80",
+            "the Ed448 public key of seed 0x42.. matches an independent implementation");
+    // The retired format (2026-12-04: tag 0x03, Ed25519, pchy1_) is no longer a hybrid key.
+    Bytes old_format = k1->public_key;
+    old_format[0] = 0x03;
+    old_format.resize(1 + 1952 + 32);
+    require(!isHybridPublicKey(old_format) && !isUserAddress("pchy1_99b7c53852782c62e60462acd33034d0a2195cb9"),
+            "the retired Ed25519 format (0x03, pchy1_) is not accepted");
     // 3. Signatures: both halves must verify.
     const Bytes msg{'p', 'a', 'y', ' ', '1'};
     auto sig = signWithKey(k1->secret_key, msg, error);
@@ -1335,8 +1347,8 @@ void keysTests() {
     require(!verifyWithKey(k1->public_key, msg, bad), "a broken ML-DSA half fails");
     bad = *sig;
     bad[bad.size() - 10] ^= 1;
-    require(!verifyWithKey(k1->public_key, msg, bad), "a broken Ed25519 half fails");
-    bad.assign(sig->begin(), sig->end() - 64);
+    require(!verifyWithKey(k1->public_key, msg, bad), "a broken Ed448 half fails");
+    bad.assign(sig->begin(), sig->end() - 114);
     require(!verifyWithKey(k1->public_key, msg, bad), "the ML-DSA half alone fails");
     // A half lifted out of a hybrid signature does not pass as a plain signature under the half key.
     const Bytes ml_pk(k1->public_key.begin() + 1, k1->public_key.begin() + 1953);
@@ -1347,7 +1359,7 @@ void keysTests() {
     require(psig && verifyWithKey(plain.key.public_key, msg, *psig) && addressOfKey(plain.key.public_key) == plain.address &&
                 isUserAddress(plain.address), "a plain ML-DSA-65 key signs and verifies as before");
     require(!verifyWithKey(k1->public_key, msg, *psig) && !verifyWithKey(plain.key.public_key, msg, *sig), "no mixing of the two kinds");
-    require(!isUserAddress("pchy1_xyz") && !isUserAddress("pc1_" + std::string(40, 'a')), "other strings are not user addresses");
+    require(!isUserAddress("pchy2_xyz") && !isUserAddress("pchy1_" + std::string(40, 'a')) && !isUserAddress("pc1_" + std::string(40, 'a')), "other strings are not user addresses");
 
     // 5. The engine: a hybrid miner mines, is paid, and sends; a plain key moves its funds to a hybrid address.
     Policy policy;
@@ -1360,7 +1372,7 @@ void keysTests() {
     Transfer t = makeTransfer(e, H, {{hAsset, Amount(11)}}, {{hAsset, Amount(10), P.address}}, hAsset, 1, 1);
     auto broken = t;
     broken.signature[broken.signature.size() - 1] ^= 1;
-    require(!e.submitTransfer(broken, error) && error == "invalid signature", "a broken Ed25519 half is refused by the engine: " + error);
+    require(!e.submitTransfer(broken, error) && error == "invalid signature", "a broken Ed448 half is refused by the engine: " + error);
     require(e.submitTransfer(t, error), "a hybrid transfer is accepted: " + error);
     Transfer up = makeTransfer(e, P, {{pAsset, Amount(1001)}}, {{pAsset, Amount(1000), H.address}}, pAsset, 1, 1);
     require(e.submitTransfer(up, error), "a plain key pays a hybrid address (the upgrade path): " + error);
