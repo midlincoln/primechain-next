@@ -492,12 +492,18 @@ if(PRIMECHAIN_BUILD_NEXT)
     set_target_properties(primechain-next-wallet PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(primechain-next-wallet PRIVATE primechain_next_client)
     target_compile_options(primechain-next-wallet PRIVATE -Wall -Wextra -Wpedantic)
+    # T1b: the reference explorer (docs/t1b-commands.md, "Explorer"): asks a follower's query socket.
+    add_executable(primechain-next-explorer next/clients/explorer.cpp)
+    set_target_properties(primechain-next-explorer PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(primechain-next-explorer PRIVATE primechain_next_client)
+    target_compile_options(primechain-next-explorer PRIVATE -Wall -Wextra -Wpedantic)
     add_executable(primechain-next-net-tests next/tests/net_tests.cpp next/validator/config.cpp)
     set_target_properties(primechain-next-net-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_include_directories(primechain-next-net-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/next/validator)
     target_link_libraries(primechain-next-net-tests PRIVATE primechain_next primechain_next_client)
     target_compile_options(primechain-next-net-tests PRIVATE -Wall -Wextra -Wpedantic)
-    add_dependencies(primechain-next-net-tests primechain-next-validator primechain-next-miner primechain-next-wallet)
+    add_dependencies(primechain-next-net-tests primechain-next-validator primechain-next-miner primechain-next-wallet
+                     primechain-next-explorer)
     # Ports: 19340 and up on 127.0.0.1, a block of 10 per test for validator links, and the public ports
     # 60 above them (19400 and up) (never 8339-8341 or 9339-9341).
     set(PCNEXT_NET_ARGS $<TARGET_FILE:primechain-next-validator>)

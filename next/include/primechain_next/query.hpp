@@ -48,7 +48,7 @@ struct Asset {
 bool operator<(const Asset& a, const Asset& b);
 void encode(Writer& w, const Asset& a);
 bool decode(Reader& r, Asset& a);
-std::string assetText(const Asset& a);  // "p" for a main-chain prime, "(ring, q, index)" otherwise
+std::string assetText(const Asset& a);  // "p61" for the main-chain prime 61, "(ring, q, index)" otherwise
 
 // One balance change of an address, as the index keeps it (events.ix holds exactly this encoding).
 enum class EventKind : std::uint8_t {

@@ -385,7 +385,7 @@ void encode(Writer& w, const Asset& a) {
 bool decode(Reader& r, Asset& a) { return r.varint(a.ring) && r.integer(a.q) && readU32(r, a.index); }
 
 std::string assetText(const Asset& a) {
-    if (a.ring == 0 && a.index == 0) return a.q.get_str();
+    if (a.ring == 0 && a.index == 0) return "p" + a.q.get_str();
     return "(" + std::to_string(a.ring) + ", " + a.q.get_str() + ", " + std::to_string(a.index) + ")";
 }
 

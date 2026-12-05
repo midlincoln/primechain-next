@@ -88,6 +88,30 @@ refuses a memo over 1,024 bytes (the decoders' bound) itself; the validator refu
 **Limits.** Main-chain primes only; ring primes need transfer version 2 (later). Balances and nonces
 come from the validator's ACCOUNT answer (not a proof); history from the follower's index.
 
+## The explorer: `primechain-next-explorer` (T1b, 2026-12-05)
+
+Every answer comes from your own follower's query socket (`--query PATH --network ID`, or `query` and
+`network` in `wallet.conf`); the explorer only asks and prints. `--json` on every command (JSON lines for
+lists; micro-unit amounts and integers as strings). Exit codes as the wallet.
+
+| Command | What |
+|---|---|
+| `status` | network, height, tip, frontiers, build, last prime and provider, blocks in the last hour and day, validators, the index |
+| `latest [N]` | the last N blocks (10, at most 1,000) |
+| `block H\|HASH [--full]` | a block's summary; `--full` lists its ranges, new keys, transfers (with outputs and memo), votes and ring items |
+| `prime P` | the block that closed with P, its provider and witness |
+| `factor N` | N's factorization from chain records, each divisor with its block |
+| `pratt P` | P's Pratt certificate as a tree; checked by the explorer (`verifyPratt`) before it is shown |
+| `address A` | holdings, first and last activity, totals by kind (sent, received, fees, rewards) |
+| `validators` | the set, payout addresses, epoch, open and scheduled proposals with votes |
+| `pool` | the fee pool per asset, the last distribution, the next |
+| `miners [--since DATE] [--blocks N]` | top 20 providers of the last N blocks (1,000) by integers covered, with primes and rewards |
+| `export --from H --to H` | JSON lines, one block per line (at most 100,000 per run) |
+
+**Not yet:** `prime P` does not list who holds units of pP (the index keeps history by address, not
+holders by asset); `status` does not show "validators in step" (a follower does not know it). Both come
+with the status file and observer checkpoints. Times are the follower's local apply times (approximate).
+
 ## Balance queries: ACCOUNT_REQUEST and ACCOUNT (proposed, types 51 and 52)
 
 STATUS has no balances, so N3 adds one small query, **a proposal for the founder**: ACCOUNT_REQUEST

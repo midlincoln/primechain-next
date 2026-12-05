@@ -2756,6 +2756,48 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         require(rb2 == 0 && got == Amount(1500007), "the receiver holds 1.5 P plus the 7u of the payout run:\n" + b2);
         std::cout << "  wallet: history, rewards, send-many (once only, report), tx, pending, bulk-send plan and a 1.5 P multi-prime payment\n";
     }
+    // T1b: the explorer (next to the wallet binary) answers from the same follower.
+    {
+        std::string ex = g_wallet;
+        ex.replace(ex.rfind("wallet"), 6, "explorer");
+        const std::string qs = f.dir + "/query.sock";
+        auto e = [&](std::vector<std::string> args, const std::string& name) {
+            args.insert(args.end(), {"--query", qs, "--network", net.network});
+            const std::string out = net.root + "/e-" + name + ".txt";
+            const int rc = runTool(ex, args, out, 120);
+            if (std::getenv("PCNEXT_SHOW_EXPLORER")) std::cout << "--- explorer " << name << " (rc " << rc << ")\n" << slurp(out);
+            return std::make_pair(rc, slurp(out));
+        };
+        const auto [rs, st] = e({"status"}, "status");
+        require(rs == 0 && st.find("last prime") != std::string::npos && st.find("validators   3 active") != std::string::npos,
+                "explorer status:\n" + st);
+        const auto [rl, lat] = e({"latest", "5", "--json"}, "latest");
+        require(rl == 0 && std::count(lat.begin(), lat.end(), '\n') == 5 && lat.find("\"prime\":") != std::string::npos, "explorer latest:\n" + lat);
+        const auto [rb, blk] = e({"block", "3", "--full"}, "block");
+        require(rb == 0 && blk.find("height     3") != std::string::npos && blk.find("witness") != std::string::npos, "explorer block:\n" + blk);
+        const auto [rf, fac] = e({"factor", "91"}, "factor");
+        require(rf == 0 && fac.find("91 = 7 · 13") != std::string::npos, "explorer factor:\n" + fac);
+        const auto lp = lat.find("\"prime\":\"") + 9;
+        const std::string p = lat.substr(lp, lat.find('"', lp) - lp);
+        const auto [rp, pr] = e({"pratt", p}, "pratt");
+        require(rp == 0 && pr.find("certificate checked") != std::string::npos && pr.find(p + " is prime") != std::string::npos,
+                "explorer pratt " + p + ":\n" + pr);
+        const auto [rq, pq] = e({"prime", p}, "prime");
+        require(rq == 0 && pq.find("provider") != std::string::npos, "explorer prime:\n" + pq);
+        const auto [ra, ad] = e({"address", addressOf(net, key)}, "address");
+        require(ra == 0 && ad.find("holds") != std::string::npos && ad.find("range-reward") != std::string::npos, "explorer address:\n" + ad);
+        const auto [rv, va] = e({"validators"}, "validators");
+        require(rv == 0 && va.find("payout") != std::string::npos, "explorer validators:\n" + va);
+        const auto [ro, po] = e({"pool"}, "pool");
+        require(ro == 0 && po.find("fee pool") != std::string::npos, "explorer pool:\n" + po);
+        const auto [rm, mi] = e({"miners", "--blocks", "50"}, "miners");
+        require(rm == 0 && mi.find("ranges (") != std::string::npos && mi.find("rewards") != std::string::npos, "explorer miners:\n" + mi);
+        const auto [rx, xp] = e({"export", "--from", "1", "--to", "4"}, "export");
+        require(rx == 0 && std::count(xp.begin(), xp.end(), '\n') == 4 && xp.find("\"range_list\"") != std::string::npos, "explorer export:\n" + xp);
+        const auto [rn, nf] = e({"pratt", "91"}, "not-prime");
+        require(rn == 1, "explorer pratt of a composite is refused:\n" + nf);
+        std::cout << "  explorer: status, latest, block, factor, pratt, prime, address, validators, pool, miners, export\n";
+    }
     // Test 5: query types on the public port and on a validator link are refused from the header.
     {
         const std::uint64_t before = num(net.status(1), "public_violations");
