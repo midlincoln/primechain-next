@@ -860,7 +860,24 @@ Lien types:
    has reached L, then back to the payee automatically (computed from the rows, R13).
 
 Rules: while a lien is active the payee cannot change without the lender's signature, so a
-pledged ring cannot be sold; one lien per ring at first. Rates, schedules, haircuts and
+pledged ring cannot be sold; one lien per ring at first.
+
+**Owner, not payee (correction 2026-12-05):** since leasing (below), a ring has an owner and a payee.
+`RING_LIEN` is signed by the **owner** and locks ownership (no sale, no new lease without the lender);
+the payee, and so the income, is untouched by a mortgage.
+
+**The mortgage keeps the rents with Alice, with an assignment of rents (agreed 2026-12-05).** As with
+land: the borrower keeps possession and the income while she pays; the lender holds only the right to
+take the ring. From commercial property comes a middle step before foreclosure:
+- **Paid on time:** the income goes to the payee (the owner, or her tenant during a lease).
+- **Overdue:** the lender may switch the 15% payee share to itself (`RING_LIEN_RENTS`, signed by the
+  lender, valid only while a payment of the secured note is overdue). It counts toward the arrears, and
+  the income returns to the payee automatically once they are paid.
+- **Still unpaid at the deadline H:** the lender takes the ring (`RING_LIEN_CLAIM`).
+- **A leased ring:** the tenant keeps the income for the lease (sale does not break a lease); the
+  assignment then covers the rent Alice receives, if it is paid on chain (details in the mortgage
+  walk-through).
+- The lender keeps only what is owed: anything above the arrears stays the payee's. Rates, schedules, haircuts and
 loan books stay in client apps; the chain only records the lien. This is a ring record,
 not bank logic, so it fits "banking is client side" (2026-11-25).
 
