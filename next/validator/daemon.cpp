@@ -57,6 +57,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <openssl/crypto.h>
 #include <unistd.h>
 
 #ifndef PRIMECHAIN_NEXT_BUILD
@@ -2568,18 +2569,39 @@ bool Daemon::openObserver(std::string& error) {
         return false;
     }
     observer_ = key;
-    std::ifstream in(config_.data_dir + "/checkpoints.log");
-    std::string line, last;
-    while (std::getline(in, line))
-        if (!line.empty()) last = line;
-    if (!last.empty()) {
+    OPENSSL_cleanse(key.secret_key.data(), key.secret_key.size());
+    // The last complete line gives the last height signed. A torn last line (a crash between write and
+    // fsync) is cut off; a bad line before it is damage the operator must look at.
+    const std::string path = config_.data_dir + "/checkpoints.log";
+    std::string text;
+    if (std::ifstream in(path, std::ios::binary); in) text.assign(std::istreambuf_iterator<char>(in), {});
+    std::size_t at = 0, good_end = 0;
+    while (at < text.size()) {
+        const std::size_t nl = text.find('\n', at);
+        const std::string line = text.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
         Checkpoint c;
         std::string why;
-        if (!parseCheckpointLine(last, c, why)) {
-            error = config_.data_dir + "/checkpoints.log: the last line does not parse (" + why + "); move the file aside";
-            return false;
+        if (!line.empty()) {
+            if (nl == std::string::npos || !parseCheckpointLine(line, c, why)) {
+                if (nl != std::string::npos && nl + 1 < text.size()) {
+                    error = path + ": a line before the last does not parse (" + why + "); move the file aside";
+                    return false;
+                }
+                logLine("checkpoints.log: cutting off a torn last line (" + (why.empty() ? std::string("no newline") : why) + ")");
+                if (::truncate(path.c_str(), static_cast<off_t>(good_end)) != 0) {
+                    error = path + ": cannot cut off the torn last line: " + std::strerror(errno);
+                    return false;
+                }
+                break;
+            }
+            checkpoint_last_ = c.height;
+            checkpoint_json_ = "{\"height\":" + std::to_string(c.height) + ",\"block_hash\":\"" + hex(c.block_hash) +
+                               "\",\"state_root\":\"" + hex(c.state_root) + "\",\"observer\":\"" + checkpointObserver(c) +
+                               "\",\"time\":" + std::to_string(c.time) + ",\"log\":\"checkpoints.log\"}";
         }
-        checkpoint_last_ = c.height;
+        if (nl == std::string::npos) break;
+        at = nl + 1;
+        good_end = at;
     }
     logLine("observer " + addressOfKey(key.public_key) + " checkpoint_every=" + std::to_string(config_.checkpoint_every) +
             " last_checkpoint=" + std::to_string(checkpoint_last_));

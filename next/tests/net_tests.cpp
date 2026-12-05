@@ -2933,7 +2933,7 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         forged.block_hash[0] ^= 1;
         spit(net.root + "/forged.log", checkpointLine(forged) + "\n");
         const auto [rf, bad] = run({"checkpoint", net.root + "/forged.log"}, "forged");
-        require(rf == 1 && bad.find("BAD SIGNATURES") != std::string::npos && bad.find("NOT CLEAN") != std::string::npos,
+        require(rf == 1 && bad.find("does NOT verify") != std::string::npos && bad.find("NOT CLEAN") != std::string::npos,
                 "a forged checkpoint is caught:\n" + bad);
         // A second observer that signed a different block at the first height: a conflict, a difference with
         // the asker's chain, and no height agreed on before it.
@@ -2951,7 +2951,7 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         spit(net.root + "/other.log", checkpointLine(lie) + "\n");
         const auto [ro, dis] = run({"checkpoint", log, net.root + "/other.log"}, "disagree");
         require(ro == 1 && dis.find("1 conflict(s)") != std::string::npos && dis.find("1 differ") != std::string::npos &&
-                    dis.find("last height all agree on (with your follower): 0") != std::string::npos,
+                    dis.find("last height before any disagreement (with your follower): 0") != std::string::npos,
                 "two observers that disagree are reported, with the height they last agreed on:\n" + dis);
         std::cout << "  observer: checkpoints every 10 blocks, verified by the explorer; a forgery and a disagreement caught\n";
     }

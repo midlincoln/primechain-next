@@ -635,7 +635,11 @@ int checkpoints() {
         std::size_t n = 0;
         while (std::getline(in, line)) {
             if (line.empty() || line[0] == '#') continue;
-            if (++n > 1000000) { std::cerr << "explorer: " << file << ": stopped after 1,000,000 lines\n"; break; }
+            if (++n > 1000000) {
+                std::cerr << "explorer: " << file << ": stopped after 1,000,000 lines (not checked in full: NOT CLEAN)\n";
+                ++unreadable;
+                break;
+            }
             Checkpoint c;
             std::string why;
             if (line.size() > 65536 || !parseCheckpointLine(line, c, why)) { ++unreadable; continue; }
@@ -704,14 +708,16 @@ int checkpoints() {
     }
     for (const auto& [who, t] : by)
         std::cout << "observer " << who << ": " << t.good << " verified (h " << t.first << " to " << t.last << ")"
-                  << (t.bad_signature ? ", " + std::to_string(t.bad_signature) + " BAD SIGNATURES" : "")
+                  << (t.bad_signature ? ", " + std::to_string(t.bad_signature) +
+                                            " lines whose signature does NOT verify (forged, or not this observer's)"
+                                      : "")
                   << (t.other_network ? ", " + std::to_string(t.other_network) + " for another network" : "") << "\n";
     if (unreadable) std::cout << unreadable << " unreadable line(s)\n";
     std::cout << at.size() << " heights signed: " << mine_ok << " match your follower's chain, " << mine_differ << " differ, "
               << conflicts << " conflict(s) between observers, " << beyond << " beyond your follower\n";
     for (std::size_t i = 0; i < problems.size() && i < 20; ++i) std::cout << "  " << problems[i] << "\n";
     if (problems.size() > 20) std::cout << "  ... " << problems.size() - 20 << " more\n";
-    std::cout << "last height all agree on (with your follower): " << agreed << "\n" << (clean ? "clean\n" : "NOT CLEAN\n");
+    std::cout << "last height before any disagreement (with your follower): " << agreed << "\n" << (clean ? "clean\n" : "NOT CLEAN\n");
     return clean ? 0 : 1;
 }
 

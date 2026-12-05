@@ -8,6 +8,8 @@
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/keys.hpp"
 
+#include <openssl/crypto.h>
+
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
@@ -155,6 +157,7 @@ int main(int argc, char** argv) {
                   << "backup words (write them down; they recreate this key with `primechain-next-wallet restore --plain --key FILE`):\n";
         for (std::size_t i = 0; i < words.size(); ++i) std::cout << words[i] << (i % 6 == 5 ? "\n" : " ");
         std::cout << "add to the follower's config: observer_key = " << options["key"] << "\n";
+        OPENSSL_cleanse(pair.secret_key.data(), pair.secret_key.size());
         return 0;
     }
     if (command == "init") {

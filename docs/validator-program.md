@@ -748,11 +748,12 @@ No protocol change.
   `checkpoint v1 NETWORK HEIGHT BLOCK_HASH STATE_ROOT TIME OBSERVER PUBLIC_KEY SIGNATURE`. The signature
   covers "primechain-next-checkpoint-v1", the network, height, block hash, state root and time (the
   observer's local clock when it signed: not chain data). A restart continues after the last height in
-  the file (never signs a height twice). The latest checkpoint is also in `status.json` (`checkpoint`).
+  the file (never signs a height twice); a torn last line (a crash mid-write) is cut off at startup. The latest checkpoint is also in `status.json` (`checkpoint`).
 - **Checking:** `primechain-next-explorer checkpoint FILE... --query PATH --network ID` verifies every
   signature and the network, then compares each signed height with the asker's own follower: matches,
   differences, conflicts between observers (one height, two blocks), heights beyond the asker's index, and
-  **the last height all agree on** (with the asker's chain) before the first problem: the "last good
+  **the last height before any disagreement** (with the asker's chain; a height signed by only some
+  observers counts if nobody disagreed): the "last good
   block" h* of a recovery. Exit 0 only when everything is clean.
 - **Not yet:** collecting observers' files (each publishes its own, for example next to its status page),
   a registry of observer keys, the recovery statement. A rollback of uncertified blocks after a checkpoint
