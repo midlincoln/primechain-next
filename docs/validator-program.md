@@ -726,3 +726,35 @@ last day". Heights applied in the current run at or below the height where it fi
 of `blocks_last_*` and `top_miners_day` (they still count in `units_issued` and `last_prime`). Heights
 indexed in an earlier run keep their stored times. The windows hold at most 200,000 blocks and 400,000
 rewards (the oldest are dropped beyond).
+
+## Observer checkpoints (T1b)
+
+**Status: built** (2026-12-05). Code: `next/include/primechain_next/checkpoint.hpp`,
+`next/src/checkpoint.cpp` (shared: the format, signing payload and check), the follower's
+`Daemon::checkpoint`; the explorer's `checkpoint` command. Tested in `next_net_index`. Plan:
+`next-plan.md`, "Observers and recovery".
+
+An **observer** is a follower run by a known, independent party with its own key. It never votes or
+signs blocks; it checks every block (catch-up verifies each block and its seal) and signs what it checked.
+No protocol change.
+
+- **Key:** `primechain-next-validator observer-key --key FILE` makes a hybrid key (ML-DSA-65 + Ed25519,
+  as wallet keys) in a plain file, mode 0600 (the observer runs unattended, like a validator's consensus
+  key), and prints its address and 24 backup words (`primechain-next-wallet restore --plain` recreates it).
+- **Config (followers only; a validator refuses it):** `observer_key = FILE`, `checkpoint_every = N`
+  (starting value 100 blocks; 1 to 1,000,000).
+- **Checkpoint:** every N-th height the follower applies, one line appended to `DATA_DIR/checkpoints.log`
+  (0644, fsynced; observers publish it):
+  `checkpoint v1 NETWORK HEIGHT BLOCK_HASH STATE_ROOT TIME OBSERVER PUBLIC_KEY SIGNATURE`. The signature
+  covers "primechain-next-checkpoint-v1", the network, height, block hash, state root and time (the
+  observer's local clock when it signed: not chain data). A restart continues after the last height in
+  the file (never signs a height twice). The latest checkpoint is also in `status.json` (`checkpoint`).
+- **Checking:** `primechain-next-explorer checkpoint FILE... --query PATH --network ID` verifies every
+  signature and the network, then compares each signed height with the asker's own follower: matches,
+  differences, conflicts between observers (one height, two blocks), heights beyond the asker's index, and
+  **the last height all agree on** (with the asker's chain) before the first problem: the "last good
+  block" h* of a recovery. Exit 0 only when everything is clean.
+- **Not yet:** collecting observers' files (each publishes its own, for example next to its status page),
+  a registry of observer keys, the recovery statement. A rollback of uncertified blocks after a checkpoint
+  was signed is not retracted in the log (the explorer then shows a difference, which is what it is).
+- **Key format:** will follow the planned Ed25519 to Ed448 switch of hybrid keys.

@@ -68,6 +68,10 @@ struct Config {
     bool index{false};
     // T1b: with `index`, the status file for a launch page (status_file.hpp); empty: none.
     std::string status_json;
+    // T1b: an observer (a follower with its own key) signs a checkpoint every `checkpoint_every` blocks
+    // into <data_dir>/checkpoints.log (checkpoint.hpp). Followers only; empty: not an observer.
+    std::string observer_key;
+    std::uint64_t checkpoint_every{100};
 };
 // Lines "key = value"; '#' starts a comment. Unknown keys are refused. `follow`: the config of a follower
 // (no `listen`, `peer` or dev miner; at least one `block_peer`).

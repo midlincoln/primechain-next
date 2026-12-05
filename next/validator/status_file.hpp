@@ -26,6 +26,7 @@ struct StatusInputs {
     std::size_t block_peers_in_step{0};  // of them, those within catchup_gap of the highest reported height
     std::uint64_t now{0};                // unix seconds (local clock)
     bool syncing{false};                 // not caught up with its block peers yet (the windows wait for it)
+    std::string checkpoint_json;         // an observer's latest signed checkpoint (a JSON object), if any
 };
 
 class StatusTracker {

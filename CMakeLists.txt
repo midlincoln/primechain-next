@@ -378,6 +378,7 @@ if(PRIMECHAIN_BUILD_NEXT)
         next/src/query.cpp
         next/src/keyfile.cpp
         next/src/keys.cpp
+        next/src/checkpoint.cpp
         next/src/mining.cpp
     )
     # T1b: hybrid keys call ML-DSA-65 key generation from a seed directly.

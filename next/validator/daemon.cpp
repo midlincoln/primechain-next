@@ -26,7 +26,9 @@
 #include "index.hpp"
 #include "status_file.hpp"
 
+#include "primechain_next/checkpoint.hpp"
 #include "primechain_next/keyfile.hpp"
+#include "primechain_next/keys.hpp"
 
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/durable_file.hpp"
@@ -377,6 +379,8 @@ private:
     void stopIndexing(const std::string& why);
     QueryEnv queryEnv() const;
     void statusFileTick(std::uint64_t now);  // T1b: the status file (status_json)
+    bool openObserver(std::string& error);    // T1b: the observer key and checkpoints.log
+    void checkpoint(const Block& block);      // T1b: signs every checkpoint_every-th height
 
     Config config_;
     GenesisFile genesis_;
@@ -457,6 +461,11 @@ private:
     std::uint64_t status_run_start_{0};              // unix seconds when this run started
     std::uint64_t status_live_from_{UINT64_MAX};     // the height at which this run first caught up
     std::string status_error_;  // the last error written to the log (logged once)
+    // T1b: observer checkpoints
+    std::optional<KeyPair> observer_;
+    std::uint64_t checkpoint_last_{0};   // the highest height in checkpoints.log
+    std::string checkpoint_json_;        // the latest one, for the status file
+    std::uint64_t checkpoints_signed_{0};
 };
 
 Daemon::~Daemon() {
@@ -634,6 +643,7 @@ bool Daemon::startup(std::string& error) {
         engine_.emplace(std::move(*engine));
         mode_ = Mode::Follow;
         if (config_.index && !finishIndex(error)) return false;
+        if (!config_.observer_key.empty() && !openObserver(error)) return false;
         if (config_.index && !config_.status_json.empty()) {  // T1b
             status_ = std::make_unique<StatusTracker>();
             status_run_start_ = static_cast<std::uint64_t>(std::time(nullptr));
@@ -2549,7 +2559,70 @@ bool Daemon::finishIndex(std::string& error) {
 }
 
 // A height was applied (catch-up, follow): it is indexed before the next one is applied.
+// T1b: the observer key (a plain key file: the observer runs unattended, like a validator's consensus key)
+// and the last height already in checkpoints.log, so a restart never signs a height twice.
+bool Daemon::openObserver(std::string& error) {
+    KeyPair key;
+    if (!readKeyFile(config_.observer_key, key, error)) {
+        error = "observer_key " + config_.observer_key + ": " + error;
+        return false;
+    }
+    observer_ = key;
+    std::ifstream in(config_.data_dir + "/checkpoints.log");
+    std::string line, last;
+    while (std::getline(in, line))
+        if (!line.empty()) last = line;
+    if (!last.empty()) {
+        Checkpoint c;
+        std::string why;
+        if (!parseCheckpointLine(last, c, why)) {
+            error = config_.data_dir + "/checkpoints.log: the last line does not parse (" + why + "); move the file aside";
+            return false;
+        }
+        checkpoint_last_ = c.height;
+    }
+    logLine("observer " + addressOfKey(key.public_key) + " checkpoint_every=" + std::to_string(config_.checkpoint_every) +
+            " last_checkpoint=" + std::to_string(checkpoint_last_));
+    return true;
+}
+
+// Every checkpoint_every-th height applied by this follower (verified: catch-up checks each block and its
+// seal before applying it) is signed and appended to checkpoints.log (0644: observers publish it).
+void Daemon::checkpoint(const Block& block) {
+    const std::uint64_t h = block.header.height;
+    if (!observer_ || h % config_.checkpoint_every != 0 || h <= checkpoint_last_) return;
+    Checkpoint c;
+    c.network_id = config_.network_id;
+    c.height = h;
+    c.block_hash = blockHash(block.header);
+    c.state_root = block.header.state_root;
+    c.time = static_cast<std::uint64_t>(std::time(nullptr));
+    c.public_key = observer_->public_key;
+    std::string error;
+    auto sig = signWithKey(observer_->secret_key, checkpointSigningPayload(c), error);
+    if (!sig) {
+        logLine("checkpoint: cannot sign height " + std::to_string(h) + ": " + error);
+        return;
+    }
+    c.signature = *sig;
+    const std::string line = checkpointLine(c) + "\n";
+    const std::string path = config_.data_dir + "/checkpoints.log";
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    const bool ok = fd >= 0 && ::write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size()) && ::fsync(fd) == 0;
+    if (fd >= 0) ::close(fd);
+    if (!ok) {
+        logLine("checkpoint: cannot write " + path + ": " + std::strerror(errno));
+        return;
+    }
+    checkpoint_last_ = h;
+    ++checkpoints_signed_;
+    checkpoint_json_ = "{\"height\":" + std::to_string(h) + ",\"block_hash\":\"" + hex(c.block_hash) + "\",\"state_root\":\"" +
+                       hex(c.state_root) + "\",\"observer\":\"" + checkpointObserver(c) + "\",\"time\":" + std::to_string(c.time) +
+                       ",\"log\":\"checkpoints.log\"}";
+}
+
 void Daemon::onApplied(const Block& block, const std::optional<RingBatch>& batch) {
+    if (observer_) checkpoint(block);
     if (!index_ || !index_stopped_.empty()) return;
     timespec t0{}, t1{};
     ::clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -2593,6 +2666,7 @@ void Daemon::statusFileTick(std::uint64_t now) {
     in.block_peers_in_step = catchup_->peersInStep(std::max<std::uint64_t>(1, config_.catchup_gap));
     in.now = wall;
     in.syncing = !live;
+    in.checkpoint_json = checkpoint_json_;
     if (!replaceFile(config_.status_json, status_->json(engine(), in), 0644, error)) {
         if (error != status_error_) logLine("status file: " + error);
         status_error_ = error;

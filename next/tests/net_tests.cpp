@@ -14,6 +14,8 @@
 #include "config.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/checkpoint.hpp"
+#include "primechain_next/keys.hpp"
 #include "primechain_next/mining.hpp"
 #include "primechain_next/durable_file.hpp"
 #include "primechain_next/merkle.hpp"
@@ -2628,10 +2630,23 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         Config c2;
         require(!readConfig(fconf, c2, error, true) && error.find("status_json needs index = true") != std::string::npos,
                 "status_json without index is refused: " + error);
+        spit(net.root + "/validator-observer.conf", slurp(net.configs[0]) + "observer_key = " + net.root + "/x.key\n");
+        Config c3;
+        require(!readConfig(net.root + "/validator-observer.conf", c3, error) && error.find("observer_key is for followers only") != std::string::npos,
+                "a validator refuses observer_key: " + error);
+    }
+    // T1b: the follower is also an observer, with its own key.
+    {
+        const std::string out = net.root + "/observer-key.txt";
+        require(runTool(binary, {"observer-key", "--key", net.root + "/observer.key"}, out, 60) == 0 &&
+                    slurp(out).find("observer pchy1_") != std::string::npos,
+                "observer-key makes a hybrid observer key:\n" + slurp(out));
     }
     const auto follower_port = static_cast<std::uint16_t>(base + 105);
     Follower f = makeFollower(net, "follower", follower_port, {net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)},
-                              net.publicPort(1), "index = true\nstatus_json = " + net.root + "/status.json\n");
+                              net.publicPort(1),
+                              "index = true\nstatus_json = " + net.root + "/status.json\nobserver_key = " + net.root +
+                                  "/observer.key\ncheckpoint_every = 10\n");
     startFollower(net, f);
     require(waitStatus(f.dir, f.proc, 120, [](const auto& s) { return num(s, "index_height") >= 40; }, f.log), "the follower indexes the chain");
     require(((fs::status(f.dir + "/query.sock").permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write |
@@ -2882,6 +2897,63 @@ void indexTest(const std::string& binary, std::uint16_t base) {
                 "status.json is 0644 (a public page reads it)");
         if (std::getenv("PCNEXT_SHOW_EXPLORER")) std::cout << "--- status.json\n" << st;
         std::cout << "  status file: written atomically, with every launch-page field\n";
+    }
+    // T1b: signed observer checkpoints, checked by the explorer against the follower's own chain.
+    {
+        std::string ex = g_wallet;
+        ex.replace(ex.rfind("wallet"), 6, "explorer");
+        const std::string log = f.dir + "/checkpoints.log", qs = f.dir + "/query.sock";
+        std::string text;
+        for (int i = 0; i < 60; ++i) {
+            text = slurp(log);
+            if (std::count(text.begin(), text.end(), '\n') >= 5) break;
+            sleepMs(500);
+        }
+        require(std::count(text.begin(), text.end(), '\n') >= 5 && text.rfind("checkpoint v1 " + net.network + " 10 ", 0) == 0,
+                "the observer signs every 10th height into checkpoints.log:\n" + text.substr(0, 400));
+        for (int i = 0; i < 30 && slurp(net.root + "/status.json").find("\"checkpoint\":{") == std::string::npos; ++i) sleepMs(500);
+        require(slurp(net.root + "/status.json").find("\"checkpoint\":{\"height\":") != std::string::npos,
+                "status.json carries the latest checkpoint");
+        auto run = [&](std::vector<std::string> a, const std::string& name) {
+            a.insert(a.end(), {"--query", qs, "--network", net.network});
+            const std::string out = net.root + "/cp-" + name + ".txt";
+            const int rc = runTool(ex, a, out, 120);
+            if (std::getenv("PCNEXT_SHOW_EXPLORER")) std::cout << "--- checkpoint " << name << " (rc " << rc << ")\n" << slurp(out);
+            return std::make_pair(rc, slurp(out));
+        };
+        const auto [rc, good] = run({"checkpoint", log}, "good");
+        require(rc == 0 && good.find("\nclean") != std::string::npos && good.find(" 0 differ, 0 conflict(s)") != std::string::npos,
+                "the explorer verifies the observer's checkpoints against its own follower:\n" + good);
+        // A forged line (another block hash under the observer's signature) is caught.
+        const std::string first = text.substr(0, text.find('\n'));
+        Checkpoint c;
+        std::string why;
+        require(parseCheckpointLine(first, c, why), "parse: " + why);
+        Checkpoint forged = c;
+        forged.block_hash[0] ^= 1;
+        spit(net.root + "/forged.log", checkpointLine(forged) + "\n");
+        const auto [rf, bad] = run({"checkpoint", net.root + "/forged.log"}, "forged");
+        require(rf == 1 && bad.find("BAD SIGNATURES") != std::string::npos && bad.find("NOT CLEAN") != std::string::npos,
+                "a forged checkpoint is caught:\n" + bad);
+        // A second observer that signed a different block at the first height: a conflict, a difference with
+        // the asker's chain, and no height agreed on before it.
+        KeyPair other;
+        {
+            const std::string k2 = net.root + "/observer2.key", o2 = net.root + "/observer2.txt";
+            require(runTool(binary, {"observer-key", "--key", k2}, o2, 60) == 0 && readKeyFile(k2, other, why), "observer 2 key: " + why);
+        }
+        Checkpoint lie = c;
+        lie.block_hash[0] ^= 1;
+        lie.public_key = other.public_key;
+        auto sig = signWithKey(other.secret_key, checkpointSigningPayload(lie), why);
+        require(sig.has_value(), "sign: " + why);
+        lie.signature = *sig;
+        spit(net.root + "/other.log", checkpointLine(lie) + "\n");
+        const auto [ro, dis] = run({"checkpoint", log, net.root + "/other.log"}, "disagree");
+        require(ro == 1 && dis.find("1 conflict(s)") != std::string::npos && dis.find("1 differ") != std::string::npos &&
+                    dis.find("last height all agree on (with your follower): 0") != std::string::npos,
+                "two observers that disagree are reported, with the height they last agreed on:\n" + dis);
+        std::cout << "  observer: checkpoints every 10 blocks, verified by the explorer; a forgery and a disagreement caught\n";
     }
     // Test 5: query types on the public port and on a validator link are refused from the header.
     {

@@ -1,8 +1,8 @@
 # T1b commands: what you type and what you read (2026-11-30)
 
 **Status:** chosen for the founder (who left the details to us), as the T1b part of `t1-plan.md`.
-Built 2026-12-05 (keys, wallet, explorer, status file; `miner-and-wallet.md`); signed observer checkpoints
-still to come. Output below is illustrative.
+Built 2026-12-05: keys, wallet, explorer, status file (`miner-and-wallet.md`) and signed observer
+checkpoints (`validator-program.md`, "Observer checkpoints"). Output below is illustrative.
 
 ## Common rules
 

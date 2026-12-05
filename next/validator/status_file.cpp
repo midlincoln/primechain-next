@@ -111,7 +111,9 @@ std::string StatusTracker::json(const Engine& engine, const StatusInputs& in) co
     for (std::size_t i = 0; i < top.size(); ++i)
         o << (i ? "," : "") << "{\"address\":" << js(top[i].first) << ",\"rewards\":\"" << top[i].second.rewards.str()
           << "\",\"primes\":" << top[i].second.primes << ",\"ranges\":" << top[i].second.ranges << "}";
-    o << "],\"syncing\":" << (in.syncing ? "true" : "false") << ",\"version\":" << js(in.status.build)
+    o << "]";
+    if (!in.checkpoint_json.empty()) o << ",\"checkpoint\":" << in.checkpoint_json;
+    o << ",\"syncing\":" << (in.syncing ? "true" : "false") << ",\"version\":" << js(in.status.build)
       << ",\"times\":\"local, approximate\"}\n";
     return o.str();
 }

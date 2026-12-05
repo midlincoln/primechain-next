@@ -140,6 +140,12 @@ bool readConfig(const std::string& path, Config& out, std::string& error, bool f
             Endpoint e;
             if (!parseEndpoint(value, e, error)) return bad(error);
             out.upstream = e;
+        } else if (key == "observer_key") {
+            if (value.empty()) return bad("observer_key needs a key file");
+            out.observer_key = value;
+        } else if (key == "checkpoint_every") {
+            if (!parseU64(value, n) || n == 0 || n > 1000000) return bad("checkpoint_every is 1 to 1,000,000 blocks");
+            out.checkpoint_every = n;
         } else if (key == "status_json") {
             if (value.empty()) return bad("status_json needs a path");
             out.status_json = value;
@@ -174,6 +180,10 @@ bool readConfig(const std::string& path, Config& out, std::string& error, bool f
             if (!parseU64(value, n) || n < 1 || n > 10000) return bad("bad catchup_apply_ms (1 ms - 10 s)");
             out.catchup_apply_ms = n;
         } else return bad("unknown key '" + key + "'");
+    }
+    if (!out.observer_key.empty() && !follow) {
+        error = path + ": observer_key is for followers only (an observer never votes or signs blocks)";
+        return false;
     }
     if (!out.status_json.empty() && !out.index) {
         error = path + ": status_json needs index = true (the status file is built from the index)";

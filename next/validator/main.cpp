@@ -5,6 +5,7 @@
 #include "index.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/keyfile.hpp"
 #include "primechain_next/keys.hpp"
 
 #include <cerrno>
@@ -27,6 +28,8 @@ int usage() {
                  "  run --config FILE                      run the validator\n"
                  "  follow --config FILE                   run a follower: no consensus key; it syncs and follows the\n"
                  "                                         chain by block files and serves a local public port\n"
+                 "  observer-key --key FILE                an observer's own key (hybrid, plain file); with observer_key\n"
+                 "                                         in a follower's config it signs checkpoints\n"
                  "  reindex --config FILE                  rebuild a stopped follower's index (index = true) from its store\n"
                  "  status --config FILE                   status, over the local operator socket\n"
                  "  stop --config FILE                     stop it, over the local operator socket\n"
@@ -135,6 +138,23 @@ int main(int argc, char** argv) {
     if (!parseArgs(argc, argv, options, rest)) return usage();
     if (command == "version") {
         std::cout << buildCommit() << "\n";
+        return 0;
+    }
+    if (command == "observer-key") {  // T1b: an observer's own key (a plain file, like the consensus key)
+        if (!options.count("key")) return usage();
+        Seed seed{};
+        std::string error;
+        if (!randomSeed(seed)) { std::cerr << "no randomness\n"; return 1; }
+        const auto key = hybridKeyFromSeed(seed, error);
+        const auto words = seedToWords(seed);
+        seed.fill(0);
+        if (!key) { std::cerr << error << "\n"; return 1; }
+        KeyPair pair{key->public_key, key->secret_key};
+        if (!writeKeyFile(options["key"], pair, error)) { std::cerr << error << "\n"; return 1; }
+        std::cout << "observer " << addressOfKey(pair.public_key) << "\n"
+                  << "backup words (write them down; they recreate this key with `primechain-next-wallet restore --plain --key FILE`):\n";
+        for (std::size_t i = 0; i < words.size(); ++i) std::cout << words[i] << (i % 6 == 5 ? "\n" : " ");
+        std::cout << "add to the follower's config: observer_key = " << options["key"] << "\n";
         return 0;
     }
     if (command == "init") {

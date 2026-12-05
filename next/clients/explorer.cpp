@@ -8,6 +8,7 @@
 // approximate and shown as such.
 #include "client.hpp"
 
+#include "primechain_next/checkpoint.hpp"
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
@@ -16,6 +17,7 @@
 #include "primechain_next/wire.hpp"
 
 #include <algorithm>
+#include <fstream>
 #include <ctime>
 #include <functional>
 #include <iostream>
@@ -43,6 +45,8 @@ int usage() {
                  "  pool                       the fee pool per asset, the last and next distribution\n"
                  "  miners [--since DATE] [--blocks N (1000)]   top providers by ranges and primes, with rewards\n"
                  "  export --from H --to H     JSON lines, one block per line\n"
+                 "  checkpoint FILE...         observers' signed checkpoints (checkpoints.log): signatures, and\n"
+                 "                             agreement with each other and with your follower's chain\n"
                  "  defaults: ~/.primechain-next/wallet.conf (query, network); dates YYYY-MM-DD (UTC)\n"
                  "  times are the follower's local clock when it applied each block: approximate\n";
     return 64;
@@ -611,6 +615,106 @@ int miners() {
     return 0;
 }
 
+// T1b: checks observers' checkpoint files against each other and against the asker's own follower.
+int checkpoints() {
+    if (args.empty()) return usage();
+    struct Seen {
+        Hash256 hash{}, root{};
+        std::set<Address> observers;
+    };
+    std::map<std::uint64_t, std::vector<Seen>> at;  // height -> the distinct (hash, root) pairs signed for it
+    struct Tally {
+        std::uint64_t lines{0}, good{0}, bad_signature{0}, other_network{0}, unreadable{0}, first{0}, last{0};
+    };
+    std::map<Address, Tally> by;
+    std::uint64_t unreadable = 0;
+    for (const auto& file : args) {
+        std::ifstream in(file);
+        if (!in) { std::cerr << "explorer: cannot read " << file << "\n"; return 2; }
+        std::string line;
+        std::size_t n = 0;
+        while (std::getline(in, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            if (++n > 1000000) { std::cerr << "explorer: " << file << ": stopped after 1,000,000 lines\n"; break; }
+            Checkpoint c;
+            std::string why;
+            if (line.size() > 65536 || !parseCheckpointLine(line, c, why)) { ++unreadable; continue; }
+            auto& t = by[checkpointObserver(c)];
+            ++t.lines;
+            if (c.network_id != opt("network")) { ++t.other_network; continue; }
+            if (!verifyCheckpoint(c)) { ++t.bad_signature; continue; }
+            ++t.good;
+            if (!t.first || c.height < t.first) t.first = c.height;
+            t.last = std::max(t.last, c.height);
+            auto& v = at[c.height];
+            auto it = std::find_if(v.begin(), v.end(), [&](const Seen& x) { return x.hash == c.block_hash && x.root == c.state_root; });
+            if (it == v.end()) v.push_back(Seen{c.block_hash, c.state_root, {}}), it = v.end() - 1;
+            it->observers.insert(checkpointObserver(c));
+        }
+    }
+    // Each signed height against the asker's own follower.
+    std::uint64_t mine_ok = 0, mine_differ = 0, beyond = 0, conflicts = 0, agreed = 0;
+    std::vector<std::string> problems;
+    bool broken = false;  // the last agreed height is the last one before the first problem
+    for (const auto& [h, v] : at) {
+        if (v.size() > 1) {
+            broken = true;
+            ++conflicts;
+            problems.push_back("h " + std::to_string(h) + ": observers signed " + std::to_string(v.size()) + " different blocks");
+        }
+        query::BlockRequest r;
+        r.height = h;
+        r.full = true;
+        std::string error;
+        bool refused = false;
+        const auto a = ask(opt("query"), opt("network"), r, error, refused);
+        const auto* ba = a ? std::get_if<query::BlockAnswer>(&*a) : nullptr;
+        if (!ba) {
+            if (!refused) { std::cerr << "explorer: " << error << "\n"; return 2; }
+            ++beyond;  // not in the asker's index yet
+            continue;
+        }
+        Block b;
+        if (!decodeBlock(*ba, b)) return 2;
+        const Hash256 hash = blockHash(b.header);
+        bool all = v.size() == 1;
+        for (const auto& x : v) {
+            if (x.hash == hash && x.root == b.header.state_root) { ++mine_ok; continue; }
+            ++mine_differ;
+            all = false;
+            std::string who;
+            for (const auto& o : x.observers) who += (who.empty() ? "" : ", ") + o;
+            problems.push_back("h " + std::to_string(h) + ": " + who + " signed block " + hex(x.hash).substr(0, 16) + ", your follower has " +
+                               hex(hash).substr(0, 16));
+        }
+        if (!all) broken = true;
+        if (!broken) agreed = h;
+    }
+    const bool clean = !unreadable && !conflicts && !mine_differ &&
+                       std::all_of(by.begin(), by.end(), [](const auto& e) { return !e.second.bad_signature && !e.second.other_network; });
+    if (json()) {
+        for (const auto& [who, t] : by)
+            std::cout << "{\"observer\":" << js(who) << ",\"lines\":" << t.lines << ",\"verified\":" << t.good
+                      << ",\"bad_signature\":" << t.bad_signature << ",\"other_network\":" << t.other_network << ",\"first\":" << t.first
+                      << ",\"last\":" << t.last << "}\n";
+        std::cout << "{\"heights\":" << at.size() << ",\"match_your_chain\":" << mine_ok << ",\"differ_from_your_chain\":" << mine_differ
+                  << ",\"conflicts\":" << conflicts << ",\"beyond_your_follower\":" << beyond << ",\"unreadable_lines\":" << unreadable
+                  << ",\"last_agreed_height\":" << agreed << ",\"clean\":" << (clean ? "true" : "false") << "}\n";
+        return clean ? 0 : 1;
+    }
+    for (const auto& [who, t] : by)
+        std::cout << "observer " << who << ": " << t.good << " verified (h " << t.first << " to " << t.last << ")"
+                  << (t.bad_signature ? ", " + std::to_string(t.bad_signature) + " BAD SIGNATURES" : "")
+                  << (t.other_network ? ", " + std::to_string(t.other_network) + " for another network" : "") << "\n";
+    if (unreadable) std::cout << unreadable << " unreadable line(s)\n";
+    std::cout << at.size() << " heights signed: " << mine_ok << " match your follower's chain, " << mine_differ << " differ, "
+              << conflicts << " conflict(s) between observers, " << beyond << " beyond your follower\n";
+    for (std::size_t i = 0; i < problems.size() && i < 20; ++i) std::cout << "  " << problems[i] << "\n";
+    if (problems.size() > 20) std::cout << "  ... " << problems.size() - 20 << " more\n";
+    std::cout << "last height all agree on (with your follower): " << agreed << "\n" << (clean ? "clean\n" : "NOT CLEAN\n");
+    return clean ? 0 : 1;
+}
+
 int exportBlocks() {
     std::uint64_t from = 0, to = 0;
     if (!wholeNumber(opt("from"), from) || !wholeNumber(opt("to"), to) || to < from) return usage();
@@ -671,6 +775,7 @@ int main(int argc, char** argv) {
         if (command == "pool") return pool();
         if (command == "miners") return miners();
         if (command == "export") return exportBlocks();
+        if (command == "checkpoint") return checkpoints();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
         return 2;
