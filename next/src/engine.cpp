@@ -1,6 +1,7 @@
 #include "primechain_next/engine.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
 
 #include <algorithm>
@@ -16,8 +17,7 @@ Integer powMod(const Integer& base, const Integer& exponent, const Integer& modu
 }
 
 bool verify(const Bytes& key, const Bytes& payload, const Bytes& signature) {
-    std::string ignored;
-    return primechain::crypto::verifyProtocolMessageSignature(key, payload, signature, ignored);
+    return verifyWithKey(key, payload, signature);
 }
 
 std::string grouped(u128 v) {  // 1024 -> "1,024"
@@ -65,7 +65,7 @@ Engine::Engine(Policy policy, Genesis genesis) : policy_(std::move(policy)), val
     for (const auto& v : validators_) {
         const Bytes payload = validatorBindingPayload(policy_.network_id, v);
         if (v.version != kVersion1 || v.consensus_key.empty() || v.payout_address.empty() ||
-            v.payout_address != primechain::crypto::addressFromProtocolPublicKey(v.payout_key) ||
+            v.payout_address != addressOfKey(v.payout_key) ||
             !verify(v.consensus_key, payload, v.consensus_signature) || !verify(v.payout_key, payload, v.payout_signature) ||
             !consensus_keys.insert(sha3(v.consensus_key)).second)
             throw std::invalid_argument("invalid genesis validator binding");
@@ -243,7 +243,7 @@ bool Engine::checkSigned(const Bytes& payload, const Address& provider, const By
             return false;
         }
         use = &it->second;
-    } else if (provider != primechain::crypto::addressFromProtocolPublicKey(key)) {
+    } else if (provider != addressOfKey(key)) {
         error = "address does not match public key";
         return false;
     }
@@ -599,7 +599,7 @@ void Engine::activateScheduled(std::uint64_t height) {
             const bool duplicate = std::any_of(validators_.begin(), validators_.end(),
                                                [&](const ValidatorRecord& x) { return x.consensus_key == v.consensus_key; });
             if (ready != ready_.end() && ready->second.height < height && !duplicate && v.version == kVersion1 &&
-                v.payout_address == primechain::crypto::addressFromProtocolPublicKey(v.payout_key) &&
+                v.payout_address == addressOfKey(v.payout_key) &&
                 verify(v.consensus_key, payload, v.consensus_signature) && verify(v.payout_key, payload, v.payout_signature)) {
                 validators_.push_back(v);
                 set_changed = true;
@@ -657,7 +657,7 @@ bool Engine::validatePrime(const PrimeSubmission& s, std::string& error) const {
 }
 
 bool Engine::registerKey(const Address& address, const Bytes& key, std::string& error) {
-    if (address != primechain::crypto::addressFromProtocolPublicKey(key)) {
+    if (address != addressOfKey(key)) {
         error = "key record address does not match its key";
         return false;
     }

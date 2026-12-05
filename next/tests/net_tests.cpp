@@ -1646,9 +1646,39 @@ void walletTest(const std::string& binary, std::uint16_t base) {
     const auto [rc0, before] = wallet({"balance", "--key", key}, "alice-before");
     require(rc0 == 0 && before.find("holding: prime ") != std::string::npos && before.find("nonce: 0") != std::string::npos,
             "Alice's balance shows main-chain primes and nonce 0:\n" + before);
-    const std::string bob_key = net.root + "/bob.key";
-    require(runTool(g_wallet, {"keygen", "--key", bob_key}, net.root + "/bob-keygen.txt") == 0, "wallet keygen");
+    // T1b: Bob's key is hybrid, from 24 words, locked with a passphrase; restore and lock round trip.
+    const std::string pass = net.root + "/bob.pass", bad_pass = net.root + "/bad.pass";
+    {
+        std::ofstream(pass) << "correct horse\n";
+        std::ofstream(bad_pass) << "wrong horse\n";
+        ::chmod(pass.c_str(), 0600);
+        ::chmod(bad_pass.c_str(), 0600);
+    }
+    const std::string bob_key = net.root + "/bob.key", bob2_key = net.root + "/bob2.key";
+    require(runTool(g_wallet, {"keygen", "--key", bob_key, "--passphrase-file", pass}, net.root + "/bob-keygen.txt") == 0,
+            "wallet keygen");
     const std::string bob = addressOf(net, bob_key);
+    require(bob.rfind("pchy1_", 0) == 0 && slurp(bob_key).rfind("PCNXKEY2", 0) == 0, "Bob's key is hybrid and locked: " + bob);
+    {
+        std::istringstream in(slurp(net.root + "/bob-keygen.txt"));
+        std::string tok, words;
+        std::size_t n = 0;
+        while (in >> tok) {
+            if (tok.size() > 1 && tok.back() == '.' && std::isdigit(static_cast<unsigned char>(tok[0])) && in >> tok) {
+                words += tok + " ";
+                ++n;
+            }
+        }
+        require(n == 24, "keygen shows 24 words");
+        std::ofstream(net.root + "/bob.words") << words << "\n";
+    }
+    require(runTool(g_wallet, {"restore", "--key", bob2_key, "--plain", "--words-file", net.root + "/bob.words"},
+                    net.root + "/bob-restore.txt") == 0 && addressOf(net, bob2_key) == bob,
+            "the words restore the same address:\n" + slurp(net.root + "/bob-restore.txt"));
+    require(runTool(g_wallet, {"lock", "--key", bob2_key, "--passphrase-file", pass}, net.root + "/bob-lock.txt") == 0 &&
+                slurp(bob2_key).rfind("PCNXKEY2", 0) == 0 && addressOf(net, bob2_key) == bob,
+            "lock adds a passphrase and keeps the address:\n" + slurp(net.root + "/bob-lock.txt"));
+    const std::string alice = addressOf(net, key);
     const auto [rc1, sent] = wallet({"transfer", "--key", key, "--to", bob, "--amount", "1000", "--fee", "1", "--memo",
                                      "invoice 42", "--wait", "90"},
                                     "transfer");
@@ -1662,6 +1692,17 @@ void walletTest(const std::string& binary, std::uint16_t base) {
     }
     const auto at = sent.find("of prime ");
     const std::string prime = sent.substr(at + 9, sent.find(' ', at + 9) - at - 9);
+    {   // T1b: Bob pays 100 back with his locked hybrid key; a wrong passphrase is refused first.
+        const auto [rcw, wrong] = wallet({"transfer", "--key", bob2_key, "--passphrase-file", bad_pass, "--to", alice,
+                                          "--amount", "100", "--fee", "1"},
+                                         "bob-wrong-pass");
+        require(rcw == 1 && wrong.find("wrong passphrase") != std::string::npos, "a wrong passphrase is refused:\n" + wrong);
+        const auto [rcb, back] = wallet({"transfer", "--key", bob2_key, "--passphrase-file", pass, "--to", alice, "--amount",
+                                         "100", "--fee", "1", "--asset", prime, "--wait", "90"},
+                                        "bob-pays-back");
+        require(rcb == 0 && back.find(": accepted") != std::string::npos && back.find("included by height") != std::string::npos,
+                "Bob's hybrid transfer is accepted and included:\n" + back);
+    }
     stopProc(miner);
     // Every validator agrees on Bob's balance (asked on each public port in turn).
     for (std::size_t i = 0; i < 3; ++i) {
@@ -1670,13 +1711,14 @@ void walletTest(const std::string& binary, std::uint16_t base) {
                                    "127.0.0.1:" + std::to_string(net.publicPort(i)), "--bind", "127.0.0.3"},
                         out) == 0,
                 "Bob's balance");
-        require(slurp(out).find("holding: prime " + prime + " 1000") != std::string::npos,
-                "validator " + std::to_string(i) + " shows Bob 1000 of prime " + prime + ":\n" + slurp(out));
+        require(slurp(out).find("holding: prime " + prime + " 899") != std::string::npos,
+                "validator " + std::to_string(i) + " shows Bob 899 of prime " + prime + " (1000 - 100 - fee 1):\n" + slurp(out));
     }
     const auto [rc2, after] = wallet({"balance", "--key", key}, "alice-after");
     require(rc2 == 0 && after.find("nonce: 1") != std::string::npos && after.find("key_registered: yes") != std::string::npos,
             "Alice's nonce is 1 after the transfer");
-    std::cout << "  Alice sent 1000 micro-units of prime " << prime << " to Bob (fee 1); every validator shows it\n";
+    std::cout << "  Alice sent 1000 micro-units of prime " << prime << " to Bob (fee 1); Bob (hybrid key, locked) sent 100 back;"
+                 " every validator shows it\n";
     for (std::size_t i = 0; i < 3; ++i) net.stop(i);
     std::cout << "net wallet: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
 }

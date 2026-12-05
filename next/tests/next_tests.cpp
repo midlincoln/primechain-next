@@ -2,6 +2,7 @@
 // Usage: primechain-next-tests codec|engine|chain [limit]
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/engine.hpp"
+#include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/wire.hpp"
 
@@ -65,9 +66,24 @@ Miner newMiner() {
 
 Bytes sign(const Miner& m, const Bytes& payload) {
     std::string error;
-    auto signature = crypto::signProtocolMessage(m.key.private_key, payload, error);
+    auto signature = signWithKey(m.key.private_key, payload, error);  // plain ML-DSA-65 or hybrid (T1b)
     require(signature.has_value(), "signing: " + error);
     return *signature;
+}
+
+// T1b: a miner with a hybrid key (ML-DSA-65 + Ed25519) from a fresh seed.
+Miner newHybridMiner(const Seed* fixed = nullptr) {
+    std::string error;
+    Seed seed{};
+    if (fixed) seed = *fixed;
+    else require(randomSeed(seed), "random seed");
+    auto key = hybridKeyFromSeed(seed, error);
+    require(key.has_value(), "hybrid key: " + error);
+    Miner m;
+    m.key.public_key = key->public_key;
+    m.key.private_key = key->secret_key;
+    m.address = addressOfKey(key->public_key);
+    return m;
 }
 
 RangeSubmission makeRange(const Engine& e, const Miner& m, std::uint64_t start, std::uint64_t end) {
@@ -1251,6 +1267,113 @@ void memoTests() {
     std::cout << "memo: PASS (" << checks << " checks)\n";
 }
 
+// T1b: hybrid keys and 24 words (keys.hpp).
+void keysTests() {
+    std::string error;
+    auto words = [](const Seed& s) {
+        std::string out;
+        for (const auto& w : seedToWords(s)) out += (out.empty() ? "" : " ") + w;
+        return out;
+    };
+    auto filled = [](std::uint8_t b) { Seed s; s.fill(b); return s; };
+    // 1. BIP-39 English test vectors (256-bit entropy), and the round trip.
+    require(words(filled(0x00)) == "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon "
+                                   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon "
+                                   "abandon art", "BIP-39 vector 00");
+    require(words(filled(0x7f)) == "legal winner thank year wave sausage worth useful legal winner thank year wave sausage "
+                                   "worth useful legal winner thank year wave sausage worth title", "BIP-39 vector 7f");
+    require(words(filled(0x80)) == "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount "
+                                   "doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless", "BIP-39 vector 80");
+    require(words(filled(0xff)) == "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+            "BIP-39 vector ff");
+    int swaps = 0, caught = 0;
+    for (int i = 0; i < 200; ++i) {
+        Seed s{}, back{};
+        require(randomSeed(s), "random seed");
+        auto w = seedToWords(s);
+        require(wordsToSeed(w, back, error) && back == s, "words round trip: " + error);
+        std::swap(w[3], w[17]);
+        if (w[3] == w[17]) continue;
+        ++swaps;
+        if (!wordsToSeed(w, back, error)) ++caught;
+        else require(back != s, "a swap that passes the checksum gives another seed");
+    }
+    // The checksum is 8 bits: about 1 in 256 swaps passes it (BIP-39 by design).
+    require(caught >= swaps - 8, "swapped words are caught by the checksum (" + std::to_string(caught) + " of " +
+                                     std::to_string(swaps) + ")");
+    {
+        auto w = seedToWords(filled(0x7f));
+        Seed back{};
+        for (auto& x : w) x[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(x[0])));
+        require(wordsToSeed(w, back, error) && back == filled(0x7f), "capitals are accepted: " + error);
+        w[5] = "bitcoinx";
+        require(!wordsToSeed(w, back, error) && error.find("word 6") != std::string::npos, "an unknown word is named: " + error);
+        w.pop_back();
+        require(!wordsToSeed(w, back, error) && error.find("24") != std::string::npos, "23 words are refused: " + error);
+    }
+    // 2. Deterministic keys, sizes and the address.
+    const Seed seed = filled(0x42);
+    auto k1 = hybridKeyFromSeed(seed, error), k2 = hybridKeyFromSeed(seed, error), k3 = hybridKeyFromSeed(filled(0x43), error);
+    require(k1 && k2 && k3, "hybrid keys: " + error);
+    require(k1->public_key == k2->public_key && k1->secret_key == k2->secret_key, "the same seed gives the same key");
+    require(k1->public_key != k3->public_key, "another seed gives another key");
+    require(k1->public_key.size() == kHybridPublicKeyBytes && k1->secret_key.size() == kHybridSecretKeyBytes &&
+                isHybridPublicKey(k1->public_key) && isHybridSecretKey(k1->secret_key), "hybrid sizes and tags");
+    const Address a1 = addressOfKey(k1->public_key);
+    require(a1.rfind("pchy1_", 0) == 0 && a1.size() == 46 && isUserAddress(a1), "a hybrid address: " + a1);
+    // Pinned: the derivation is a standard; a change here would orphan every backup.
+    require(a1 == "pchy1_99b7c53852782c62e60462acd33034d0a2195cb9", "the pinned address of seed 0x42..: " + a1);
+    // 3. Signatures: both halves must verify.
+    const Bytes msg{'p', 'a', 'y', ' ', '1'};
+    auto sig = signWithKey(k1->secret_key, msg, error);
+    require(sig && sig->size() == kHybridSignatureBytes, "hybrid signature: " + error);
+    require(verifyWithKey(k1->public_key, msg, *sig), "a hybrid signature verifies");
+    require(!verifyWithKey(k3->public_key, msg, *sig), "not under another key");
+    require(!verifyWithKey(k1->public_key, Bytes{'p', 'a', 'y', ' ', '2'}, *sig), "not for another message");
+    auto bad = *sig;
+    bad[100] ^= 1;
+    require(!verifyWithKey(k1->public_key, msg, bad), "a broken ML-DSA half fails");
+    bad = *sig;
+    bad[bad.size() - 10] ^= 1;
+    require(!verifyWithKey(k1->public_key, msg, bad), "a broken Ed25519 half fails");
+    bad.assign(sig->begin(), sig->end() - 64);
+    require(!verifyWithKey(k1->public_key, msg, bad), "the ML-DSA half alone fails");
+    // A half lifted out of a hybrid signature does not pass as a plain signature under the half key.
+    const Bytes ml_pk(k1->public_key.begin() + 1, k1->public_key.begin() + 1953);
+    require(!verifyWithKey(ml_pk, msg, Bytes(sig->begin() + 1, sig->begin() + 3310)), "the halves are domain separated");
+    // 4. Plain ML-DSA-65 keys keep working, side by side.
+    const Miner plain = newMiner();
+    const auto psig = signWithKey(plain.key.private_key, msg, error);
+    require(psig && verifyWithKey(plain.key.public_key, msg, *psig) && addressOfKey(plain.key.public_key) == plain.address &&
+                isUserAddress(plain.address), "a plain ML-DSA-65 key signs and verifies as before");
+    require(!verifyWithKey(k1->public_key, msg, *psig) && !verifyWithKey(plain.key.public_key, msg, *sig), "no mixing of the two kinds");
+    require(!isUserAddress("pchy1_xyz") && !isUserAddress("pc1_" + std::string(40, 'a')), "other strings are not user addresses");
+
+    // 5. The engine: a hybrid miner mines, is paid, and sends; a plain key moves its funds to a hybrid address.
+    Policy policy;
+    policy.epoch_length = 1000;
+    const Miner H = newHybridMiner(), P = newMiner();
+    Engine e(policy);
+    mineTo(e, 200, {H, P});
+    require(e.hasKey(H.address), "the hybrid key is registered by its first submission");
+    const Integer hAsset = assetWith(e, H, 1000), pAsset = assetWith(e, P, 1000);
+    Transfer t = makeTransfer(e, H, {{hAsset, Amount(11)}}, {{hAsset, Amount(10), P.address}}, hAsset, 1, 1);
+    auto broken = t;
+    broken.signature[broken.signature.size() - 1] ^= 1;
+    require(!e.submitTransfer(broken, error) && error == "invalid signature", "a broken Ed25519 half is refused by the engine: " + error);
+    require(e.submitTransfer(t, error), "a hybrid transfer is accepted: " + error);
+    Transfer up = makeTransfer(e, P, {{pAsset, Amount(1001)}}, {{pAsset, Amount(1000), H.address}}, pAsset, 1, 1);
+    require(e.submitTransfer(up, error), "a plain key pays a hybrid address (the upgrade path): " + error);
+    const std::size_t heightBefore = e.blocks().size();
+    mineOne(e, {H, P});
+    const auto& last = e.blocks().back();
+    require(e.blocks().size() == heightBefore + 1 && e.pendingTransferCount() == 0 && last.transfers.size() == 2 &&
+                encode(last.transfers[0]) != encode(last.transfers[1]), "both transfers included in the next block");
+    auto replayed = Engine::replay(e.policy(), e.blocks(), error);
+    require(replayed && replayed->stateRoot() == e.stateRoot(), "replay with hybrid signatures is identical: " + error);
+    std::cout << "keys: BIP-39 vectors, determinism, both halves, plain keys, engine and replay ok\n";
+}
+
 int main(int argc, char** argv) {
     try {
         const std::string mode = argc > 1 ? argv[1] : "engine";
@@ -1262,6 +1385,7 @@ int main(int argc, char** argv) {
         else if (mode == "chain") chainTest(argc > 2 ? std::stoull(argv[2]) : 20000);
         else if (mode == "caps") capsTests();
         else if (mode == "memo") memoTests();
+        else if (mode == "keys") keysTests();
         else throw std::runtime_error("usage: primechain-next-tests codec|engine|transfers|persistence|parameters|chain|caps|memo [limit]");
         return 0;
     } catch (const std::exception& e) {

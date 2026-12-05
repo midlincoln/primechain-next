@@ -2,6 +2,7 @@
 // A3.2 N3: a public-port connection for the reference miner and wallet (rule 3: they link only the
 // shared library and this file, never validator code). One blocking TCP connection with timeouts;
 // frames are the wire format of docs/wire-format.md on the public side.
+#include "primechain_next/keyfile.hpp"
 #include "primechain_next/wire.hpp"
 
 #include <optional>
@@ -49,6 +50,17 @@ private:
 };
 
 const char* resultName(wire::ResultCode code);
+
+// T1b: passphrases and key files for the wallet and the miner (t1b-commands.md, "Keys and safety").
+// The passphrase comes from --passphrase-file FILE (mode 0600; one line), else the environment
+// variable PRIMECHAIN_NEXT_WALLET_PASSPHRASE, else a prompt on the terminal (no echo; asked twice
+// when `confirm`). Unattended programs without any of these fail with a clear message.
+constexpr const char* kPassphraseEnv = "PRIMECHAIN_NEXT_WALLET_PASSPHRASE";
+std::optional<std::string> passphrase(const std::string& passphrase_file, bool confirm, std::string& error);
+// Reads a plain or a locked key file; asks for the passphrase only if the file is locked. A plain
+// file gives a warning on stderr (unless `quiet`).
+bool loadKey(const std::string& path, const std::string& passphrase_file, KeyPair& key, std::string& error,
+             bool quiet = false);
 double seconds();  // monotonic
 
 }  // namespace primechain::next::client

@@ -2,6 +2,7 @@
 #include "primechain_next/mining.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/keys.hpp"
 
 #include <algorithm>
 
@@ -52,7 +53,7 @@ std::optional<Work> nextWork(const ChainView& view, const Bytes& public_key, con
     if (chunk == 0) { error = "chunk must be at least 1"; return std::nullopt; }
     const std::uint64_t accepted = view.accepted_frontier.get_ui();
     const std::uint64_t p = nextPrime(view.chain_frontier.get_ui());
-    const Address provider = primechain::crypto::addressFromProtocolPublicKey(public_key);
+    const Address provider = addressOfKey(public_key);
     if (accepted + 1 >= p) {  // the gap is covered: close the block with p
         PrimeSubmission s;
         s.network_id = view.network_id;
@@ -61,7 +62,7 @@ std::optional<Work> nextWork(const ChainView& view, const Bytes& public_key, con
         s.witness = primitiveRoot(p);
         s.provider = provider;
         s.public_key = public_key;
-        auto sig = primechain::crypto::signProtocolMessage(secret_key, primeSigningPayload(s), error);
+        auto sig = signWithKey(secret_key, primeSigningPayload(s), error);
         if (!sig) return std::nullopt;
         s.signature = *sig;
         return Work(s);
@@ -75,7 +76,7 @@ std::optional<Work> nextWork(const ChainView& view, const Bytes& public_key, con
     for (std::uint64_t n = accepted + 1; n <= end; ++n) r.divisors.emplace_back(smallestFactor(n));
     r.provider = provider;
     r.public_key = public_key;
-    auto sig = primechain::crypto::signProtocolMessage(secret_key, rangeSigningPayload(r), error);
+    auto sig = signWithKey(secret_key, rangeSigningPayload(r), error);
     if (!sig) return std::nullopt;
     r.signature = *sig;
     return Work(r);

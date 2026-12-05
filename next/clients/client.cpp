@@ -6,14 +6,79 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <termios.h>
 #include <unistd.h>
 
 namespace primechain::next::client {
+
+namespace {
+std::optional<std::string> prompt(const char* text) {
+    if (!::isatty(STDIN_FILENO)) return std::nullopt;
+    std::cerr << text << std::flush;
+    termios old{};
+    const bool tty = ::tcgetattr(STDIN_FILENO, &old) == 0;
+    if (tty) {
+        termios quiet = old;
+        quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+        ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet);
+    }
+    std::string line;
+    const bool got = static_cast<bool>(std::getline(std::cin, line));
+    if (tty) ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &old);
+    std::cerr << "\n";
+    if (!got) return std::nullopt;
+    return line;
+}
+}  // namespace
+
+std::optional<std::string> passphrase(const std::string& passphrase_file, bool confirm, std::string& error) {
+    if (!passphrase_file.empty()) {
+        struct stat st{};
+        if (::stat(passphrase_file.c_str(), &st) != 0) { error = "cannot read " + passphrase_file; return std::nullopt; }
+        if ((st.st_mode & 077) != 0) {
+            error = "passphrase file " + passphrase_file + " is readable by others (mode must be 0600)";
+            return std::nullopt;
+        }
+        std::string text;
+        if (!readTextFile(passphrase_file, text, error)) return std::nullopt;
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+        if (text.empty()) { error = "passphrase file " + passphrase_file + " is empty"; return std::nullopt; }
+        return text;
+    }
+    if (const char* env = std::getenv(kPassphraseEnv); env && *env) return std::string(env);
+    auto first = prompt("passphrase: ");
+    if (!first) {
+        error = std::string("a passphrase is needed: give --passphrase-file FILE or set ") + kPassphraseEnv;
+        return std::nullopt;
+    }
+    if (first->empty()) { error = "an empty passphrase"; return std::nullopt; }
+    if (confirm) {
+        auto again = prompt("passphrase again: ");
+        if (!again || *again != *first) { error = "the passphrases differ"; return std::nullopt; }
+    }
+    return first;
+}
+
+bool loadKey(const std::string& path, const std::string& passphrase_file, KeyPair& key, std::string& error, bool quiet) {
+    if (path.empty()) { error = "no key file (--key FILE)"; return false; }
+    if (!isLockedKeyFile(path)) {
+        if (!readKeyFile(path, key, error)) return false;
+        if (!quiet)
+            std::cerr << "warning: " << path << " is not locked; anyone who copies it can spend. Lock it with: "
+                         "primechain-next-wallet lock --key " << path << "\n";
+        return true;
+    }
+    const auto pass = passphrase(passphrase_file, false, error);
+    return pass && readAnyKeyFile(path, key, &*pass, error);
+}
 
 double seconds() {
     using namespace std::chrono;

@@ -9,6 +9,7 @@
 #include "client.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/keys.hpp"
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/mining.hpp"
 
@@ -32,6 +33,7 @@ int usage() {
                  "  status --network ID --connect HOST:PORT\n"
                  "  mine --network ID --key FILE --connect HOST:PORT [--connect HOST:PORT ...]\n"
                  "       [--bind ADDR] [--chunk N (1,000)] [--period-ms MS (200)] [--seconds S] [--height H]\n"
+                 "       [--passphrase-file FILE]       for a locked key file (else PRIMECHAIN_NEXT_WALLET_PASSPHRASE)\n"
                  "                                        mine ranges and primes, submitting on the public port\n";
     return 64;
 }
@@ -64,7 +66,7 @@ int keygen(const std::string& path) {
         std::cerr << "keygen: " << error << "\n";
         return 1;
     }
-    std::cout << "address: " << primechain::crypto::addressFromProtocolPublicKey(key->public_key) << "\n";
+    std::cout << "address: " << addressOfKey(key->public_key) << "\n";
     return 0;
 }
 
@@ -75,7 +77,9 @@ int mine(const Args& a) {
     if (network.empty() || key_path.empty() || a.connect.empty()) return usage();
     std::string error;
     KeyPair key;
-    if (!readKeyFile(key_path, key, error)) { std::cerr << "mine: " << error << "\n"; return 1; }
+    // T1b: a locked key file takes its passphrase from --passphrase-file or the environment.
+    const std::string pass_file = a.options.count("passphrase-file") ? a.options.at("passphrase-file") : "";
+    if (!loadKey(key_path, pass_file, key, error, true)) { std::cerr << "mine: " << error << "\n"; return 1; }
     std::vector<Endpoint> endpoints;
     for (const auto& c : a.connect) {
         Endpoint e;
@@ -85,7 +89,7 @@ int mine(const Args& a) {
     const std::uint64_t chunk = number(a, "chunk", 1000), period = number(a, "period-ms", 200);
     const std::uint64_t until_height = number(a, "height", 0);
     const double deadline = a.options.count("seconds") ? seconds() + static_cast<double>(number(a, "seconds", 0)) : 0;
-    const Address address = primechain::crypto::addressFromProtocolPublicKey(key.public_key);
+    const Address address = addressOfKey(key.public_key);
     std::cout << "miner " << address << " network " << network << std::endl;
 
     Connection conn(network);
@@ -179,8 +183,8 @@ int main(int argc, char** argv) {
         if (command == "address" && a.options.count("key")) {
             KeyPair k;
             std::string error;
-            if (!readKeyFile(a.options.at("key"), k, error)) { std::cerr << error << "\n"; return 1; }
-            std::cout << primechain::crypto::addressFromProtocolPublicKey(k.public_key) << "\n";
+            if (!readPublicKey(a.options.at("key"), k.public_key, error)) { std::cerr << error << "\n"; return 1; }
+            std::cout << addressOfKey(k.public_key) << "\n";
             return 0;
         }
         if (command == "status") return status(a);

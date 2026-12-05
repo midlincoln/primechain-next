@@ -3,6 +3,7 @@
 #include "primechain_next/consensus_messages.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/keys.hpp"
 #include "primechain_next/codec.hpp"
 #include "primechain_next/merkle.hpp"
 
@@ -26,13 +27,12 @@ constexpr const char* kValueTag = "primechain-next/consensus-value";
 Crypto mldsa() {
     return {[](const Bytes& secret, const Bytes& payload) {
                 std::string error;
-                auto signature = primechain::crypto::signProtocolMessage(secret, payload, error);
+                auto signature = signWithKey(secret, payload, error);
                 if (!signature) throw std::runtime_error("consensus signing failed: " + error);
                 return *signature;
             },
             [](const Bytes& key, const Bytes& payload, const Bytes& signature) {
-                std::string error;
-                return primechain::crypto::verifyProtocolMessageSignature(key, payload, signature, error);
+                return verifyWithKey(key, payload, signature);
             }};
 }
 

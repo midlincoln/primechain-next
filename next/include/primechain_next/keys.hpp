@@ -1,0 +1,55 @@
+#pragma once
+// T1b: hybrid keys from 24 backup words (next-plan.md, "Security", items 2 and 4; t1b-commands.md,
+// "Keys and safety").
+//
+// One 32-byte seed, written as 24 BIP-39 English words, derives two keys in one standard way:
+//   ML-DSA-65 seed  = SHA3-256("primechain-next-key-mldsa65-v1" || seed)  (FIPS 204 KeyGen_internal)
+//   Ed25519 seed    = SHA3-256("primechain-next-key-ed25519-v1" || seed)  (RFC 8032 private key)
+// Formats (tag 0x03 marks hybrid):
+//   public key  = 0x03 || ML-DSA-65 public key (1952) || Ed25519 public key (32)   = 1985 bytes
+//   secret key  = 0x03 || seed (32)                                                = 33 bytes
+//   signature   = 0x03 || ML-DSA-65 signature (3309) || Ed25519 signature (64)    = 3374 bytes
+//   address     = "pchy1_" || first 40 hex of SHA3-256(public key)
+// Both halves sign "primechain-next-hybrid-v1" || message; a hybrid signature is valid only if both
+// halves verify. Plain ML-DSA-65 keys (pcpq1_ addresses: A3.2 keys, addresses from v1) stay valid
+// everywhere and are handled by the shared v1 functions unchanged.
+#include "primechain_next/model.hpp"
+
+#include <array>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace primechain::next {
+
+constexpr std::uint8_t kHybridTag = 0x03;
+constexpr std::size_t kHybridPublicKeyBytes = 1 + 1952 + 32;
+constexpr std::size_t kHybridSecretKeyBytes = 1 + 32;
+constexpr std::size_t kHybridSignatureBytes = 1 + 3309 + 64;
+
+using Seed = std::array<std::uint8_t, 32>;
+
+struct SigningKey {
+    Bytes public_key;
+    Bytes secret_key;
+};
+
+// The hybrid key of a seed; deterministic (same seed, same key, on any machine).
+std::optional<SigningKey> hybridKeyFromSeed(const Seed& seed, std::string& error);
+
+bool isHybridPublicKey(const Bytes& public_key);
+bool isHybridSecretKey(const Bytes& secret_key);
+
+// Any protocol key, hybrid or plain ML-DSA-65.
+Address addressOfKey(const Bytes& public_key);
+bool isUserAddress(const Address& address);  // pchy1_ or pcpq1_
+std::optional<Bytes> signWithKey(const Bytes& secret_key, const Bytes& message, std::string& error);
+bool verifyWithKey(const Bytes& public_key, const Bytes& message, const Bytes& signature);
+
+// 24 words <-> 32-byte seed (BIP-39 encoding: 256 bits plus an 8-bit SHA-256 checksum). The words
+// stand for the seed itself; no BIP-39 passphrase and no PBKDF2 stretching.
+std::vector<std::string> seedToWords(const Seed& seed);
+bool wordsToSeed(const std::vector<std::string>& words, Seed& seed, std::string& error);
+bool randomSeed(Seed& seed);
+
+}  // namespace primechain::next

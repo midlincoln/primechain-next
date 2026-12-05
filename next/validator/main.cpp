@@ -5,6 +5,7 @@
 #include "index.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/keys.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -68,10 +69,10 @@ int init(const std::string& dir, const std::string& network) {
     ValidatorRecord record;
     record.consensus_key = consensus->public_key;
     record.payout_key = payout->public_key;
-    record.payout_address = primechain::crypto::addressFromProtocolPublicKey(payout->public_key);
+    record.payout_address = addressOfKey(payout->public_key);
     const Bytes payload = validatorBindingPayload(network, record);
-    auto cs = primechain::crypto::signProtocolMessage(consensus->secret_key, payload, error);
-    auto ps = primechain::crypto::signProtocolMessage(payout->secret_key, payload, error);
+    auto cs = signWithKey(consensus->secret_key, payload, error);
+    auto ps = signWithKey(payout->secret_key, payload, error);
     if (!cs || !ps) {
         std::cerr << "init: signing the record failed: " << error << "\n";
         return 1;
