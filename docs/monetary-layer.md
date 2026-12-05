@@ -765,6 +765,19 @@ Like the FDIC, but paid for by the banks and never backed by new money.
 - **Numbers** (premium rates, the cap, the target) are parameters, proposed from testnet data.
 - **Later:** the same fund machinery may serve crypto-security insurance (below).
 
+### When a bank fails (agreed 2026-12-05: learned on the testnet)
+
+**The founder, 2026-12-05:** build the banks first, run them, and decide what happens when banks fail
+from what we see, at the protocol level.
+- **From the start (consensus rules, not client features):** the freeze (parameters 50 and 51: a bank
+  that misses a withdrawal deadline can take no new deposits and make no new loans), and every claim on
+  the chain's books (deposits and loans as notes, reserves at the Fed), so nothing needs retrofitting.
+- **On the testnet:** several banks, some made to fail on purpose (a run on deposits, defaulted loans, an
+  FX loss); first in the model (`experiments/lending/deposits.py`), then on chain.
+- **Before mainnet:** the wind-down, meaning who is paid in what order, designed from what the testnet
+  shows. Starting proposal: insured depositors, other depositors, other creditors (interbank, bonds),
+  owners last.
+
 ### Prudential rules for banks (agreed 2026-11-27)
 
 **All the usual measures of bank safety, enforced by the chain from chain data.** Both
