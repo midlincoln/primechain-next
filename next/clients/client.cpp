@@ -11,6 +11,7 @@
 #include <iostream>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <csignal>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -20,6 +21,15 @@
 namespace primechain::next::client {
 
 namespace {
+// Restores terminal echo if the user presses Ctrl-C at the passphrase prompt.
+termios g_saved{};
+volatile sig_atomic_t g_echo_off = 0;
+extern "C" void restoreEcho(int sig) {
+    if (g_echo_off) ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
+    ::signal(sig, SIG_DFL);
+    ::raise(sig);
+}
+
 std::optional<std::string> prompt(const char* text) {
     if (!::isatty(STDIN_FILENO)) return std::nullopt;
     std::cerr << text << std::flush;
@@ -28,11 +38,20 @@ std::optional<std::string> prompt(const char* text) {
     if (tty) {
         termios quiet = old;
         quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+        g_saved = old;
+        g_echo_off = 1;
+        ::signal(SIGINT, restoreEcho);
+        ::signal(SIGTERM, restoreEcho);
         ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet);
     }
     std::string line;
     const bool got = static_cast<bool>(std::getline(std::cin, line));
-    if (tty) ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &old);
+    if (tty) {
+        ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &old);
+        g_echo_off = 0;
+        ::signal(SIGINT, SIG_DFL);
+        ::signal(SIGTERM, SIG_DFL);
+    }
     std::cerr << "\n";
     if (!got) return std::nullopt;
     return line;

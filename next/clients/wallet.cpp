@@ -50,6 +50,16 @@ int usage() {
 std::map<std::string, std::string> g;
 
 std::string opt(const std::string& k) { return g.count(k) ? g.at(k) : ""; }
+// A whole number option; exits with usage on anything else (so "--fee abc" is not silently 0).
+std::uint64_t number(const std::string& k, std::uint64_t fallback) {
+    const std::string v = opt(k);
+    if (v.empty()) return fallback;
+    if (v.find_first_not_of("0123456789") != std::string::npos || v.size() > 19) {
+        std::cerr << "--" << k << " must be a whole number of micro-units: " << v << "\n";
+        std::exit(64);
+    }
+    return std::stoull(v);
+}
 bool flag(const std::string& k) { return g.count(k) != 0; }
 
 bool connect(Connection& conn, std::string& error) {
@@ -92,8 +102,8 @@ int transfer() {
     if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << "transfer: " << error << "\n"; return 1; }
     const Address me = addressOfKey(k.public_key);
     const std::string to = opt("to");
-    const std::uint64_t amount = std::strtoull(opt("amount").c_str(), nullptr, 10);
-    const std::uint64_t fee = opt("fee").empty() ? 1 : std::strtoull(opt("fee").c_str(), nullptr, 10);
+    const std::uint64_t amount = number("amount", 0);
+    const std::uint64_t fee = number("fee", 1);
     if (to.empty() || amount == 0) return usage();
     // T1-0: the memo is signed with the transfer and stored in the block for anyone to read. The
     // validator checks its length against parameter 80 in force; here only the decoders' bound.
@@ -239,7 +249,7 @@ int upgrade() {
     if (!loadKey(opt("key"), opt("passphrase-file"), k, error, true)) { std::cerr << "upgrade: " << error << "\n"; return 1; }
     const Address me = addressOfKey(k.public_key);
     if (me == to) { std::cerr << "upgrade: the key already is that address\n"; return 1; }
-    const std::uint64_t fee = opt("fee").empty() ? 1 : std::strtoull(opt("fee").c_str(), nullptr, 10);
+    const std::uint64_t fee = number("fee", 1);
     Connection conn(opt("network"));
     if (!connect(conn, error)) { std::cerr << "upgrade: " << error << "\n"; return 1; }
     const auto a = conn.account(me, 10, error);
@@ -252,7 +262,11 @@ int upgrade() {
     if (a->truncated)
         std::cout << "upgrade: the answer lists only part of the holdings; run upgrade again after these are included\n";
     constexpr std::size_t kPerTransfer = 8;
+    // At most this many transfers per run (the mempool holds about one block's worth per sender);
+    // run upgrade again for the rest once these are included.
+    constexpr std::size_t kMaxTransfersPerRun = 8;
     std::vector<Transfer> plan;
+    std::size_t moved = 0, dust = 0;
     for (std::size_t i = 0; i < hs.size(); i += kPerTransfer) {
         Transfer t;
         t.network_id = opt("network");
@@ -262,7 +276,8 @@ int upgrade() {
         std::size_t payer = i;
         for (std::size_t j = i; j < end; ++j)
             if (hs[payer].amount < hs[j].amount) payer = j;
-        if (hs[payer].amount < *Amount(fee).add(Amount(1))) continue;  // dust that cannot pay a fee
+        if (hs[payer].amount < *Amount(fee).add(Amount(1))) { dust += end - i; continue; }  // cannot pay a fee
+        moved += end - i;
         for (std::size_t j = i; j < end; ++j) {
             const Amount out = j == payer ? *hs[j].amount.sub(Amount(fee)) : hs[j].amount;
             t.inputs.push_back({hs[j].asset, hs[j].amount});
@@ -271,11 +286,16 @@ int upgrade() {
         t.fee_asset = hs[payer].asset;
         t.fee = Amount(fee);
         t.nonce = a->nonce + plan.size() + 1;
-        if (!a->key_registered && plan.empty()) t.public_key = k.public_key;
+        // Every transfer carries the key until it is registered: the engine looks keys up in
+        // finalized state, so a second transfer in the same block would otherwise be refused.
+        if (!a->key_registered) t.public_key = k.public_key;
         plan.push_back(std::move(t));
+        if (plan.size() == kMaxTransfersPerRun) break;
     }
-    std::cout << "upgrade " << me << " -> " << to << ": " << hs.size() << " holdings in " << plan.size()
+    std::cout << "upgrade " << me << " -> " << to << ": " << moved << " of " << hs.size() << " holdings in " << plan.size()
               << " transfers, fee " << fee << " each\n";
+    if (dust) std::cout << "  " << dust << " holdings too small to pay a fee are left\n";
+    if (moved + dust < hs.size()) std::cout << "  the rest: run upgrade again once these are included\n";
     for (const auto& t : plan) {
         std::cout << "  nonce " << t.nonce << ":";
         for (const auto& o : t.outputs) std::cout << " " << o.amount.str() << "@p" << o.asset.get_str();

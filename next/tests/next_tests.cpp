@@ -1369,6 +1369,18 @@ void keysTests() {
     const auto& last = e.blocks().back();
     require(e.blocks().size() == heightBefore + 1 && e.pendingTransferCount() == 0 && last.transfers.size() == 2 &&
                 encode(last.transfers[0]) != encode(last.transfers[1]), "both transfers included in the next block");
+    // An old key that only ever received (never registered) sends two transfers in one block, as
+    // wallet upgrade does: each carries the key, so the second is not refused as "unknown sender".
+    const Miner Q = newMiner();
+    require(e.submitTransfer(makeTransfer(e, H, {{hAsset, Amount(51)}}, {{hAsset, Amount(50), Q.address}}, hAsset, 1, 2), error),
+            "H pays Q: " + error);
+    mineOne(e, {H, P});
+    require(!e.hasKey(Q.address), "Q's key is not registered (it only received)");
+    require(e.submitTransfer(makeTransfer(e, Q, {{hAsset, Amount(11)}}, {{hAsset, Amount(10), H.address}}, hAsset, 1, 1), error) &&
+                e.submitTransfer(makeTransfer(e, Q, {{hAsset, Amount(11)}}, {{hAsset, Amount(10), H.address}}, hAsset, 1, 2), error),
+            "two transfers from an unregistered key, each with the key, both wait: " + error);
+    mineOne(e, {H, P});
+    require(e.pendingTransferCount() == 0 && e.hasKey(Q.address), "both included; Q's key now registered");
     auto replayed = Engine::replay(e.policy(), e.blocks(), error);
     require(replayed && replayed->stateRoot() == e.stateRoot(), "replay with hybrid signatures is identical: " + error);
     std::cout << "keys: BIP-39 vectors, determinism, both halves, plain keys, engine and replay ok\n";
