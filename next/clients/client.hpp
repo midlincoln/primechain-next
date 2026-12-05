@@ -3,8 +3,10 @@
 // shared library and this file, never validator code). One blocking TCP connection with timeouts;
 // frames are the wire format of docs/wire-format.md on the public side.
 #include "primechain_next/keyfile.hpp"
+#include "primechain_next/query.hpp"
 #include "primechain_next/wire.hpp"
 
+#include <map>
 #include <optional>
 #include <string>
 
@@ -62,5 +64,20 @@ std::optional<std::string> passphrase(const std::string& passphrase_file, bool c
 bool loadKey(const std::string& path, const std::string& passphrase_file, KeyPair& key, std::string& error,
              bool quiet = false);
 double seconds();  // monotonic
+
+// T1b: one request to a follower's query socket (T1a, `DIR/query.sock`). Returns the answer; on a
+// refusal returns nothing with `refused` set and the reason in `error`; on any other failure (no
+// socket, a broken reply) returns nothing with `refused` false.
+std::optional<query::Answer> ask(const std::string& socket_path, const std::string& network_id, const query::Request& request,
+                                 std::string& error, bool& refused, double timeout_s = 30);
+
+// T1b amounts (t1b-commands.md, "Common rules"): "2.5" or "2" is prime (6 decimals at most), "2500000u"
+// is micro-units. Shown as "1.000000".
+bool parseAmount(const std::string& text, Amount& out, std::string& error);
+std::string primeText(const Amount& micro);
+
+// T1b: defaults from ~/.primechain-next/wallet.conf ("key = value" lines: query, network, connect, key,
+// passphrase-file; # comments). Options on the command line win.
+std::map<std::string, std::string> walletConf(std::string& error);
 
 }  // namespace primechain::next::client

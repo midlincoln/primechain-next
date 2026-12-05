@@ -11,7 +11,7 @@ write their own: everything they send is a wire frame of `wire-format.md` on the
 
 | Command | What |
 |---|---|
-| `keygen --key FILE` | a new ML-DSA key file (mode 0600, the validator's key format); prints the address |
+| `keygen --key FILE` | a new plain ML-DSA key file (mode 0600, the validator's key format); prints the address. A wallet key (hybrid, locked) also works: `mine --passphrase-file FILE` |
 | `address --key FILE` | the address of a key |
 | `status --network ID --connect HOST:PORT` | the validator's STATUS: height, tip, chain and accepted frontiers, instance, round, build |
 | `mine --network ID --key FILE --connect HOST:PORT ...` | mines until stopped (SIGTERM, SIGINT), `--seconds S` or `--height H` |
@@ -36,25 +36,53 @@ testnet). A miner submits to one validator at a time; the validator relays what 
 
 ## The wallet: `primechain-next-wallet`
 
+**T1b (2026-12-05):** the commands of `t1b-commands.md`, built except the explorer and status file.
+Amounts: `2.5` is prime (six decimals), `2500000u` micro-units; shown as `1.000000`. Defaults may be set
+in `~/.primechain-next/wallet.conf` (`query`, `network`, `connect`, `key`, `passphrase-file`).
+
 | Command | What |
 |---|---|
-| `keygen --key FILE`, `address --key FILE` | as for the miner (one key format for all three programs) |
+| `keygen --key FILE [--plain]` | a hybrid key (ML-DSA-65 + Ed25519, `pchy1_`) from 24 words shown once; locked with a passphrase |
+| `restore --key FILE [--words-file F]` | the same key from the 24 words, with a new passphrase |
+| `lock --key FILE` | add a passphrase to a plain key file (in place, atomically) |
+| `address --key FILE` | the address (no passphrase needed) |
 | `balance --network ID --connect HOST:PORT (--key FILE \| --address ADDR)` | nonce, whether the key is registered, and every holding |
-| `transfer --network ID --connect HOST:PORT --key FILE --to ADDR --amount N [--asset P] [--fee F] [--memo TEXT] [--wait S]` | sends N micro-units, with an optional memo |
+| `transfer ... --to ADDR --amount X [--asset P] [--fee X] [--memo TEXT] [--wait S] [--yes]` | pays X from any mix of main-chain primes; shows the plan and asks |
+| `send-many ... --file CSV [--dry-run] [--new-batch] [--query PATH] [--yes]` | a payout list, without paying anyone twice (below) |
+| `bulk-send ... --to ADDR --amount X [--execute]` | v1's name: one receiver from any mix of primes; plan only without `--execute` |
+| `upgrade ... --key OLD --to ADDR [--yes]` | moves an old (ML-DSA only) key's main-chain holdings to a hybrid address |
+| `history --query PATH --network ID (--key \| --address) [--asset P] [--since DATE] [--page N] [--before C] [--json]` | received, sent, fees and rewards, newest first, with the running balance |
+| `tx HASH --query PATH --network ID [--key FILE] [--json]` | included (height, position, memo, events), pending in this wallet, or unknown |
+| `pending --query PATH --network ID --key FILE [--forget HASH]` | this wallet's transfers not yet included |
+| `rewards --query PATH --network ID (--key \| --address) [--since DATE] [--by day\|kind] [--json]` | reward totals |
 
-`transfer` asks for the account (ACCOUNT), takes the main-chain prime P given, or else the largest
-holding that covers N + fee, and builds a transfer (version 1, D16): one input (N + fee of P), one
-output (N of P to the receiver), the fee in P (default 1, the minimum fee [5]), nonce = last + 1, the
-public key only while it is not registered yet. It signs, submits and prints the SUBMISSION_RESULT;
-with `--wait S` it then polls the account until the nonce is used (the transfer is in a block).
+`--query PATH` is the `query.sock` of a follower with `index = true` (T1a); the times shown are that
+follower's local clock when it applied each block (blocks carry no time), so they are approximate.
+
+**Paying from a mix of primes.** The wallet takes the largest holdings first (fewest assets), one fee per
+transfer from the largest holding left, at most `--max-inputs` (256) assets and `--max-outputs` outputs
+per transfer; a send-many line is never split between transfers. Inputs are in increasing asset order
+with one entry per asset, as the engine requires. The plan (nonce, outputs, primes used, fee) is printed
+before anything is sent.
+
+**`sent.log`** (`KEY.sent.log`, mode 0600): `tx HASH NONCE TIME TO AMOUNT ASSET` for each transfer,
+written before it is sent; `line BATCH N HASH` for each send-many line; `file BATCH PATH`; `forget HASH`.
+The next nonce is the chain's plus any of this wallet's transfers still waiting. A refused transfer is
+marked forgotten at once (its nonce is free again).
+
+**send-many.** The batch ID is a hash of the file. A rerun skips every line already sent in that batch
+(included, or still waiting unless forgotten) and sends only the rest; a file that changed since a batch
+was sent from it is refused unless `--new-batch`. Every address and amount is checked, and repeated lines
+refused, before anything is sent. `CSV.report` lists each line as `paid h HEIGHT HASH`, `pending HASH` or
+`not-sent`.
 
 **Memo (T1-0).** `--memo TEXT` puts the text's bytes in the transfer's memo (D16), signed with the rest.
 The wallet warns on stderr that a memo is public and permanent: anyone can read it in the chain. It
 refuses a memo over 1,024 bytes (the decoders' bound) itself; the validator refuses one over parameter
 80 in force (64 at the start), and the wallet prints its reason. Without `--memo` the memo is empty.
 
-**Limits.** Main-chain primes only; ring primes need transfer version 2 (later). One input asset per
-transfer. No local state: the nonce and the holdings come from the validator each time.
+**Limits.** Main-chain primes only; ring primes need transfer version 2 (later). Balances and nonces
+come from the validator's ACCOUNT answer (not a proof); history from the follower's index.
 
 ## Balance queries: ACCOUNT_REQUEST and ACCOUNT (proposed, types 51 and 52)
 

@@ -11,9 +11,17 @@
 #include "primechain/crypto/signature.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/keyfile.hpp"
+#include "primechain_next/merkle.hpp"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <unistd.h>
 #include <map>
@@ -34,11 +42,24 @@ int usage() {
                  "  lock --key FILE                       add a passphrase to a plain key file\n"
                  "  address --key FILE                    the address of a key (no passphrase needed)\n"
                  "  balance --network ID --connect HOST:PORT (--key FILE | --address ADDR)\n"
-                 "  transfer --network ID --connect HOST:PORT --key FILE --to ADDR --amount N\n"
-                 "           [--asset P] [--fee F (1)] [--memo TEXT] [--wait SECONDS]\n"
-                 "                                        send N micro-units of main-chain prime P (default: the\n"
-                 "                                        largest holding that covers N + F); a memo is public and\n"
+                 "  transfer --network ID --connect HOST:PORT --key FILE --to ADDR --amount X\n"
+                 "           [--asset P] [--fee X (1u)] [--memo TEXT] [--wait SECONDS] [--yes]\n"
+                 "                                        pay X from any mix of main-chain primes (or only p P);\n"
+                 "                                        shows the plan, asks (or --yes); a memo is public and\n"
                  "                                        permanent (at most parameter 80 bytes, 64 at the start)\n"
+                 "  send-many --network ID --connect HOST:PORT --key FILE --file CSV [--fee X] [--asset P]\n"
+                 "           [--query PATH] [--dry-run] [--new-batch] [--yes] [--max-outputs N (100)]\n"
+                 "                                        one address,amount per line (# comments); a rerun sends\n"
+                 "                                        only lines not yet sent; writes CSV.report\n"
+                 "  bulk-send --network ID --connect HOST:PORT --key FILE --to ADDR --amount X [--execute]\n"
+                 "                                        v1's name: pay one receiver from any mix of primes\n"
+                 "  history --query PATH --network ID (--key FILE | --address A) [--asset P] [--since DATE]\n"
+                 "           [--page N] [--before CURSOR] [--json]\n"
+                 "  tx HASH --query PATH --network ID [--key FILE] [--json]\n"
+                 "  pending --query PATH --network ID --key FILE [--forget HASH]\n"
+                 "  rewards --query PATH --network ID (--key FILE | --address A) [--since DATE] [--by day|kind] [--json]\n"
+                 "  amounts: 2.5 is prime (6 decimals), 2500000u is micro-units; dates YYYY-MM-DD (UTC)\n"
+                 "  defaults: ~/.primechain-next/wallet.conf (query, network, connect, key, passphrase-file)\n"
                  "  upgrade --network ID --connect HOST:PORT --key OLD --to ADDR [--fee F (1)] [--yes]\n"
                  "                                        move every main-chain holding of an old (ML-DSA only)\n"
                  "                                        key to a hybrid address; shows the plan, sends with --yes\n"
@@ -96,15 +117,247 @@ int balance() {
     return 0;
 }
 
+// ---------------------------------------------------------------- T1b: paying from a mix of primes
+
+struct Line {                // one payment: an address and an amount (a line of a send-many file)
+    Address to;
+    Amount amount;
+    std::size_t number{0};   // the line number in the file (0: not from a file)
+};
+struct Planned {
+    Transfer t;
+    std::vector<std::size_t> lines;  // the file lines it pays
+};
+
+// Plans transfers that pay `lines` from main-chain holdings, fewest assets first (largest holdings
+// first), one fee per transfer, a line never split between transfers, at most `max_outputs` outputs
+// and `max_inputs` assets per transfer. Nonces start at `nonce`. Empty with `error` if funds are short.
+std::vector<Planned> plan(std::vector<wire::AccountHolding> hs, const std::vector<Line>& lines, const Amount& fee,
+                          std::size_t max_outputs, std::size_t max_inputs, std::uint64_t nonce, const Address& me,
+                          const std::string& asset_only, std::string& error) {
+    std::vector<wire::AccountHolding> pool;
+    for (const auto& h : hs)
+        if (h.ring == 0 && h.amount != Amount(0) && (asset_only.empty() || h.asset.get_str() == asset_only)) pool.push_back(h);
+    std::stable_sort(pool.begin(), pool.end(), [](const auto& x, const auto& y) { return y.amount < x.amount; });
+    std::vector<Planned> out;
+    std::size_t at = 0;  // the pool entry being spent
+    struct Open {
+        std::map<Integer, Amount> inputs;
+        std::vector<TransferOutput> outputs;
+        Integer fee_asset;
+        std::vector<std::size_t> lines;
+    };
+    std::optional<Open> cur;
+    auto take = [&](Amount want, std::vector<std::pair<Integer, Amount>>& got) {  // from the pool, in order
+        while (want != Amount(0)) {
+            while (at < pool.size() && pool[at].amount == Amount(0)) ++at;
+            if (at >= pool.size()) return false;
+            const Amount t = pool[at].amount < want ? pool[at].amount : want;
+            pool[at].amount = *pool[at].amount.sub(t);
+            want = *want.sub(t);
+            got.emplace_back(pool[at].asset, t);
+        }
+        return true;
+    };
+    auto close = [&]() {
+        if (!cur || cur->outputs.empty()) return;
+        Planned p;
+        p.t.network_id = opt("network");
+        p.t.sender = me;
+        for (const auto& [asset, amount] : cur->inputs) p.t.inputs.push_back({asset, amount});  // increasing asset order
+        p.t.outputs = cur->outputs;
+        p.t.fee_asset = cur->fee_asset;
+        p.t.fee = fee;
+        p.t.nonce = nonce + out.size();
+        p.lines = cur->lines;
+        out.push_back(std::move(p));
+        cur.reset();
+    };
+    for (const auto& line : lines) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const auto saved_pool = pool;
+            const auto saved_at = at;
+            const bool fresh = !cur;
+            Open o = cur ? *cur : Open{};
+            std::vector<std::pair<Integer, Amount>> got;
+            if (fresh) {  // a new transfer pays its fee first, from the largest holding left
+                if (!take(fee, got)) { error = "not enough to pay the fees"; return {}; }
+                o.fee_asset = got.front().first;
+                for (const auto& [asset, amount] : got) o.inputs[asset] = *o.inputs[asset].add(amount);
+                got.clear();
+            }
+            if (!take(line.amount, got)) {
+                error = "the holdings do not cover the payments and fees";
+                return {};
+            }
+            for (const auto& [asset, amount] : got) {
+                o.inputs[asset] = *o.inputs[asset].add(amount);
+                o.outputs.push_back({asset, amount, line.to});
+            }
+            o.lines.push_back(line.number);
+            if (o.outputs.size() <= max_outputs && o.inputs.size() <= max_inputs) {
+                cur = std::move(o);
+                break;
+            }
+            pool = saved_pool;  // does not fit: close the open transfer and put the line in a new one
+            at = saved_at;
+            if (fresh) { error = "one payment needs more than the limits of a transfer"; return {}; }
+            close();
+        }
+    }
+    close();
+    return out;
+}
+
+void printPlan(const std::vector<Planned>& p, std::ostream& os) {
+    for (const auto& x : p) {
+        Amount total;
+        std::map<Integer, Amount> by;
+        for (const auto& o : x.t.outputs) {
+            total = *total.add(o.amount);
+            by[o.asset] = *by[o.asset].add(o.amount);
+        }
+        os << "  nonce " << x.t.nonce << ": " << x.t.outputs.size() << " outputs, " << primeText(total) << " P from";
+        for (const auto& [asset, amount] : by) os << " p" << asset.get_str() << " (" << primeText(amount) << ")";
+        os << ", fee " << x.t.fee.str() << "u from p" << x.t.fee_asset.get_str() << "\n";
+    }
+}
+
+// The wallet's record of what it sent (t1b-commands.md, "sent.log"): next to the key, mode 0600, one
+// line per transfer: "tx HASH NONCE TIME TO AMOUNT ASSET", and for send-many "line BATCH N HASH".
+std::string sentLogPath() { return opt("key") + ".sent.log"; }
+
+struct SentLog {
+    struct Tx { std::string hash; std::uint64_t nonce{0}; bool forgotten{false}; };
+    std::vector<Tx> txs;
+    std::map<std::pair<std::string, std::size_t>, std::string> lines;  // (batch, line) -> tx hash
+    std::map<std::string, std::string> files;                          // file path -> batch
+};
+
+SentLog readSentLog() {
+    SentLog log;
+    std::ifstream in(sentLogPath());
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        std::string kind;
+        ls >> kind;
+        if (kind == "tx") {
+            SentLog::Tx t;
+            ls >> t.hash >> t.nonce;
+            log.txs.push_back(t);
+        } else if (kind == "line") {
+            std::string batch, hash;
+            std::size_t n = 0;
+            ls >> batch >> n >> hash;
+            log.lines[{batch, n}] = hash;
+        } else if (kind == "file") {
+            std::string batch, path;
+            ls >> batch;
+            std::getline(ls >> std::ws, path);
+            log.files[path] = batch;
+        } else if (kind == "forget") {
+            std::string hash;
+            ls >> hash;
+            for (auto& t : log.txs)
+                if (t.hash == hash) t.forgotten = true;
+        }
+    }
+    return log;
+}
+
+bool appendSentLog(const std::string& text, std::string& error) {
+    const std::string path = sentLogPath();
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) { error = "cannot write " + path + ": " + std::strerror(errno); return false; }
+    const bool ok = ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size()) && ::fsync(fd) == 0;
+    ::close(fd);
+    if (!ok) error = "cannot write " + path;
+    return ok;
+}
+
+std::string txHash(const Transfer& t) { return hex(sha3(encode(t))); }
+
+// Included (its height), pending, or an error, from the follower's index.
+enum class Seen { Included, Unknown, NoFollower };
+Seen lookup(const std::string& hash, std::uint64_t& height, std::string& error) {
+    Hash256 h{};
+    Bytes raw;
+    if (!unhex(hash, raw) || raw.size() != 32) { error = "not a transaction hash: " + hash; return Seen::NoFollower; }
+    std::copy(raw.begin(), raw.end(), h.begin());
+    bool refused = false;
+    const auto a = ask(opt("query"), opt("network"), query::ItemRequest{h}, error, refused);
+    if (a && std::holds_alternative<query::ItemAnswer>(*a)) {
+        height = std::get<query::ItemAnswer>(*a).height;
+        return Seen::Included;
+    }
+    return refused ? Seen::Unknown : Seen::NoFollower;
+}
+
+// The next nonce: after the chain's and after any of this wallet's transfers still waiting.
+std::uint64_t nextNonce(const wire::Account& a, const SentLog& log) {
+    std::uint64_t n = a.nonce;
+    for (const auto& t : log.txs)
+        if (!t.forgotten && t.nonce > n) n = t.nonce;
+    return n + 1;
+}
+
+bool confirm(const std::string& what) {
+    if (flag("yes")) return true;
+    if (!::isatty(STDIN_FILENO)) {
+        std::cerr << what << ": nothing sent; add --yes to send without asking\n";
+        return false;
+    }
+    std::cerr << "send? [y/N] " << std::flush;
+    std::string answer;
+    std::getline(std::cin, answer);
+    return answer == "y" || answer == "Y" || answer == "yes";
+}
+
+// Signs, submits and records each planned transfer; stops at the first refusal.
+int sendPlan(std::vector<Planned>& plan, const KeyPair& k, bool key_registered, Connection& conn, const std::string& batch,
+             const std::string& what) {
+    std::string error;
+    for (auto& p : plan) {
+        if (!key_registered) p.t.public_key = k.public_key;
+        auto sig = signWithKey(k.secret_key, transferSigningPayload(p.t), error);
+        if (!sig) { std::cerr << what << ": " << error << "\n"; return 1; }
+        p.t.signature = *sig;
+        const std::string hash = txHash(p.t);
+        // Recorded before it is sent, so a crash cannot lose a transfer that went out.
+        std::ostringstream rec;
+        Amount total;
+        for (const auto& o : p.t.outputs) total = *total.add(o.amount);
+        rec << "tx " << hash << " " << p.t.nonce << " " << static_cast<std::uint64_t>(std::time(nullptr)) << " "
+            << (p.t.outputs.size() == 1 ? p.t.outputs[0].receiver : std::to_string(p.t.outputs.size()) + "-outputs") << " "
+            << total.str() << " " << p.t.fee_asset.get_str() << "\n";
+        for (auto n : p.lines)
+            if (n) rec << "line " << batch << " " << n << " " << hash << "\n";
+        if (!appendSentLog(rec.str(), error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        const auto r = conn.submit(p.t, 10, error);
+        if (!r) { std::cerr << what << ": " << error << "\n"; return 1; }
+        std::cout << "nonce " << p.t.nonce << " " << hash << ": " << resultName(r->code)
+                  << (r->reason.empty() ? "" : " (" + r->reason + ")") << std::endl;
+        if (r->code != wire::ResultCode::Accepted) {
+            appendSentLog("forget " + hash + "\n", error);  // refused: never on chain, its nonce is free again
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int transfer() {
     std::string error;
     KeyPair k;
     if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << "transfer: " << error << "\n"; return 1; }
     const Address me = addressOfKey(k.public_key);
     const std::string to = opt("to");
-    const std::uint64_t amount = number("amount", 0);
-    const std::uint64_t fee = number("fee", 1);
-    if (to.empty() || amount == 0) return usage();
+    Amount amount, fee;
+    if (to.empty() || !parseAmount(opt("amount"), amount, error) || amount == Amount(0) ||
+        !parseAmount(opt("fee").empty() ? "1u" : opt("fee"), fee, error)) {
+        if (!error.empty()) std::cerr << "transfer: " << error << "\n";
+        return usage();
+    }
     // T1-0: the memo is signed with the transfer and stored in the block for anyone to read. The
     // validator checks its length against parameter 80 in force; here only the decoders' bound.
     const std::string memo = opt("memo");
@@ -116,44 +369,25 @@ int transfer() {
     if (!memo.empty())
         std::cerr << "transfer: warning: the memo is public and permanent; anyone can read it in the chain\n";
     Connection conn(opt("network"));
-    if (!connect(conn, error)) { std::cerr << "transfer: " << error << "\n"; return 1; }
+    if (!connect(conn, error)) { std::cerr << "transfer: " << error << "\n"; return 2; }
     const auto a = conn.account(me, 10, error);
-    if (!a) { std::cerr << "transfer: " << error << "\n"; return 1; }
-    const Amount need = *Amount(amount).add(Amount(fee));
-    std::optional<wire::AccountHolding> from;
-    for (const auto& h : a->holdings) {
-        if (h.ring != 0 || h.amount < need) continue;  // main-chain primes only (transfer version 1)
-        if (!opt("asset").empty() && h.asset.get_str() != opt("asset")) continue;
-        if (!from || from->amount < h.amount) from = h;
-    }
-    if (!from) {
-        std::cerr << "transfer: no main-chain holding covers " << need.str() << " micro-units\n";
-        return 1;
-    }
-    Transfer t;
-    t.network_id = opt("network");
-    t.sender = me;
-    t.inputs.push_back({from->asset, need});
-    t.outputs.push_back({from->asset, Amount(amount), to});
-    t.fee_asset = from->asset;
-    t.fee = Amount(fee);
-    t.nonce = a->nonce + 1;
-    t.memo.assign(memo.begin(), memo.end());
-    if (!a->key_registered) t.public_key = k.public_key;
-    auto sig = signWithKey(k.secret_key, transferSigningPayload(t), error);
-    if (!sig) { std::cerr << "transfer: " << error << "\n"; return 1; }
-    t.signature = *sig;
-    const auto r = conn.submit(t, 10, error);
-    if (!r) { std::cerr << "transfer: " << error << "\n"; return 1; }
-    std::cout << "transfer of " << amount << " of prime " << from->asset.get_str() << " to " << to << " (nonce " << t.nonce
-              << "): " << resultName(r->code) << (r->reason.empty() ? "" : " (" + r->reason + ")") << std::endl;
-    if (r->code != wire::ResultCode::Accepted) return 1;
+    if (!a) { std::cerr << "transfer: " << error << "\n"; return 2; }
+    const SentLog log = readSentLog();
+    auto p = plan(a->holdings, {Line{to, amount, 0}}, fee, 1000, number("max-inputs", 256), nextNonce(*a, log), me, opt("asset"),
+                  error);
+    if (p.empty()) { std::cerr << "transfer: " << error << "\n"; return 1; }
+    for (auto& x : p) x.t.memo.assign(memo.begin(), memo.end());
+    std::cout << "transfer " << primeText(amount) << " P to " << to << ":\n";
+    printPlan(p, std::cout);
+    if (!confirm("transfer")) return 1;
+    if (sendPlan(p, k, a->key_registered, conn, "", "transfer") != 0) return 1;
     if (opt("wait").empty()) return 0;
+    const std::uint64_t last = p.back().t.nonce;
     const double until = seconds() + std::strtod(opt("wait").c_str(), nullptr);
     while (seconds() < until) {
         const auto now = conn.account(me, 10, error);
-        if (!now) { std::cerr << "transfer: " << error << "\n"; return 1; }
-        if (now->nonce >= t.nonce) {
+        if (!now) { std::cerr << "transfer: " << error << "\n"; return 2; }
+        if (now->nonce >= last) {
             std::cout << "included by height " << now->height << std::endl;
             return 0;
         }
@@ -163,6 +397,297 @@ int transfer() {
     return 1;
 }
 
+// bulk-send (v1's name): pay one receiver from any mix of primes; shows the plan, sends with --execute.
+int bulkSend() {
+    std::string error;
+    KeyPair k;
+    if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << "bulk-send: " << error << "\n"; return 1; }
+    const Address me = addressOfKey(k.public_key);
+    Amount amount, fee;
+    if (opt("to").empty() || !parseAmount(opt("amount"), amount, error) ||
+        !parseAmount(opt("fee").empty() ? "1u" : opt("fee"), fee, error)) {
+        if (!error.empty()) std::cerr << "bulk-send: " << error << "\n";
+        return usage();
+    }
+    Connection conn(opt("network"));
+    if (!connect(conn, error)) { std::cerr << "bulk-send: " << error << "\n"; return 2; }
+    const auto a = conn.account(me, 10, error);
+    if (!a) { std::cerr << "bulk-send: " << error << "\n"; return 2; }
+    auto p = plan(a->holdings, {Line{opt("to"), amount, 0}}, fee, 1000, number("max-inputs", 256), nextNonce(*a, readSentLog()), me,
+                  "", error);
+    if (p.empty()) { std::cerr << "bulk-send: " << error << "\n"; return 1; }
+    std::cout << "bulk-send " << primeText(amount) << " P to " << opt("to") << " in " << p.size() << " transfer(s):\n";
+    printPlan(p, std::cout);
+    if (!flag("execute")) { std::cout << "(plan only; add --execute to send)\n"; return 0; }
+    return sendPlan(p, k, a->key_registered, conn, "", "bulk-send");
+}
+
+// send-many: one address,amount per line (# comments); a batch ID per file content; lines already sent
+// (included or waiting) are skipped on a rerun; a report is written next to the file.
+int sendMany() {
+    std::string error;
+    const std::string file = opt("file");
+    std::string text;
+    if (file.empty() || !readTextFile(file, text, error)) { std::cerr << "send-many: " << (error.empty() ? "no --file" : error) << "\n"; return 64; }
+    const std::string batch = hex(sha3(Bytes(text.begin(), text.end()))).substr(0, 16);
+    std::vector<Line> lines;
+    std::set<std::string> seen;
+    Amount total;
+    {
+        std::istringstream in(text);
+        std::string raw;
+        std::size_t n = 0;
+        while (std::getline(in, raw)) {
+            ++n;
+            const auto hash = raw.find('#');
+            if (hash != std::string::npos) raw.resize(hash);
+            raw.erase(std::remove_if(raw.begin(), raw.end(), [](unsigned char c) { return std::isspace(c); }), raw.end());
+            if (raw.empty()) continue;
+            const auto comma = raw.find(',');
+            Line l;
+            l.number = n;
+            if (comma == std::string::npos || !isUserAddress(l.to = raw.substr(0, comma)) ||
+                !parseAmount(raw.substr(comma + 1), l.amount, error) || l.amount == Amount(0)) {
+                std::cerr << "send-many: line " << n << ": " << (error.empty() ? "expected address,amount with a valid address" : error) << "\n";
+                return 1;
+            }
+            if (!seen.insert(raw).second) { std::cerr << "send-many: line " << n << " repeats an earlier line\n"; return 1; }
+            total = *total.add(l.amount);
+            lines.push_back(l);
+        }
+    }
+    if (lines.empty()) { std::cerr << "send-many: no payments in " << file << "\n"; return 1; }
+    SentLog log = readSentLog();
+    const std::string abs = std::filesystem::absolute(file).string();
+    if (log.files.count(abs) && log.files.at(abs) != batch && !flag("new-batch")) {
+        std::cerr << "send-many: " << file << " changed since batch " << log.files.at(abs)
+                  << " was sent from it; check it, then rerun with --new-batch\n";
+        return 1;
+    }
+    // Lines already sent in this batch: included, or still waiting (not forgotten).
+    std::vector<Line> todo;
+    std::map<std::size_t, std::string> status;
+    for (const auto& l : lines) {
+        const auto it = log.lines.find({batch, l.number});
+        if (it == log.lines.end()) { todo.push_back(l); continue; }
+        const bool forgotten = std::any_of(log.txs.begin(), log.txs.end(), [&](const auto& t) { return t.hash == it->second && t.forgotten; });
+        if (forgotten) { todo.push_back(l); continue; }
+        std::uint64_t height = 0;
+        const Seen s = opt("query").empty() ? Seen::NoFollower : lookup(it->second, height, error);
+        status[l.number] = s == Seen::Included ? "paid h " + std::to_string(height) + " " + it->second : "pending " + it->second;
+    }
+    KeyPair k;
+    if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << "send-many: " << error << "\n"; return 1; }
+    const Address me = addressOfKey(k.public_key);
+    Amount fee;
+    if (!parseAmount(opt("fee").empty() ? "1u" : opt("fee"), fee, error)) { std::cerr << "send-many: " << error << "\n"; return 64; }
+    Connection conn(opt("network"));
+    if (!connect(conn, error)) { std::cerr << "send-many: " << error << "\n"; return 2; }
+    const auto a = conn.account(me, 10, error);
+    if (!a) { std::cerr << "send-many: " << error << "\n"; return 2; }
+    std::vector<Planned> p;
+    if (!todo.empty()) {
+        p = plan(a->holdings, todo, fee, number("max-outputs", 100), number("max-inputs", 256), nextNonce(*a, log), me, opt("asset"),
+                 error);
+        if (p.empty()) { std::cerr << "send-many: " << error << "\n"; return 1; }
+    }
+    std::cout << "send-many " << file << " (batch " << batch << "): " << lines.size() << " lines, " << primeText(total) << " P; "
+              << status.size() << " already sent, " << todo.size() << " to send in " << p.size() << " transfer(s)\n";
+    for (const auto& [n, st] : status) std::cout << "  skip line " << n << ": " << st << "\n";
+    printPlan(p, std::cout);
+    if (flag("dry-run") || p.empty()) {
+        if (flag("dry-run")) std::cout << "(dry run: nothing sent)\n";
+    } else {
+        if (!confirm("send-many")) return 1;
+        if (!log.files.count(abs) || log.files.at(abs) != batch) appendSentLog("file " + batch + " " + abs + "\n", error);
+        if (sendPlan(p, k, a->key_registered, conn, batch, "send-many") != 0) return 1;
+        for (const auto& x : p)
+            for (auto n : x.lines) status[n] = "pending " + txHash(x.t);
+    }
+    // The report: every line, paid (height, hash), pending or not sent.
+    std::ostringstream rep;
+    rep << "# batch " << batch << " of " << file << "\n";
+    for (const auto& l : lines)
+        rep << l.number << " " << l.to << " " << primeText(l.amount) << " "
+            << (status.count(l.number) ? status.at(l.number) : std::string("not-sent")) << "\n";
+    if (!replaceFile(file + ".report", rep.str(), 0600, error)) std::cerr << "send-many: " << error << "\n";
+    return 0;
+}
+
+// ---------------------------------------------------------------- T1b: reading history from the follower
+
+std::string isoDay(std::uint64_t unix) {
+    if (!unix) return "(no local time)     ";
+    const std::time_t t = static_cast<std::time_t>(unix);
+    std::tm tm{};
+    gmtime_r(&t, &tm);
+    char b[32];
+    std::strftime(b, sizeof b, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    return b;
+}
+
+std::uint64_t parseDate(const std::string& d) {  // YYYY-MM-DD, UTC
+    std::tm tm{};
+    if (d.empty() || !strptime(d.c_str(), "%Y-%m-%d", &tm)) return 0;
+    return static_cast<std::uint64_t>(timegm(&tm));
+}
+
+Address addressArg(std::string& error) {
+    if (!opt("address").empty()) return opt("address");
+    Bytes pub;
+    if (!readPublicKey(opt("key"), pub, error)) return {};
+    return addressOfKey(pub);
+}
+
+std::string jsonText(const std::string& s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') { o += '\\'; o += static_cast<char>(c); }
+        else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); o += b; }
+        else o += static_cast<char>(c);
+    }
+    return o + "\"";
+}
+
+int history() {
+    std::string error;
+    const Address who = addressArg(error);
+    if (who.empty()) { std::cerr << "history: " << error << "\n"; return 64; }
+    query::HistoryRequest r;
+    r.address = who;
+    if (!opt("asset").empty()) r.asset = query::Asset{0, Integer(opt("asset")), 0};
+    r.page = number("page", 0);
+    r.before = number("before", 0);
+    bool refused = false;
+    const auto a = ask(opt("query"), opt("network"), r, error, refused);
+    if (!a) { std::cerr << "history: " << error << "\n"; return refused ? 1 : 2; }
+    const auto& h = std::get<query::HistoryAnswer>(*a);
+    std::map<std::uint64_t, std::uint64_t> times;  // height -> local time, from the follower's block summaries
+    const std::uint64_t since = parseDate(opt("since"));
+    for (const auto& e : h.entries) {
+        if (times.count(e.event.height)) continue;
+        query::BlockRequest b;
+        b.height = e.event.height;
+        const auto ba = ask(opt("query"), opt("network"), b, error, refused);
+        times[e.event.height] = ba ? std::get<query::BlockAnswer>(*ba).summary.local_time : 0;
+    }
+    for (const auto& e : h.entries) {
+        const std::uint64_t t = times[e.event.height];
+        if (since && t && t < since) continue;
+        const std::string sign = e.event.negative ? "-" : "+";
+        if (flag("json")) {
+            std::cout << "{\"height\":" << e.event.height << ",\"local_time\":" << t << ",\"kind\":"
+                      << jsonText(query::eventKindName(e.event.kind)) << ",\"asset\":" << jsonText(query::assetText(e.event.asset))
+                      << ",\"amount\":\"" << sign << e.event.amount.str() << "\",\"balance\":\"" << e.balance.str() << "\""
+                      << (e.event.ref == query::RefKind::Item ? ",\"item\":\"" + hex(e.event.item) + "\"" : "")
+                      << (e.memo.empty() ? "" : ",\"memo\":" + jsonText(std::string(e.memo.begin(), e.memo.end()))) << "}\n";
+            continue;
+        }
+        std::cout << isoDay(t) << "  h " << e.event.height << "  " << query::eventKindName(e.event.kind) << "  " << sign
+                  << primeText(e.event.amount) << " " << query::assetText(e.event.asset);
+        if (!e.memo.empty()) std::cout << "  memo \"" << std::string(e.memo.begin(), e.memo.end()) << "\"";
+        std::cout << "  bal " << primeText(e.balance) << "\n";
+    }
+    if (h.more && !flag("json"))
+        std::cout << "(older entries: --before " << h.next_before << ")\n";
+    if (!flag("json")) std::cout << "(times are the follower's local clock when it applied each block: approximate)\n";
+    return 0;
+}
+
+int tx() {
+    std::string error;
+    const std::string hash = opt("hash");
+    std::uint64_t height = 0;
+    const Seen s = lookup(hash, height, error);
+    if (s == Seen::Included) {
+        Hash256 h{};
+        Bytes raw;
+        unhex(hash, raw);
+        std::copy(raw.begin(), raw.end(), h.begin());
+        bool refused = false;
+        const auto a = ask(opt("query"), opt("network"), query::ItemRequest{h}, error, refused);
+        const auto& it = std::get<query::ItemAnswer>(*a);
+        if (flag("json")) {
+            std::cout << "{\"hash\":\"" << hash << "\",\"state\":\"included\",\"height\":" << it.height << ",\"position\":" << it.position
+                      << ",\"kind\":" << jsonText(query::itemKindName(it.kind))
+                      << (it.memo.empty() ? "" : ",\"memo\":" + jsonText(std::string(it.memo.begin(), it.memo.end()))) << "}\n";
+            return 0;
+        }
+        std::cout << "included: height " << it.height << ", position " << it.position << ", " << query::itemKindName(it.kind) << "\n";
+        if (!it.memo.empty()) std::cout << "memo: \"" << std::string(it.memo.begin(), it.memo.end()) << "\"\n";
+        for (const auto& e : it.events)
+            std::cout << "  " << e.address << "  " << query::eventKindName(e.kind) << "  " << (e.negative ? "-" : "+")
+                      << primeText(e.amount) << " " << query::assetText(e.asset) << "\n";
+        return 0;
+    }
+    if (s == Seen::NoFollower) { std::cerr << "tx: " << error << "\n"; return 2; }
+    if (!opt("key").empty()) {
+        const SentLog log = readSentLog();
+        for (const auto& t : log.txs)
+            if (t.hash == hash && !t.forgotten) {
+                std::cout << (flag("json") ? "{\"hash\":\"" + hash + "\",\"state\":\"pending\"}\n" : "pending in this wallet (nonce " + std::to_string(t.nonce) + ")\n");
+                return 0;
+            }
+    }
+    std::cout << (flag("json") ? "{\"hash\":\"" + hash + "\",\"state\":\"unknown\"}\n" : "unknown\n");
+    return 1;
+}
+
+int pending() {
+    std::string error;
+    if (!opt("forget").empty()) {
+        // Only a transfer the chain does not know, and whose nonce the chain has passed or not reached.
+        std::uint64_t height = 0;
+        if (lookup(opt("forget"), height, error) == Seen::Included) {
+            std::cerr << "pending: " << opt("forget") << " is included at height " << height << "; nothing to forget\n";
+            return 1;
+        }
+        if (!appendSentLog("forget " + opt("forget") + "\n", error)) { std::cerr << "pending: " << error << "\n"; return 1; }
+        std::cout << "forgotten: " << opt("forget") << "\n";
+        return 0;
+    }
+    const SentLog log = readSentLog();
+    std::size_t waiting = 0;
+    for (const auto& t : log.txs) {
+        if (t.forgotten) continue;
+        std::uint64_t height = 0;
+        const Seen s = lookup(t.hash, height, error);
+        if (s == Seen::NoFollower) { std::cerr << "pending: " << error << "\n"; return 2; }
+        if (s == Seen::Included) continue;
+        ++waiting;
+        std::cout << "nonce " << t.nonce << "  " << t.hash << "  pending\n";
+    }
+    if (!waiting) std::cout << "no pending transfers\n";
+    return 0;
+}
+
+int rewards() {
+    std::string error;
+    const Address who = addressArg(error);
+    if (who.empty()) { std::cerr << "rewards: " << error << "\n"; return 64; }
+    query::RewardsRequest r;
+    r.address = who;
+    r.from_local_time = parseDate(opt("since"));
+    bool refused = false;
+    const auto a = ask(opt("query"), opt("network"), r, error, refused);
+    if (!a) { std::cerr << "rewards: " << error << "\n"; return refused ? 1 : 2; }
+    const auto& ra = std::get<query::RewardsAnswer>(*a);
+    const bool by_day = opt("by") == "day";
+    const auto& rows = by_day ? ra.days : ra.totals;
+    Amount sum;
+    for (const auto& l : rows) {
+        sum = *sum.add(l.total);
+        if (flag("json")) {
+            std::cout << "{" << (by_day ? "\"local_day\":\"" + isoDay(l.local_day * 86400).substr(0, 10) + "\"," : "") << "\"kind\":"
+                      << jsonText(query::eventKindName(l.kind)) << ",\"total\":\"" << l.total.str() << "\",\"count\":" << l.count << "}\n";
+            continue;
+        }
+        std::cout << (by_day ? isoDay(l.local_day * 86400).substr(0, 10) + "  " : "") << query::eventKindName(l.kind) << "  "
+                  << primeText(l.total) << " P  (" << l.count << ")\n";
+    }
+    if (!flag("json")) std::cout << "total  " << primeText(sum) << " P\n(days are the follower's local clock: approximate)\n";
+    return 0;
+}
 
 // T1b: shows the words once and writes the key file (locked unless --plain).
 bool writeKey(const std::string& path, const Seed& seed, bool plain, std::string& error) {
@@ -319,13 +844,26 @@ int main(int argc, char** argv) {
     if (argc < 2) return usage();
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a.rfind("--", 0) != 0) return usage();
+        if (a.rfind("--", 0) != 0) {
+            if (i == 2 && std::string(argv[1]) == "tx") { g["hash"] = a; continue; }  // tx HASH
+            return usage();
+        }
         const std::string name = a.substr(2);
-        if (name == "plain" || name == "yes") { g[name] = "1"; continue; }  // flags without a value
+        if (name == "plain" || name == "yes" || name == "execute" || name == "dry-run" || name == "new-batch" || name == "json" ||
+            name == "all") {
+            g[name] = "1";
+            continue;
+        }  // flags without a value
         if (i + 1 >= argc) return usage();
         g[name] = argv[++i];
     }
     const std::string command = argv[1];
+    {   // T1b: defaults from ~/.primechain-next/wallet.conf; the command line wins.
+        std::string error;
+        for (const auto& [k, v] : walletConf(error))
+            if (!g.count(k)) g[k] = v;
+        if (!error.empty()) std::cerr << "warning: " << error << "\n";
+    }
     try {
         if (command == "keygen" && !opt("key").empty()) return keygen();
         if (command == "restore" && !opt("key").empty()) return restore();
@@ -337,10 +875,23 @@ int main(int argc, char** argv) {
             std::cout << addressOfKey(pub) << "\n";
             return 0;
         }
+        if (command == "history" || command == "tx" || command == "rewards" || (command == "pending" && !opt("key").empty())) {
+            if (opt("query").empty() || opt("network").empty()) {
+                std::cerr << command << ": needs --query PATH (the follower's query.sock) and --network ID\n";
+                return 64;
+            }
+            if (command == "history") return history();
+            if (command == "tx") return tx();
+            if (command == "rewards") return rewards();
+            return pending();
+        }
+        if (command == "send-many" && flag("dry-run") && opt("connect").empty()) return usage();
         if (opt("network").empty() || opt("connect").empty()) return usage();
         if (command == "balance") return balance();
         if (command == "transfer") return transfer();
         if (command == "upgrade") return upgrade();
+        if (command == "send-many") return sendMany();
+        if (command == "bulk-send") return bulkSend();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
         return 2;

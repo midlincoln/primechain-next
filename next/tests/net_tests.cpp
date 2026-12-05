@@ -1679,26 +1679,27 @@ void walletTest(const std::string& binary, std::uint16_t base) {
                 slurp(bob2_key).rfind("PCNXKEY2", 0) == 0 && addressOf(net, bob2_key) == bob,
             "lock adds a passphrase and keeps the address:\n" + slurp(net.root + "/bob-lock.txt"));
     const std::string alice = addressOf(net, key);
-    const auto [rc1, sent] = wallet({"transfer", "--key", key, "--to", bob, "--amount", "1000", "--fee", "1", "--memo",
+    const auto [rc1, sent] = wallet({"transfer", "--yes", "--key", key, "--to", bob, "--amount", "1000u", "--fee", "1u", "--memo",
                                      "invoice 42", "--wait", "90"},
                                     "transfer");
     require(rc1 == 0 && sent.find(": accepted") != std::string::npos && sent.find("included by height") != std::string::npos,
             "the transfer is accepted and included:\n" + sent);
     require(sent.find("the memo is public and permanent") != std::string::npos, "the wallet warns about the memo (T1-0)");
     {   // T1-0: a memo above parameter 80 (64) is refused by the validator, with the reason
-        const auto [rc, out] = wallet({"transfer", "--key", key, "--to", bob, "--amount", "1", "--memo", std::string(65, 'x')},
+        const auto [rc, out] = wallet({"transfer", "--yes", "--key", key, "--to", bob, "--amount", "1u", "--memo", std::string(65, 'x')},
                                       "transfer-long-memo");
         require(rc == 1 && out.find("parameter 80") != std::string::npos, "a 65-byte memo is refused:\n" + out);
     }
-    const auto at = sent.find("of prime ");
+    const auto at = sent.find(" P from p");  // the plan: "nonce 1: 1 outputs, 0.001000 P from p<prime> (...)"
+    require(at != std::string::npos, "the plan names the prime:\n" + sent);
     const std::string prime = sent.substr(at + 9, sent.find(' ', at + 9) - at - 9);
     {   // T1b: Bob pays 100 back with his locked hybrid key; a wrong passphrase is refused first.
-        const auto [rcw, wrong] = wallet({"transfer", "--key", bob2_key, "--passphrase-file", bad_pass, "--to", alice,
-                                          "--amount", "100", "--fee", "1"},
+        const auto [rcw, wrong] = wallet({"transfer", "--yes", "--key", bob2_key, "--passphrase-file", bad_pass, "--to", alice,
+                                          "--amount", "100u", "--fee", "1u"},
                                          "bob-wrong-pass");
         require(rcw == 1 && wrong.find("wrong passphrase") != std::string::npos, "a wrong passphrase is refused:\n" + wrong);
-        const auto [rcb, back] = wallet({"transfer", "--key", bob2_key, "--passphrase-file", pass, "--to", alice, "--amount",
-                                         "100", "--fee", "1", "--asset", prime, "--wait", "90"},
+        const auto [rcb, back] = wallet({"transfer", "--yes", "--key", bob2_key, "--passphrase-file", pass, "--to", alice, "--amount",
+                                         "100u", "--fee", "1u", "--asset", prime, "--wait", "90"},
                                         "bob-pays-back");
         require(rcb == 0 && back.find(": accepted") != std::string::npos && back.find("included by height") != std::string::npos,
                 "Bob's hybrid transfer is accepted and included:\n" + back);
@@ -2655,6 +2656,91 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         std::string refusal;
         require(!askQuery(f.dir, net.network, query::LatestRequest{5000}, a, refusal) && refusal.find("1000") != std::string::npos,
                 "a page above 1,000 is refused: " + refusal);
+    }
+    // T1b: the wallet reads its history from the follower and pays a list (send-many) without paying twice.
+    {
+        const std::string qs = f.dir + "/query.sock", pub = "127.0.0.1:" + std::to_string(net.publicPort(0));
+        auto w = [&](std::vector<std::string> args, const std::string& name) {
+            const std::string out = net.root + "/w-" + name + ".txt";
+            const int rc = runTool(g_wallet, args, out, 120);
+            return std::make_pair(rc, slurp(out));
+        };
+        const auto [rh, hist] = w({"history", "--key", key, "--query", qs, "--network", net.network}, "history");
+        require(rh == 0 && (hist.find("range-reward") != std::string::npos || hist.find("prime-reward") != std::string::npos) &&
+                    hist.find(" bal ") != std::string::npos,
+                "history shows the miner's rewards with a running balance:\n" + hist);
+        const auto [rr, rew] = w({"rewards", "--key", key, "--query", qs, "--network", net.network}, "rewards");
+        require(rr == 0 && rew.find("total") != std::string::npos, "rewards shows totals:\n" + rew);
+        std::vector<std::string> to;
+        for (int i = 0; i < 3; ++i) {
+            const std::string k = net.root + "/payee" + std::to_string(i) + ".key";
+            require(runTool(g_wallet, {"keygen", "--key", k, "--plain"}, k + ".txt") == 0, "payee keygen");
+            to.push_back(addressOf(net, k));
+        }
+        const std::string csv = net.root + "/payouts.csv";
+        spit(csv, "# T1b payout run\n" + to[0] + ",5u\n" + to[1] + ",6u\n\n" + to[2] + ",0.000007\n");
+        const auto [rd, dry] = w({"send-many", "--key", key, "--file", csv, "--network", net.network, "--connect", pub, "--bind",
+                                  "127.0.0.3", "--dry-run"},
+                                 "dry");
+        require(rd == 0 && dry.find("0 already sent, 3 to send in 1 transfer(s)") != std::string::npos &&
+                    dry.find("dry run") != std::string::npos,
+                "a dry run plans one transfer and sends nothing:\n" + dry);
+        const auto [rs, sent] = w({"send-many", "--key", key, "--file", csv, "--network", net.network, "--connect", pub, "--bind",
+                                   "127.0.0.3", "--query", qs, "--yes"},
+                                  "send-many");
+        require(rs == 0 && sent.find(": accepted") != std::string::npos, "send-many sends:\n" + sent);
+        const auto hp = sent.find("nonce ", sent.find("transfer(s)"));
+        const std::string line = sent.substr(sent.find("\nnonce ", hp) + 1);
+        const std::string hash = line.substr(line.find(' ', 6) + 1, 64);
+        bool included = false;
+        for (int i = 0; i < 240 && !included; ++i) {
+            const auto [rt, txo] = w({"tx", hash, "--query", qs, "--network", net.network}, "tx");
+            included = rt == 0 && txo.find("included: height") != std::string::npos;
+            if (!included) sleepMs(500);
+        }
+        require(included, "tx shows the send-many transfer included (hash " + hash + ")");
+        const auto [rp, pend] = w({"pending", "--key", key, "--query", qs, "--network", net.network}, "pending");
+        require(rp == 0 && pend.find("no pending transfers") != std::string::npos, "nothing pending once included:\n" + pend);
+        const auto [r2, again] = w({"send-many", "--key", key, "--file", csv, "--network", net.network, "--connect", pub, "--bind",
+                                    "127.0.0.3", "--query", qs, "--yes"},
+                                   "send-many-again");
+        require(r2 == 0 && again.find("3 already sent, 0 to send") != std::string::npos && slurp(csv + ".report").find("paid h ") != std::string::npos,
+                "a rerun pays no one twice and the report shows the lines paid:\n" + again + slurp(csv + ".report"));
+        spit(csv, slurp(csv) + to[0] + ",1u\n");
+        const auto [r3, changed] = w({"send-many", "--key", key, "--file", csv, "--network", net.network, "--connect", pub, "--bind",
+                                      "127.0.0.3", "--yes"},
+                                     "send-many-changed");
+        require(r3 == 1 && changed.find("--new-batch") != std::string::npos, "a changed file is refused without --new-batch:\n" + changed);
+        const auto [rb, bulk] = w({"bulk-send", "--key", key, "--to", to[1], "--amount", "0.00002", "--network", net.network, "--connect",
+                                   pub, "--bind", "127.0.0.3"},
+                                  "bulk");
+        require(rb == 0 && bulk.find("plan only") != std::string::npos && bulk.find(" P from p") != std::string::npos,
+                "bulk-send shows the plan and sends nothing without --execute:\n" + bulk);
+        // A payment larger than any one holding (rewards are 1 P per block) is paid from several primes in one transfer.
+        const auto [rx, bx] = w({"bulk-send", "--key", key, "--to", to[2], "--amount", "1.5", "--network", net.network, "--connect", pub,
+                                 "--bind", "127.0.0.3", "--execute"},
+                                "bulk-execute");
+        const auto plan_line = bx.substr(bx.find("  nonce "));
+        require(rx == 0 && bx.find(": accepted") != std::string::npos &&
+                    std::count(plan_line.begin(), plan_line.begin() + static_cast<std::ptrdiff_t>(plan_line.find('\n')), '(') >= 2,
+                "bulk-send pays 1.5 P from at least two primes in one transfer:\n" + bx);
+        bool done = false;
+        for (int i = 0; i < 240 && !done; ++i) {
+            const auto [rp2, p2] = w({"pending", "--key", key, "--query", qs, "--network", net.network}, "pending2");
+            done = rp2 == 0 && p2.find("no pending transfers") != std::string::npos;
+            if (!done) sleepMs(500);
+        }
+        require(done, "the multi-prime transfer is included");
+        const auto [rb2, b2] = w({"balance", "--address", to[2], "--network", net.network, "--connect", pub, "--bind", "127.0.0.3"}, "payee2");
+        Amount got;
+        {
+            std::istringstream in(b2);
+            std::string l;
+            while (std::getline(in, l))
+                if (l.rfind("holding: prime ", 0) == 0) got = *got.add(Amount(std::stoull(l.substr(l.rfind(' ') + 1))));
+        }
+        require(rb2 == 0 && got == Amount(1500007), "the receiver holds 1.5 P plus the 7u of the payout run:\n" + b2);
+        std::cout << "  wallet: history, rewards, send-many (once only, report), tx, pending, bulk-send plan and a 1.5 P multi-prime payment\n";
     }
     // Test 5: query types on the public port and on a validator link are refused from the header.
     {

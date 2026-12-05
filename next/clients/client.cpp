@@ -8,12 +8,14 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <csignal>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
@@ -97,6 +99,121 @@ bool loadKey(const std::string& path, const std::string& passphrase_file, KeyPai
     }
     const auto pass = passphrase(passphrase_file, false, error);
     return pass && readAnyKeyFile(path, key, &*pass, error);
+}
+
+std::optional<query::Answer> ask(const std::string& socket_path, const std::string& network_id, const query::Request& request,
+                                 std::string& error, bool& refused, double timeout_s) {
+    refused = false;
+    sockaddr_un addr{};
+    if (socket_path.size() >= sizeof addr.sun_path) { error = "query socket path too long"; return std::nullopt; }
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, socket_path.c_str(), socket_path.size() + 1);
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0 || ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) {
+        error = "cannot reach the follower's query socket " + socket_path + ": " + std::strerror(errno);
+        if (fd >= 0) ::close(fd);
+        return std::nullopt;
+    }
+    Bytes frame;
+    if (!query::frame(query::typeOf(request), query::encodeRequest(request), network_id, frame, error)) {
+        ::close(fd);
+        return std::nullopt;
+    }
+    std::size_t sent = 0;
+    while (sent < frame.size()) {
+        const ssize_t n = ::send(fd, frame.data() + sent, frame.size() - sent, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { error = "query socket: send failed"; ::close(fd); return std::nullopt; }
+        sent += static_cast<std::size_t>(n);
+    }
+    Bytes in;
+    const double until = seconds() + timeout_s;
+    std::size_t want = 0;
+    while (seconds() < until) {
+        if (in.size() >= wire::kHeaderBytes && !want) {
+            const std::uint32_t length = (std::uint32_t(in[0]) << 24) | (std::uint32_t(in[1]) << 16) | (std::uint32_t(in[2]) << 8) | in[3];
+            want = 4 + static_cast<std::size_t>(length);
+        }
+        if (want && in.size() >= want) break;
+        pollfd p{fd, POLLIN, 0};
+        if (::poll(&p, 1, 200) <= 0) continue;
+        std::uint8_t chunk[65536];
+        const ssize_t n = ::recv(fd, chunk, sizeof chunk, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        in.insert(in.end(), chunk, chunk + n);
+    }
+    ::close(fd);
+    wire::Header h;
+    if (in.size() < wire::kHeaderBytes || wire::checkHeader(in.data(), query::queryContext(network_id), h) != wire::Refusal::None ||
+        in.size() != wire::kHeaderBytes + h.body_bytes) {
+        error = "no whole answer from the query socket (wrong --network, or a timeout)";
+        return std::nullopt;
+    }
+    const Bytes body(in.begin() + static_cast<std::ptrdiff_t>(wire::kHeaderBytes), in.end());
+    if (h.type == static_cast<std::uint8_t>(wire::Type::QueryRefused)) {
+        query::Refused rf;
+        if (!query::decodeRefused(body, rf, error)) return std::nullopt;
+        refused = true;
+        error = rf.reason;
+        return std::nullopt;
+    }
+    query::Answer a;
+    if (h.type != static_cast<std::uint8_t>(wire::Type::QueryAnswer) || !query::decodeAnswer(body, a, error)) {
+        if (error.empty()) error = "an unexpected answer from the query socket";
+        return std::nullopt;
+    }
+    return a;
+}
+
+bool parseAmount(const std::string& text, Amount& out, std::string& error) {
+    if (text.empty()) { error = "no amount"; return false; }
+    auto digits = [](const std::string& s) { return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos; };
+    if (text.back() == 'u') {
+        const std::string n = text.substr(0, text.size() - 1);
+        if (!digits(n) || n.size() > 19) { error = "not a whole number of micro-units: " + text; return false; }
+        out = Amount(std::stoull(n));
+        return true;
+    }
+    const auto dot = text.find('.');
+    const std::string whole = text.substr(0, dot), frac = dot == std::string::npos ? "" : text.substr(dot + 1);
+    if (!digits(whole) || (dot != std::string::npos && !digits(frac)) || frac.size() > 6 || whole.size() > 12) {
+        error = "not an amount (prime with at most 6 decimals, or micro-units with a u suffix): " + text;
+        return false;
+    }
+    std::string f = frac;
+    f.resize(6, '0');
+    out = Amount(std::stoull(whole) * 1000000ull + std::stoull(f));
+    return true;
+}
+
+std::string primeText(const Amount& micro) {
+    const u128 v = micro.raw();
+    std::string frac = std::to_string(static_cast<std::uint64_t>(v % 1000000));
+    frac.insert(0, 6 - frac.size(), '0');
+    return Amount::fromRaw(v / 1000000).str() + "." + frac;
+}
+
+std::map<std::string, std::string> walletConf(std::string& error) {
+    std::map<std::string, std::string> out;
+    const char* home = std::getenv("HOME");
+    if (!home) return out;
+    std::ifstream in(std::string(home) + "/.primechain-next/wallet.conf");
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto hash = line.find('#');
+        if (hash != std::string::npos) line.resize(hash);
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        auto trim = [](std::string v) {
+            const auto a = v.find_first_not_of(" \t"), b = v.find_last_not_of(" \t\r");
+            return a == std::string::npos ? std::string() : v.substr(a, b - a + 1);
+        };
+        const std::string k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
+        if (k == "query" || k == "network" || k == "connect" || k == "key" || k == "passphrase-file") out[k] = v;
+        else error = "wallet.conf: unknown key " + k;
+    }
+    return out;
 }
 
 double seconds() {

@@ -300,7 +300,7 @@ class Testnet:
         self.keys = {}
         for k in ("alice", "minerb", "bob"):
             path = os.path.join(self.root, k + ".key")
-            rc, text = self.tool([self.wallet_bin, "keygen", "--key", path], os.path.join(self.root, k + "-keygen.txt"))
+            rc, text = self.tool([self.wallet_bin, "keygen", "--key", path, "--plain"], os.path.join(self.root, k + "-keygen.txt"))
             require(rc == 0, "keygen " + k)
             self.keys[k] = path
         rc, text = self.tool([self.wallet_bin, "address", "--key", self.keys["bob"]], os.path.join(self.root, "bob-address.txt"))
@@ -489,8 +489,8 @@ class Testnet:
             via = next((i for i in range(N) if self.procs.get(NAMES[i]) and self.procs[NAMES[i]].running()), 0)
         out = os.path.join(self.root, "transfer-%d.txt" % int(now() * 1000))
         rc, text = self.tool([self.wallet_bin, "transfer", "--network", self.network, "--connect", "127.0.0.1:%d" % self.public(via),
-                              "--bind", "127.0.0.3", "--key", self.keys["alice"], "--to", self.bob, "--amount", str(amount),
-                              "--fee", "1", "--wait", str(wait_s)], out, timeout=wait_s + 60)
+                              "--bind", "127.0.0.3", "--key", self.keys["alice"], "--to", self.bob, "--amount", "%du" % amount,
+                              "--fee", "1u", "--wait", str(wait_s), "--yes"], out, timeout=wait_s + 60)
         ok = rc == 0 and ": accepted" in text and "included by height" in text
         return ok, text
 
