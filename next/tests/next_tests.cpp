@@ -1529,6 +1529,19 @@ void banksTests() {
         require(e.banks().banks.size() == 1, "a role address belongs to one bank");
     }
 
+    {
+        // A founder who is also the operations address must hold its contribution too (review 2026-12-06).
+        const Miner X = newMiner();
+        const std::vector<const Miner*> two{&C1, &X};
+        BankTx phantom = makeBank(e, C1, BankKind::Found, e.nonce(C1.address) + 1, c);
+        phantom.founders = {{C1.address, {{c, *e.balance(C1.address, c).add(Amount(1))}}}};
+        phantom.roles = {{BankRole::Deposit, X.address}, {BankRole::Operations, C1.address}};
+        signBank(e, phantom, C1, two);
+        require(e.submitBank(phantom, error), "form ok: " + error);
+        mineOne(e, miners);
+        require(e.banks().banks.size() == 1, "a contribution the founder does not hold is refused");
+    }
+
     // 2. Waiting period: deposits are refused until registered + parameter 84.
     std::uint64_t c1_nonce = e.nonce(C1.address);
     {
@@ -1618,11 +1631,20 @@ void banksTests() {
         mineOne(e, miners);
         require(e.nonce(C1.address) == n, "a frozen bank takes no deposits");
     }
+    // Moving primes into the reserve pays the overdue redemption from it in the same block.
+    reserve = makeBank(e, O, BankKind::Reserve, 3, a);
+    reserve.bank = id;
+    reserve.money = {{a, Amount(100)}};
+    signBank(e, reserve, O, everyone);
+    require(e.submitBank(reserve, error), "reserve: " + error);
+    mineOne(e, miners);
+    require(e.banks().redemptions.at(lid).amount == Amount(50) && e.balance(C2.address, a) == *c2_mid.add(Amount(250)),
+            "a reserve top-up is paid out at once: 50u still owed");
     // The bank can still pay what it owes.
-    settle = makeBank(e, O, BankKind::Settle, 3, a);
+    settle = makeBank(e, O, BankKind::Settle, 4, a);
     settle.bank = id;
     settle.redemption = lid;
-    settle.money = {{a, Amount(150)}};
+    settle.money = {{a, Amount(50)}};
     signBank(e, settle, O, everyone);
     require(e.submitBank(settle, error), "settle: " + error);
     mineOne(e, miners);

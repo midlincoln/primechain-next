@@ -357,8 +357,8 @@ void codecTest() {
         query::StatusRequest{},
         query::NotesRequest{"pcx-someone", Hash256{}, sha3(Bytes{9})},  // M2 (type 65)
         query::NotesRequest{"", sha3(Bytes{5}), Hash256{}},
-        query::BanksRequest{sha3(Bytes{7}), "pcx-someone", Hash256{}},  // M3 (type 66)
-        query::BanksRequest{Hash256{}, "", sha3(Bytes{8})},
+        query::BanksRequest{sha3(Bytes{7}), "pcx-someone", Hash256{}, sha3(Bytes{12})},  // M3 (type 66)
+        query::BanksRequest{Hash256{}, "", sha3(Bytes{8}), Hash256{}},
     };
     const wire::Context local = query::queryContext(network);
     std::set<std::uint8_t> seen;

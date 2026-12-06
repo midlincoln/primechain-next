@@ -819,6 +819,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     // 1b''. M3: bank transactions, after the notes; then redemptions past their deadline freeze their bank
     // and are paid from its reserve account.
     included_banks_.clear();
+    reserve_moved_.clear();
     for (const auto& b : contents.banks) {
         std::string reason;
         if (!strict && !fits(encode(b), included_banks_.size())) break;

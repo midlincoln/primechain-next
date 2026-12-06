@@ -462,6 +462,7 @@ private:
     NoteTable notes_;                                         // M2: open notes (state; a light member, copied by dry runs)
     std::vector<BankTx> pending_banks_, included_banks_;     // M3
     BankTable banks_;                                         // M3: banks and pending redemptions (state; light, as notes_)
+    std::set<Hash256> reserve_moved_;                         // M3: banks that moved primes into their reserve in the open block (not state)
     // M2: financeRoot(notes_), recomputed only after the notes change (stateRoot and the header use it).
     // Not state. Before main net: make the table a journaled heavy member (b3.7 problem 1) and its root incremental.
     mutable std::optional<Hash256> finance_root_cache_;

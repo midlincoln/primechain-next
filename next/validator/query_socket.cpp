@@ -539,7 +539,7 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
         a.banks.push_back(entry(it->first, it->second));
         listed.insert(it->first);
     } else {
-        for (auto it = t.banks.upper_bound(q.after); it != t.banks.end(); ++it) {
+        for (auto it = t.banks.upper_bound(q.after); it != t.banks.end(); ++it) {  // every bank: `after` pages the banks
             if (a.banks.size() >= query::kDefaultPage) {
                 a.more = true;
                 break;
@@ -548,7 +548,15 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
             listed.insert(it->first);
         }
     }
-    for (const auto& [id, r] : t.redemptions) {
+    if (q.redemption != Hash256{}) {
+        const auto it = t.redemptions.find(q.redemption);
+        if (it != t.redemptions.end() && listed.count(it->second.bank)) a.redemptions.push_back(query::RedemptionEntry{it->first, it->second});
+        out = std::move(a);
+        return true;
+    }
+    const Hash256 from = q.bank != Hash256{} ? q.after : Hash256{};  // one bank: `after` pages its redemptions
+    for (auto it = t.redemptions.upper_bound(from); it != t.redemptions.end(); ++it) {
+        const auto& [id, r] = *it;
         if (!listed.count(r.bank)) continue;
         if (!q.address.empty() && r.customer != q.address && r.payee != q.address) continue;
         if (a.redemptions.size() >= query::kDefaultPage) {

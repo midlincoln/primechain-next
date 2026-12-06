@@ -136,6 +136,7 @@ struct RequestWriter {
         w.hash(q.bank);
         w.text(q.address);
         w.hash(q.after);
+        w.hash(q.redemption);
     }
 };
 
@@ -692,7 +693,7 @@ bool decodeRequest(wire::Type type, const Bytes& body, Request& out, std::string
     }
     case 11: {
         BanksRequest q;
-        ok = r.hash(q.bank) && r.text(q.address, kMaxText) && r.hash(q.after);
+        ok = r.hash(q.bank) && r.text(q.address, kMaxText) && r.hash(q.after) && r.hash(q.redemption);
         if (ok) out = std::move(q);
         break;
     }

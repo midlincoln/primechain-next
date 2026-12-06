@@ -163,10 +163,12 @@ struct NotesRequest {
 };
 // M3 (type 66): one bank (bank set) or every bank, in ID order after `after`, at most kDefaultPage; with
 // `address` set, also that address's deposits at each bank and the pending redemptions it made or is paid by.
+// With `bank` set, `after` pages that bank's redemptions instead; with `redemption` set too, only that one.
 struct BanksRequest {
     Hash256 bank{};
     Address address;
     Hash256 after{};
+    Hash256 redemption{};
     bool operator==(const BanksRequest&) const = default;
 };
 // In type order: alternative i is type 53 + i for i <= 9; NotesRequest (alternative 10) is type 65,
@@ -330,7 +332,7 @@ struct BanksAnswer {
     std::uint64_t height{0};
     std::vector<BankEntry> banks;               // in ID order
     std::vector<RedemptionEntry> redemptions;   // pending, of the banks listed (the address's, if one was asked)
-    bool more{false};                           // more banks: ask again with after = the last ID
+    bool more{false};                           // more: ask again with after = the last bank (or, for one bank, redemption) ID
     bool operator==(const BanksAnswer&) const = default;
 };
 // In the order of the requests: alternative i answers type 53 + i (NotesAnswer: 65, BanksAnswer: 66).

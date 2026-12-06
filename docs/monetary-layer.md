@@ -957,14 +957,17 @@ Code: `BankTx` in `next/include/primechain_next/model.hpp`, the table in `banks.
   so only the chain pays out of it.
 - **Deposits:** a transfer of main-chain primes to an active bank's deposit address credits the sender
   that much "deposit at bank X"; the primes are the bank's. A bank's own role addresses cannot deposit
-  with it; a transfer to a waiting or frozen bank's deposit address is refused.
+  with it (a soft rule: primes passed through another address still count; nothing is created by it,
+  since every deposit is backed by primes paid in); a transfer to a waiting or frozen bank's deposit
+  address is refused.
 - **Redeem:** a customer turns in deposits and names any payee; a redemption is pending until settled,
   due within parameter 50 blocks.
 - **Settle:** an operations address pays a redemption, exactly its amount, to the payee.
 - **Reserve:** an operations address moves primes into the reserve account.
 - **The deadline:** in the first block after a redemption's deadline the bank is frozen (no new
   deposits) and the reserve account pays the payee what it holds, oldest deadline first; what it does
-  not reach stays owed, paid as the reserve refills or by the bank, which can still settle.
+  not reach stays owed, paid by the bank (which can still settle) or from the reserve when the bank moves
+  primes into it, and in any case retried every 100 blocks (so unpaid redemptions cost nothing between).
 - **State:** the banks and pending redemptions are committed with the notes by `finance_root` (zero
   while there are neither notes nor banks) and by the state root; snapshots carry them.
 - **Follower query:** `BANKS_REQUEST` (type 66): one bank or all (paged), an address's deposits, the

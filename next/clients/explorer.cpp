@@ -385,7 +385,7 @@ int bank() {
     for (const auto& r : b.roles) std::cout << "  " << (r.role == BankRole::Deposit ? "deposit to " : "operations ") << r.address << "\n";
     for (const auto& [id, r] : a->redemptions)
         std::cout << "  redemption " << hex(id).substr(0, 16) << ": " << primeText(r.amount) << " P to " << r.payee << ", due by height " << r.due
-                  << (r.due < a->height ? " (OVERDUE)" : "") << "\n";
+                  << (r.due <= a->height ? " (OVERDUE)" : "") << "\n";
     return 0;
 }
 

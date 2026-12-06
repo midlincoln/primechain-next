@@ -1458,6 +1458,7 @@ int bankCommand(BankKind kind) {
         if (!hashArg("redemption", b.redemption, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
         query::BanksRequest q;
         q.bank = b.bank;
+        q.redemption = b.redemption;
         const auto ans = askBanks(q, error);
         if (!ans) { std::cerr << what << ": " << error << "\n"; return 2; }
         const query::RedemptionEntry* r = nullptr;
@@ -1586,16 +1587,21 @@ int banksList() {
             std::cout << (i ? "," : "") << "{\"id\":\"" << hex(e.id) << "\",\"bank\":\"" << hex(e.redemption.bank) << "\",\"customer\":\""
                       << e.redemption.customer << "\",\"payee\":\"" << e.redemption.payee << "\",\"amount\":\""
                       << primeText(e.redemption.amount) << "\",\"due\":" << e.redemption.due
-                      << ",\"overdue\":" << (e.redemption.due < a->height ? "true" : "false") << "}";
+                      << ",\"overdue\":" << (e.redemption.due <= a->height ? "true" : "false") << "}";
         }
         std::cout << "],\"more\":" << (a->more ? "true" : "false") << "}\n";
         return 0;
     }
     for (const auto& e : a->redemptions)
         std::cout << "redemption " << hex(e.id) << ": " << primeText(e.redemption.amount) << " P to " << e.redemption.payee
-                  << ", due by height " << e.redemption.due << (e.redemption.due < a->height ? " (OVERDUE: paid from the reserve)" : "")
+                  << ", due by height " << e.redemption.due << (e.redemption.due <= a->height ? " (OVERDUE: paid from the reserve)" : "")
                   << "\n";
-    if (a->more) std::cout << "more: banks --after " << hex(a->banks.back().id) << "\n";
+    if (a->more) {
+        if (q.bank != Hash256{} && !a->redemptions.empty())
+            std::cout << "more: banks --bank " << hex(q.bank) << " --after " << hex(a->redemptions.back().id) << "\n";
+        else if (!a->banks.empty())
+            std::cout << "more: banks --after " << hex(a->banks.back().id) << "\n";
+    }
     return 0;
 }
 

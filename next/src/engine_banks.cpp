@@ -143,6 +143,7 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
     // Who pays what to whom; all checked before any change.
     struct Payment { Address from; Address to; std::vector<NoteMoney> money; };
     std::vector<Payment> payments;
+    std::vector<const BankFounder*> stays;  // a founder who is the operations address: checked, not moved
     Hash256 bank_id{};
     switch (b.kind) {
     case BankKind::Found: {
@@ -159,6 +160,7 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
             if (r.role == BankRole::Operations) { operations = r.address; break; }
         for (const auto& f : b.founders)
             if (f.address != operations) payments.push_back({f.address, operations, f.contribution});
+            else stays.push_back(&f);
         break;
     }
     case BankKind::Redeem: {
@@ -195,6 +197,18 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
     for (const auto& [who, assets] : need)
         for (const auto& [x, amount] : assets)
             if (ledger_.owned(x, who) < amount) { error = who + ": insufficient balance in asset " + x.str(); return false; }
+    for (const BankFounder* f : stays) {  // its contribution must exist too, beside what it pays (review 2026-12-06)
+        std::map<AssetId, Amount> held;
+        if (const auto it = need.find(f->address); it != need.end()) held = it->second;
+        for (const auto& m : f->contribution) {
+            auto& slot = held[AssetId::main(m.asset)];
+            const auto sum = slot.add(m.amount);
+            if (!sum) { error = "amount overflow"; return false; }
+            slot = *sum;
+        }
+        for (const auto& [x, amount] : held)
+            if (ledger_.owned(x, f->address) < amount) { error = f->address + ": contribution not held in asset " + x.str(); return false; }
+    }
 
     // Keys (the form check matched each to its address, so registering cannot fail).
     if (!b.public_key.empty() && !registerKey(b.signer, b.public_key, error)) throw std::logic_error("bank key: " + error);
@@ -253,6 +267,7 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         banks_.redemptions.erase(b.redemption);
         break;
     case BankKind::Reserve:
+        reserve_moved_.insert(b.bank);  // the deadline step retries this bank's overdue redemptions now
         break;
     }
     return true;
@@ -297,8 +312,14 @@ void Engine::settleOverdueRedemptions() {
     if (banks_.redemptions.empty()) return;
     const std::uint64_t h = height_ + 1;
     std::vector<std::pair<std::uint64_t, Hash256>> overdue;
+    // A redemption is tried in the first block after its deadline, whenever its bank moves primes into its
+    // reserve, and every kOverdueRetry blocks (gifts sent to the reserve by transfer), so an unpaid one costs
+    // nothing in the blocks between (review 2026-12-06).
+    constexpr std::uint64_t kOverdueRetry = 100;
     for (const auto& [id, r] : banks_.redemptions)
-        if (r.due < h) overdue.emplace_back(r.due, id);
+        if (r.due < h && (r.due + 1 == h || reserve_moved_.count(r.bank) || (h - r.due - 1) % kOverdueRetry == 0))
+            overdue.emplace_back(r.due, id);
+    reserve_moved_.clear();
     if (overdue.empty()) return;
     std::sort(overdue.begin(), overdue.end());
     finance_root_cache_.reset();
