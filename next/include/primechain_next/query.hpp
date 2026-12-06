@@ -20,6 +20,7 @@
 // height, by its own clock. A follower that synced late has its sync times, not the mining times; two
 // followers give different times for the same height; 0 is unknown (heights indexed by a rebuild or a
 // repair that were never applied live). Never use them for anything but display and rough grouping.
+#include "primechain_next/banks.hpp"
 #include "primechain_next/notes.hpp"
 #include "primechain_next/wire.hpp"
 
@@ -83,7 +84,7 @@ void encode(Writer& w, const Event& e);
 bool decode(Reader& r, Event& e);
 
 // The item kinds of txs.ix and of ITEM answers.
-enum class ItemKind : std::uint8_t { Transfer = 1, Governance = 2, RingCommit = 3, RingPayee = 4, RingReveal = 5, Note = 6 };
+enum class ItemKind : std::uint8_t { Transfer = 1, Governance = 2, RingCommit = 3, RingPayee = 4, RingReveal = 5, Note = 6, Bank = 7 };
 const char* itemKindName(ItemKind kind);
 
 // A block's summary, as blocks.ix keeps it (plus the local time, which is not derived: see local_time).
@@ -160,9 +161,18 @@ struct NotesRequest {
     Hash256 after{};
     bool operator==(const NotesRequest&) const = default;
 };
-// In type order: alternative i is type 53 + i for i <= 9; NotesRequest (alternative 10) is type 65.
+// M3 (type 66): one bank (bank set) or every bank, in ID order after `after`, at most kDefaultPage; with
+// `address` set, also that address's deposits at each bank and the pending redemptions it made or is paid by.
+struct BanksRequest {
+    Hash256 bank{};
+    Address address;
+    Hash256 after{};
+    bool operator==(const BanksRequest&) const = default;
+};
+// In type order: alternative i is type 53 + i for i <= 9; NotesRequest (alternative 10) is type 65,
+// BanksRequest (alternative 11) type 66.
 using Request = std::variant<HistoryRequest, ItemRequest, BlockRequest, LatestRequest, RewardsRequest, PoolRequest,
-                             FactorRequest, PrattRequest, ValidatorsRequest, StatusRequest, NotesRequest>;
+                             FactorRequest, PrattRequest, ValidatorsRequest, StatusRequest, NotesRequest, BanksRequest>;
 wire::Type typeOf(const Request& request);
 bool isRequestType(std::uint8_t type);
 Bytes encodeRequest(const Request& request);
@@ -296,9 +306,36 @@ struct NotesAnswer {
     bool more{false};              // more matched: ask again with after = the last ID
     bool operator==(const NotesAnswer&) const = default;
 };
-// In the order of the requests: alternative i answers type 53 + i (NotesAnswer: 65).
+struct BankEntry {
+    Hash256 id{};
+    std::string name;
+    std::uint64_t registered{0};
+    bool active{false};                              // at the answer's height: waited out parameter 84 and not frozen
+    bool frozen{false};
+    std::uint64_t frozen_at{0};
+    std::vector<std::pair<Address, Amount>> owners;  // shares
+    std::vector<BankRoleAddress> roles;
+    Address reserve;                                 // the keyless reserve account (its balance: ACCOUNT_REQUEST)
+    Amount deposits;                                 // every customer's sight deposits together
+    std::uint64_t customers{0};
+    Amount deposit;                                  // the asked address's deposits here (0 without an address)
+    bool operator==(const BankEntry&) const = default;
+};
+struct RedemptionEntry {
+    Hash256 id{};
+    Redemption redemption;
+    bool operator==(const RedemptionEntry&) const = default;
+};
+struct BanksAnswer {
+    std::uint64_t height{0};
+    std::vector<BankEntry> banks;               // in ID order
+    std::vector<RedemptionEntry> redemptions;   // pending, of the banks listed (the address's, if one was asked)
+    bool more{false};                           // more banks: ask again with after = the last ID
+    bool operator==(const BanksAnswer&) const = default;
+};
+// In the order of the requests: alternative i answers type 53 + i (NotesAnswer: 65, BanksAnswer: 66).
 using Answer = std::variant<HistoryAnswer, ItemAnswer, BlockAnswer, LatestAnswer, RewardsAnswer, PoolAnswer, FactorAnswer,
-                            PrattAnswer, ValidatorsAnswer, StatusAnswer, NotesAnswer>;
+                            PrattAnswer, ValidatorsAnswer, StatusAnswer, NotesAnswer, BanksAnswer>;
 wire::Type requestTypeOf(const Answer& answer);
 Bytes encodeAnswer(const Answer& answer);  // the QUERY_ANSWER body: the request's type, then the answer
 bool decodeAnswer(const Bytes& body, Answer& out, std::string& error);

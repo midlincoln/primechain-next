@@ -2204,7 +2204,7 @@ bool Daemon::stale(const consensus::Message& m, const std::string& error) const 
                 return x.anchor != e.tip() || x.prime <= e.chainFrontier() || x.prime > e.acceptedFrontier() + 1;
             else if constexpr (std::is_same_v<T, Transfer>)
                 return x.nonce <= e.nonce(x.sender);
-            else if constexpr (std::is_same_v<T, NoteTx>)
+            else if constexpr (std::is_same_v<T, NoteTx> || std::is_same_v<T, BankTx>)
                 return x.nonce <= e.nonce(x.signer);
             else
                 return false;
@@ -2399,7 +2399,7 @@ std::string Daemon::statusText() const {
       << "mempool_dropped: " << drops.total() << "\n"
       << "mempool_dropped_detail: ranges=" << drops.ranges << " primes=" << drops.primes << " transfers=" << drops.transfers
       << " governance=" << drops.governance << " ring_commits=" << drops.ring_commits << " ring_payees=" << drops.ring_payees
-      << " ring_reveals=" << drops.ring_reveals << " ring_works=" << drops.ring_works << " notes=" << drops.notes << "\n"
+      << " ring_reveals=" << drops.ring_reveals << " ring_works=" << drops.ring_works << " notes=" << drops.notes << " banks=" << drops.banks << "\n"
       << "public: " << (config_.public_listen ? config_.public_listen->text() : std::string("off")) << "\n";
     if (config_.public_listen) {
         std::size_t open = 0, pending = 0, backed_off = 0;

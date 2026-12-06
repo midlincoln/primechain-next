@@ -11,8 +11,12 @@ namespace {
 enum Tag : std::uint64_t {
     kRangeTag = 1, kPrimeTag = 2, kAcceptedTag = 3, kHeaderTag = 4, kBlockTag = 5, kAcceptedPrimeTag = 6, kKeyTag = 7,
     kTransferTag = 8, kValidatorTag = 9, kProposalTag = 10, kGovernanceTag = 11, kRingCommitTag = 12,
-    kRingRevealTag = 13, kRingPayeeTag = 14, kNoteTag = 15
+    kRingRevealTag = 13, kRingPayeeTag = 14, kNoteTag = 15, kBankTag = 16
 };
+
+// Optional sections after a block's ring payees (and after a consensus value's header hash, and in a
+// snapshot): a tag byte, then a non-empty list; present only when non-empty, in increasing tag order.
+constexpr std::uint8_t kSectionNotes = 1, kSectionBanks = 2;
 
 void writeRangeFields(Writer& w, const RangeSubmission& r) {
     w.varint(kRangeTag);
@@ -121,6 +125,54 @@ void writeNoteFields(Writer& w, const NoteTx& n) {
     w.bytes(n.public_key);
     // holder_key is not signed: the holder adds it when co-signing, after the signer; it must still be
     // the key of the holder's address (checked), so leaving it out of the payload gives nothing away.
+}
+
+void writeMoney(Writer& w, const std::vector<NoteMoney>& money) {
+    w.varint(money.size());
+    for (const auto& m : money) {
+        w.integer(m.asset);
+        w.amount(m.amount);
+    }
+}
+
+bool readMoney(Reader& r, std::vector<NoteMoney>& money) {
+    std::uint64_t count = 0;
+    if (!r.varint(count) || count > kMaxNoteMoney || count > r.remaining()) return false;
+    money.clear();
+    for (std::uint64_t i = 0; i < count; ++i) {
+        NoteMoney m;
+        if (!r.integer(m.asset) || !r.amount(m.amount)) return false;
+        money.push_back(std::move(m));
+    }
+    return true;
+}
+
+void writeBankFields(Writer& w, const BankTx& b) {
+    w.varint(kBankTag);
+    w.varint(b.version);
+    w.text(b.network_id);
+    w.u8(static_cast<std::uint8_t>(b.kind));
+    w.text(b.signer);
+    w.hash(b.bank);
+    w.text(b.name);
+    w.varint(b.founders.size());
+    for (const auto& f : b.founders) {
+        w.text(f.address);
+        writeMoney(w, f.contribution);
+    }
+    w.varint(b.roles.size());
+    for (const auto& r : b.roles) {
+        w.u8(static_cast<std::uint8_t>(r.role));
+        w.text(r.address);
+    }
+    w.amount(b.amount);
+    w.text(b.payee);
+    w.hash(b.redemption);
+    writeMoney(w, b.money);
+    w.integer(b.fee_asset);
+    w.amount(b.fee);
+    w.varint(b.nonce);
+    w.bytes(b.public_key);
 }
 
 void writeHeader(Writer& w, const BlockHeader& h) {
@@ -323,6 +375,44 @@ bool readNote(Reader& r, NoteTx& n, const Limits& l) {
            r.bytes(n.holder_signature, l.max_signature_bytes);
 }
 
+bool readBank(Reader& r, BankTx& b, const Limits& l) {
+    std::uint8_t kind = 0;
+    std::uint64_t count = 0;
+    if (!expectTag(r, kBankTag, b.version) || !r.text(b.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 4 ||
+        !r.text(b.signer, l.max_text) || !r.hash(b.bank) || !r.text(b.name, kMaxBankName) || !r.varint(count) ||
+        count > kMaxBankFounders || count > r.remaining())
+        return false;
+    b.kind = static_cast<BankKind>(kind);
+    b.founders.clear();
+    for (std::uint64_t i = 0; i < count; ++i) {
+        BankFounder f;
+        if (!r.text(f.address, l.max_text) || !readMoney(r, f.contribution)) return false;
+        b.founders.push_back(std::move(f));
+    }
+    if (!r.varint(count) || count > kMaxBankRoles || count > r.remaining()) return false;
+    b.roles.clear();
+    for (std::uint64_t i = 0; i < count; ++i) {
+        std::uint8_t role = 0;
+        BankRoleAddress a;
+        if (!r.u8(role) || role < 1 || role > 2 || !r.text(a.address, l.max_text)) return false;
+        a.role = static_cast<BankRole>(role);
+        b.roles.push_back(std::move(a));
+    }
+    if (!r.amount(b.amount) || !r.text(b.payee, l.max_text) || !r.hash(b.redemption) || !readMoney(r, b.money) ||
+        !r.integer(b.fee_asset) || !r.amount(b.fee) || !r.varint(b.nonce) || !r.bytes(b.public_key, l.max_key_bytes) ||
+        !r.bytes(b.signature, l.max_signature_bytes) || !r.varint(count) || count > kMaxBankFounders + kMaxBankRoles ||
+        count > r.remaining())
+        return false;
+    b.cosigners.clear();
+    for (std::uint64_t i = 0; i < count; ++i) {
+        BankSignature s;
+        if (!r.text(s.address, l.max_text) || !r.bytes(s.key, l.max_key_bytes) || !r.bytes(s.signature, l.max_signature_bytes))
+            return false;
+        b.cosigners.push_back(std::move(s));
+    }
+    return true;
+}
+
 template <typename T, typename F>
 bool decodeStrict(const Bytes& data, T& out, const Limits& limits, std::string& error, F read) {
     Reader r(data, limits.max_integer_bytes);
@@ -519,9 +609,15 @@ Bytes encode(const Block& block) {
     for (const auto& c : block.ring_commits) w.bytes(encode(c));
     w.varint(block.ring_payees.size());
     for (const auto& p : block.ring_payees) w.bytes(encode(p));
-    if (!block.notes.empty()) {  // M2: absent when empty (blocks without notes keep their encoding)
+    if (!block.notes.empty()) {  // M2/M3: optional sections, absent when empty (older blocks keep their encoding)
+        w.u8(kSectionNotes);
         w.varint(block.notes.size());
         for (const auto& n : block.notes) w.bytes(encode(n));
+    }
+    if (!block.banks.empty()) {
+        w.u8(kSectionBanks);
+        w.varint(block.banks.size());
+        for (const auto& b : block.banks) w.bytes(encode(b));
     }
     return w.data();
 }
@@ -578,11 +674,27 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
         if (!readList(b.ring_commits, tx_bytes, limits.max_block_items) || !readList(b.ring_payees, tx_bytes, limits.max_block_items))
             return false;
         b.notes.clear();
-        if (r.done()) return true;
-        // M2: present only when non-empty (one encoding per block).
+        b.banks.clear();
+        // M2/M3: optional sections, each present only when non-empty, in tag order (one encoding per block).
         const std::size_t note_bytes = 2 * limits.max_text + 2 * limits.max_key_bytes + 2 * limits.max_signature_bytes +
                                        kMaxNoteSchedule * 24 + kMaxNoteMoney * (limits.max_integer_bytes + 24) + 512;
-        return readList(b.notes, note_bytes, limits.max_block_items) && !b.notes.empty();
+        const std::size_t bank_bytes = (kMaxBankFounders + kMaxBankRoles + 1) *
+                                           (2 * limits.max_text + limits.max_key_bytes + limits.max_signature_bytes) +
+                                       (kMaxBankFounders + 1) * kMaxNoteMoney * (limits.max_integer_bytes + 24) + 1024;
+        std::uint8_t last = 0;
+        while (!r.done()) {
+            std::uint8_t tag = 0;
+            if (!r.u8(tag) || tag <= last) return false;
+            last = tag;
+            if (tag == kSectionNotes) {
+                if (!readList(b.notes, note_bytes, limits.max_block_items) || b.notes.empty()) return false;
+            } else if (tag == kSectionBanks) {
+                if (!readList(b.banks, bank_bytes, limits.max_block_items) || b.banks.empty()) return false;
+            } else {
+                return false;
+            }
+        }
+        return true;
     });
 }
 
@@ -671,6 +783,58 @@ Hash256 noteId(const NoteTx& issue) {
     w.text("primechain-next/note-id");
     w.bytes(noteSigningPayload(issue));
     return sha3(w.data());
+}
+
+Bytes bankSigningPayload(const BankTx& tx) {
+    Writer w;
+    w.text("primechain-next/bank");
+    writeBankFields(w, tx);
+    return w.data();
+}
+
+Bytes encode(const BankTx& tx) {
+    Writer w;
+    writeBankFields(w, tx);
+    w.bytes(tx.signature);
+    w.varint(tx.cosigners.size());
+    for (const auto& s : tx.cosigners) {
+        w.text(s.address);
+        w.bytes(s.key);
+        w.bytes(s.signature);
+    }
+    return w.data();
+}
+
+bool decode(const Bytes& data, BankTx& out, const Limits& limits, std::string& error) {
+    return decodeStrict(data, out, limits, error, [&](Reader& r, BankTx& o) { return readBank(r, o, limits); });
+}
+
+Hash256 bankId(const BankTx& found) {
+    Writer w;
+    w.text("primechain-next/bank-id");
+    w.bytes(bankSigningPayload(found));
+    return sha3(w.data());
+}
+
+Hash256 redemptionId(const BankTx& redeem) {
+    Writer w;
+    w.text("primechain-next/redemption-id");
+    w.bytes(bankSigningPayload(redeem));
+    return sha3(w.data());
+}
+
+Address reserveAddress(const Hash256& bank) {
+    Writer w;
+    w.text("primechain-next/reserve-account");
+    w.hash(bank);
+    const Hash256 d = sha3(w.data());
+    static const char* digits = "0123456789abcdef";
+    std::string out = "pcrs1_";
+    for (std::size_t i = 0; i < 20; ++i) {
+        out += digits[d[i] >> 4];
+        out += digits[d[i] & 15];
+    }
+    return out;
 }
 
 Bytes encode(const RingReveal& v) {

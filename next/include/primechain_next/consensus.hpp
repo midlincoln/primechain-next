@@ -24,7 +24,7 @@ struct Evidence {  // F15: two different signed votes by one signer at one (h, k
 };
 
 using Message = std::variant<Proposal, Vote, Decision, SyncRequest, RangeSubmission, PrimeSubmission, Transfer,
-                             GovernanceTx, RingCommit, RingPayee, RingReveal, RingWork, NoteTx>;
+                             GovernanceTx, RingCommit, RingPayee, RingReveal, RingWork, NoteTx, BankTx>;
 
 struct Timing {  // D11: base 1 s, doubling per round, capped at 60 s; logical milliseconds
     std::uint64_t base_ms{1000};

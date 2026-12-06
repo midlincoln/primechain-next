@@ -2615,7 +2615,9 @@ A askOk(const Follower& f, const std::string& network, const query::Request& r, 
 // rebuilds the same bytes. A validator refuses index = true.
 void indexTest(const std::string& binary, std::uint16_t base) {
     const double t0 = seconds();
-    Net net(binary, base, "test-n4", 3, catchupNet());
+    // M3: short bank parameters for the end-to-end bank section (2,000u capital, 3 blocks of waiting, 30 to pay).
+    Net net(binary, base, "test-n4", 3,
+            catchupNet({{Param::BankMinCapital, 2000}, {Param::BankWaiting, 3}, {Param::RedeemDeadline, 30}}));
     buildChain(net, 40);
     for (std::size_t i = 0; i < 3; ++i) net.start(i);
     {
@@ -3041,6 +3043,56 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         require(rg != 0, "the explorer no longer finds a paid note:\n" + gone);
         std::cout << "  notes: a priced issue co-signed by the holder, an endorsement with recourse, partial and full payment to "
                      "the holder, via the wallet and the explorer\n";
+
+        // M3: a bank end to end. Alice founds it with 2,000u; Frank's key takes deposits, Erin's operates; both
+        // co-sign the founding file and Erin, the last, sends it. Carol deposits 500u, redeems 200u to Dave, and
+        // the bank (Erin) settles.
+        std::string erin, frank;
+        const std::string erin_key = net.root + "/erin.key", frank_key = net.root + "/frank.key";
+        for (const auto& [k, out] : {std::make_pair(erin_key, &erin), std::make_pair(frank_key, &frank)}) {
+            require(runTool(g_wallet, {"keygen", "--key", k, "--plain"}, k + ".txt") == 0, "keygen");
+            *out = addressOf(net, k);
+        }
+        auto banksOf = [&](const std::string& who, const std::string& name) {
+            std::vector<std::string> a{"banks", "--json", "--query", qs, "--network", net.network};
+            if (!who.empty()) a.insert(a.end(), {"--address", who});
+            return run(g_wallet, a, name);
+        };
+        const std::string found_file = net.root + "/bank-found.hex";
+        const auto [rf, fo] = send({"bank-found", "--key", key, "--founders", alice + ":2000u", "--deposit", frank, "--operations", erin,
+                                    "--name", "Test Bank", "--out", found_file},
+                                   "bank-found");
+        const std::string btag = "the bank ID will be ";
+        require(rf == 0 && fo.find(btag) != std::string::npos, "Alice signs a founding:\n" + fo);
+        const std::string bank = fo.substr(fo.find(btag) + btag.size(), 64);
+        const auto [rc1, c1] = send({"bank-cosign", "--key", frank_key, "--file", found_file}, "bank-cosign-frank");
+        require(rc1 == 0 && c1.find("1 co-signature(s) still missing") != std::string::npos, "Frank co-signs:\n" + c1);
+        const auto [rc2, c2] = send({"bank-cosign", "--key", erin_key, "--file", found_file}, "bank-cosign-erin");
+        require(rc2 == 0 && c2.find(": accepted") != std::string::npos && c2.find(bank) != std::string::npos, "Erin co-signs and sends:\n" + c2);
+        std::string bl;
+        require(waitFor([&] { bl = banksOf("", "banks").second; return bl.find("\"active\":true") != std::string::npos; }),
+                "the bank is registered and active after its waiting period:\n" + bl);
+        require(bl.find(bank) != std::string::npos && bl.find("\"capital\":\"0.002000\"") != std::string::npos, "capital 2,000u:\n" + bl);
+        const auto [rd, dep] = send({"transfer", "--key", keys[0], "--to", frank, "--amount", "500u", "--wait", "60"}, "deposit");
+        require(rd == 0 && dep.find("included") != std::string::npos, "Carol deposits 500u:\n" + dep);
+        require(waitFor([&] { bl = banksOf(carol, "banks-carol").second; return bl.find("\"your_deposit\":\"0.000500\"") != std::string::npos; }),
+                "Carol holds 500u of deposits:\n" + bl);
+        const auto [rr, red] = send({"bank-redeem", "--key", keys[0], "--bank", bank, "--amount", "200u", "--to", dave}, "bank-redeem");
+        const std::string rtag = "redemption ID ";
+        require(rr == 0 && red.find(": accepted") != std::string::npos && red.find(rtag) != std::string::npos, "Carol redeems 200u to Dave:\n" + red);
+        const std::string rid = red.substr(red.find(rtag) + rtag.size(), 64);
+        require(waitFor([&] { bl = banksOf(dave, "banks-dave").second; return bl.find(rid) != std::string::npos; }),
+                "the redemption is pending, payable to Dave:\n" + bl);
+        const auto [rs, set] = send({"bank-settle", "--key", erin_key, "--bank", bank, "--redemption", rid, "--query", qs}, "bank-settle");
+        require(rs == 0 && set.find(": accepted") != std::string::npos, "the bank settles:\n" + set);
+        require(waitFor([&] { bl = banksOf("", "banks-after").second; return bl.find(rid) == std::string::npos; }),
+                "settled: no redemption pending:\n" + bl);
+        const auto [rx2, shown2] = run(ex, {"bank", bank, "--query", qs, "--network", net.network}, "explorer-bank");
+        require(rx2 == 0 && shown2.find("deposits   0.000300 P from 1 customer(s)") != std::string::npos &&
+                    shown2.find("name       Test Bank") != std::string::npos,
+                "the explorer shows the bank:\n" + shown2);
+        std::cout << "  banks: a founding co-signed by its role addresses, waiting, a deposit, a redemption settled by the bank, "
+                     "via the wallet and the explorer\n";
     }
     // Test 5: query types on the public port and on a validator link are refused from the header.
     {

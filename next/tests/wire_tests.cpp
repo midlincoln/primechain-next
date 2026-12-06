@@ -270,6 +270,22 @@ NoteTx makeNoteTx(const World& w) {
     return n;
 }
 
+BankTx makeBankTx(const World& w) {  // M3: a redemption
+    BankTx b;
+    b.network_id = kNetwork;
+    b.kind = BankKind::Redeem;
+    b.signer = w.miner.address;
+    b.bank = hashOf(8);
+    b.amount = Amount(200);
+    b.payee = "pcx-payee";
+    b.fee_asset = Integer(97);
+    b.fee = Amount(1);
+    b.nonce = 5;
+    b.public_key = w.miner.pair.public_key;
+    b.signature = sign(w.miner, bankSigningPayload(b));
+    return b;
+}
+
 // `coefficient_bytes` > 0 makes big generators (size tests).
 RingWork makeWork(const World& w, std::size_t segments = 2, std::size_t coefficient_bytes = 0) {
     RingWork x;
@@ -462,6 +478,7 @@ std::vector<Sample> samples(const World& w) {
     s.push_back({"ring commit", makeCommit(w)});
     s.push_back({"ring payee", makePayee(w)});
     s.push_back({"note", makeNoteTx(w)});
+    s.push_back({"bank", makeBankTx(w)});
     s.push_back({"ring reveal", makeReveal()});
     s.push_back({"ring work", makeWork(w)});
     s.push_back({"status request", StatusRequest{}});
@@ -542,6 +559,8 @@ bool verifySignatures(const World& w, const Message& m) {
                 return key(x.public_key, ringWorkSigningPayload(x), x.signature);
             } else if constexpr (std::is_same_v<T, NoteTx>) {
                 return key(x.public_key, noteSigningPayload(x), x.signature);
+            } else if constexpr (std::is_same_v<T, BankTx>) {
+                return key(x.public_key, bankSigningPayload(x), x.signature);
             } else {
                 return true;  // unsigned: requests, status, results, reveals (matched to their commit)
             }

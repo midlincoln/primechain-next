@@ -6,6 +6,7 @@
 #include "primechain_next/merkle.hpp"
 
 #include <algorithm>
+#include <set>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -247,6 +248,9 @@ bool answerItem(const QueryEnv& env, Heights& heights, const query::ItemRequest&
         break;
     case query::ItemKind::Note:
         if ((ok = i < b.notes.size())) a.item = encode(b.notes[i]);
+        break;
+    case query::ItemKind::Bank:
+        if ((ok = i < b.banks.size())) a.item = encode(b.banks[i]);
         break;
     }
     if (!ok || sha3(a.item) != q.hash) {
@@ -503,6 +507,60 @@ bool answerNotes(const QueryEnv& env, const query::NotesRequest& q, Answer& out,
     return true;
 }
 
+bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out, std::string& reason) {
+    const Engine& engine = *env.engine;
+    const BankTable& t = engine.banks();
+    query::BanksAnswer a;
+    a.height = engine.height();
+    auto entry = [&](const Hash256& id, const Bank& b) {
+        query::BankEntry e;
+        e.id = id;
+        e.name = b.name;
+        e.registered = b.registered;
+        e.active = bankActive(b, a.height + 1, static_cast<std::uint64_t>(engine.parameter(Param::BankWaiting)));
+        e.frozen = b.frozen;
+        e.frozen_at = b.frozen_at;
+        e.owners = b.owners;
+        e.roles = b.roles;
+        e.reserve = reserveAddress(id);
+        e.deposits = bankDeposits(b);
+        e.customers = b.deposits.size();
+        if (!q.address.empty())
+            if (const auto d = b.deposits.find(q.address); d != b.deposits.end()) e.deposit = d->second;
+        return e;
+    };
+    std::set<Hash256> listed;
+    if (q.bank != Hash256{}) {
+        const auto it = t.banks.find(q.bank);
+        if (it == t.banks.end()) {
+            reason = "no bank with that ID";
+            return false;
+        }
+        a.banks.push_back(entry(it->first, it->second));
+        listed.insert(it->first);
+    } else {
+        for (auto it = t.banks.upper_bound(q.after); it != t.banks.end(); ++it) {
+            if (a.banks.size() >= query::kDefaultPage) {
+                a.more = true;
+                break;
+            }
+            a.banks.push_back(entry(it->first, it->second));
+            listed.insert(it->first);
+        }
+    }
+    for (const auto& [id, r] : t.redemptions) {
+        if (!listed.count(r.bank)) continue;
+        if (!q.address.empty() && r.customer != q.address && r.payee != q.address) continue;
+        if (a.redemptions.size() >= query::kDefaultPage) {
+            a.more = true;
+            break;
+        }
+        a.redemptions.push_back(query::RedemptionEntry{id, r});
+    }
+    out = std::move(a);
+    return true;
+}
+
 bool answerStatus(const QueryEnv& env, Answer& out) {
     query::StatusAnswer a;
     if (env.status) a.status = wire::encodeBody(wire::Message(env.status()));
@@ -532,6 +590,7 @@ bool answerQuery(const QueryEnv& env, const query::Request& request, Answer& out
     if (const auto* q = std::get_if<query::PrattRequest>(&request)) return answerPratt(env, heights, *q, out, reason);
     if (const auto* q = std::get_if<query::ValidatorsRequest>(&request)) return answerValidators(env, *q, out, reason);
     if (const auto* q = std::get_if<query::NotesRequest>(&request)) return answerNotes(env, *q, out, reason);
+    if (const auto* q = std::get_if<query::BanksRequest>(&request)) return answerBanks(env, *q, out, reason);
     return answerStatus(env, out);
 }
 

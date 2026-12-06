@@ -132,6 +132,11 @@ struct RequestWriter {
         w.hash(q.note);
         w.hash(q.after);
     }
+    void operator()(const BanksRequest& q) const {
+        w.hash(q.bank);
+        w.text(q.address);
+        w.hash(q.after);
+    }
 };
 
 // ---------------------------------------------------------------- answers
@@ -239,6 +244,42 @@ struct AnswerWriter {
         for (const auto& e : a.notes) encode(w, e.id, e.note);
         w.u8(a.more ? 1 : 0);
     }
+    void operator()(const BanksAnswer& a) const {
+        w.varint(a.height);
+        w.varint(a.banks.size());
+        for (const auto& b : a.banks) {
+            w.hash(b.id);
+            w.text(b.name);
+            w.varint(b.registered);
+            w.u8(b.active ? 1 : 0);
+            w.u8(b.frozen ? 1 : 0);
+            w.varint(b.frozen_at);
+            w.varint(b.owners.size());
+            for (const auto& [o, x] : b.owners) {
+                w.text(o);
+                w.amount(x);
+            }
+            w.varint(b.roles.size());
+            for (const auto& r : b.roles) {
+                w.u8(static_cast<std::uint8_t>(r.role));
+                w.text(r.address);
+            }
+            w.text(b.reserve);
+            w.amount(b.deposits);
+            w.varint(b.customers);
+            w.amount(b.deposit);
+        }
+        w.varint(a.redemptions.size());
+        for (const auto& e : a.redemptions) {
+            w.hash(e.id);
+            w.hash(e.redemption.bank);
+            w.text(e.redemption.customer);
+            w.text(e.redemption.payee);
+            w.amount(e.redemption.amount);
+            w.varint(e.redemption.due);
+        }
+        w.u8(a.more ? 1 : 0);
+    }
 };
 
 bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& out) {
@@ -259,7 +300,7 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
     case 1: {
         ItemAnswer a;
         std::uint8_t kind = 0;
-        if (!r.hash(a.hash) || !r.u8(kind) || kind < 1 || kind > 6 || !r.varint(a.height) || !r.varint(a.position) ||
+        if (!r.hash(a.hash) || !r.u8(kind) || kind < 1 || kind > 7 || !r.varint(a.height) || !r.varint(a.position) ||
             !r.bytes(a.item, body.size()) || !r.bytes(a.memo, kMaxMemoBytes) || !readEvents(r, a.events))
             return false;
         a.kind = static_cast<ItemKind>(kind);
@@ -380,6 +421,47 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
         out = std::move(a);
         return true;
     }
+    case 11: {
+        BanksAnswer a;
+        std::uint64_t n = 0;
+        if (!r.varint(a.height) || !readCount(r, n) || n > kMaxPage) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            BankEntry b;
+            std::uint64_t count = 0;
+            if (!r.hash(b.id) || !r.text(b.name, kMaxBankName) || !r.varint(b.registered) || !readFlag(r, b.active) ||
+                !readFlag(r, b.frozen) || !r.varint(b.frozen_at) || !readCount(r, count) || count > kMaxBankFounders)
+                return false;
+            for (std::uint64_t j = 0; j < count; ++j) {
+                Address o;
+                Amount x;
+                if (!r.text(o, kMaxText) || !r.amount(x)) return false;
+                b.owners.emplace_back(std::move(o), x);
+            }
+            if (!readCount(r, count) || count > kMaxBankRoles) return false;
+            for (std::uint64_t j = 0; j < count; ++j) {
+                std::uint8_t role = 0;
+                BankRoleAddress ra;
+                if (!r.u8(role) || role < 1 || role > 2 || !r.text(ra.address, kMaxText)) return false;
+                ra.role = static_cast<BankRole>(role);
+                b.roles.push_back(std::move(ra));
+            }
+            if (!r.text(b.reserve, kMaxText) || !r.amount(b.deposits) || !r.varint(b.customers) || !r.amount(b.deposit))
+                return false;
+            a.banks.push_back(std::move(b));
+        }
+        if (!readCount(r, n) || n > kMaxPage) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            RedemptionEntry e;
+            auto& x = e.redemption;
+            if (!r.hash(e.id) || !r.hash(x.bank) || !r.text(x.customer, kMaxText) || !r.text(x.payee, kMaxText) ||
+                !r.amount(x.amount) || !r.varint(x.due))
+                return false;
+            a.redemptions.push_back(std::move(e));
+        }
+        if (!readFlag(r, a.more)) return false;
+        out = std::move(a);
+        return true;
+    }
     }
     return false;
 }
@@ -441,6 +523,7 @@ const char* itemKindName(ItemKind kind) {
     case ItemKind::RingPayee: return "ring-payee";
     case ItemKind::RingReveal: return "ring-reveal";
     case ItemKind::Note: return "note";
+    case ItemKind::Bank: return "bank";
     }
     return "?";
 }
@@ -508,12 +591,16 @@ bool decode(Reader& r, BlockSummary& b) {
 // ---------------------------------------------------------------- requests
 
 namespace {
-// Alternatives 0-9 are types 53-62; alternative 10 (notes, M2) is type 65 (63 and 64 are the answer and refusal).
+// Alternatives 0-9 are types 53-62; alternative 10 (notes, M2) is type 65 and 11 (banks, M3) type 66 (63 and
+// 64 are the answer and refusal).
 wire::Type typeAt(std::size_t index) {
-    return index == 10 ? wire::Type::NotesRequest : static_cast<wire::Type>(wire::kFirstQueryType + index);
+    if (index == 10) return wire::Type::NotesRequest;
+    if (index == 11) return wire::Type::BanksRequest;
+    return static_cast<wire::Type>(wire::kFirstQueryType + index);
 }
 int indexOfType(std::uint8_t type) {
     if (type == static_cast<std::uint8_t>(wire::Type::NotesRequest)) return 10;
+    if (type == static_cast<std::uint8_t>(wire::Type::BanksRequest)) return 11;
     if (type >= wire::kFirstQueryType && type <= static_cast<std::uint8_t>(wire::Type::QueryStatusRequest))
         return type - wire::kFirstQueryType;
     return -1;
@@ -600,6 +687,12 @@ bool decodeRequest(wire::Type type, const Bytes& body, Request& out, std::string
     case 10: {
         NotesRequest q;
         ok = r.text(q.address, kMaxText) && r.hash(q.note) && r.hash(q.after);
+        if (ok) out = std::move(q);
+        break;
+    }
+    case 11: {
+        BanksRequest q;
+        ok = r.hash(q.bank) && r.text(q.address, kMaxText) && r.hash(q.after);
         if (ok) out = std::move(q);
         break;
     }

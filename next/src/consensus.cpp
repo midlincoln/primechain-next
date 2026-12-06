@@ -666,8 +666,9 @@ Node::Submitted Node::submit(const Message& message, std::uint64_t now, std::vec
                            kTransfer = std::is_same_v<T, Transfer>, kGovernance = std::is_same_v<T, GovernanceTx>,
                            kCommit = std::is_same_v<T, RingCommit>, kPayee = std::is_same_v<T, RingPayee>,
                            kReveal = std::is_same_v<T, RingReveal>, kWork = std::is_same_v<T, RingWork>,
-                           kNote = std::is_same_v<T, NoteTx>;
-            if constexpr (kRange || kPrime || kTransfer || kGovernance || kCommit || kPayee || kReveal || kWork || kNote) {
+                           kNote = std::is_same_v<T, NoteTx>, kBank = std::is_same_v<T, BankTx>;
+            if constexpr (kRange || kPrime || kTransfer || kGovernance || kCommit || kPayee || kReveal || kWork || kNote ||
+                          kBank) {
                 const Hash256 h = sha3(primechain::next::encode(m));
                 if (submitted_.count(h)) {
                     result = Submitted::Duplicate;
@@ -682,6 +683,7 @@ Node::Submitted Node::submit(const Message& message, std::uint64_t now, std::vec
                 else if constexpr (kPayee) ok = engine_.submitRingPayee(m, error);
                 else if constexpr (kReveal) ok = engine_.submitRingReveal(m, error);
                 else if constexpr (kNote) ok = engine_.submitNote(m, error);
+                else if constexpr (kBank) ok = engine_.submitBank(m, error);
                 else ok = engine_.submitRingWork(m, error);
                 if (!ok) return;
                 submitted_.insert(h);

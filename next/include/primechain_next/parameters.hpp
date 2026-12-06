@@ -76,6 +76,10 @@ enum class Param : std::uint32_t {
     PublicViolations = 55,         // [78] violations before a client is closed and its address backed off
     PublicBackoffSeconds = 56,     // [79] seconds a backed-off address is refused
     MaxMemoBytes = 57,             // [80] memo bytes per transfer, at most; 0 turns memos off (T1-0, D16)
+    // M3 banks, part 1 (monetary-layer.md, "Onboarding a bank", "Deposits are notes").
+    BankMinCapital = 58,           // [83] the founders' contributions together, at least, in micro-units (new banks only)
+    BankWaiting = 59,              // [84] blocks a registered bank waits before it may take deposits
+    RedeemDeadline = 60,           // [50] blocks a bank has to pay a redemption before the reserve pays and it is frozen
 };
 
 // A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around

@@ -89,6 +89,11 @@ Bytes encode(const Value& v) {
             w.varint(v.contents.notes.size());
             for (const auto& n : v.contents.notes) w.bytes(primechain::next::encode(n));
         }
+        if (!v.contents.banks.empty()) {  // M3: marker byte 3, only with bank transactions
+            w.u8(3);
+            w.varint(v.contents.banks.size());
+            for (const auto& b : v.contents.banks) w.bytes(primechain::next::encode(b));
+        }
     }
     w.u8(v.previous ? 1 : 0);
     if (v.previous) w.bytes(encode(*v.previous));
@@ -239,6 +244,11 @@ bool decode(const Bytes& data, Value& out, const Limits& limits, std::string& er
             r.u8(marker);
             if (!list(out.contents.notes, "note") || out.contents.notes.empty()) return fail("bad note list");
         }
+        if (r.remaining() > 0 && data[data.size() - r.remaining()] == 3) {
+            std::uint8_t marker = 0;
+            r.u8(marker);
+            if (!list(out.contents.banks, "bank transaction") || out.contents.banks.empty()) return fail("bad bank list");
+        }
     } else {
         return fail("unknown value kind");
     }
@@ -267,6 +277,7 @@ Value sealedValue(const Block& block, const Seal& seal) {
     v.contents.ring_commits = block.ring_commits;
     v.contents.ring_payees = block.ring_payees;
     v.contents.notes = block.notes;
+    v.contents.banks = block.banks;
     v.contents.header_hash = blockHash(block.header);
     v.previous = seal.previous;
     return v;

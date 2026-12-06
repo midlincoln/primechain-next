@@ -103,6 +103,10 @@ const std::vector<ParamSpec> kSpecs = {
     // [80] T1-0 (agreed 2026-11-30): memo bytes per transfer, at most; 64 (an invoice or customer
     // number), 0 turns memos off. The upper bound is the decoders' hard bound (kMaxMemoBytes).
     {Param::MaxMemoBytes, "memo bytes per transfer", 0, kMaxMemoBytes, 64},
+    // [83], [84], [50] M3 banks part 1 (testnet starting values, agreed 2026-12-06): 1,000 P; 1,000 blocks; 100 blocks.
+    {Param::BankMinCapital, "minimum capital of a new bank", 1, u128(1) << 100, u128(1000) * 1000000},
+    {Param::BankWaiting, "waiting period of a new bank", 0, 10000000, 1000},
+    {Param::RedeemDeadline, "redemption deadline", 1, 1000000, 100},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }

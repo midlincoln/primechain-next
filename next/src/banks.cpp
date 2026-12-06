@@ -1,0 +1,146 @@
+#include "primechain_next/banks.hpp"
+#include "primechain_next/merkle.hpp"
+
+#include <set>
+
+namespace primechain::next {
+
+std::optional<std::pair<Hash256, BankRole>> bankRoleOf(const BankTable& t, const Address& a) {
+    for (const auto& [id, b] : t.banks)
+        for (const auto& r : b.roles)
+            if (r.address == a) return std::make_pair(id, r.role);
+    return std::nullopt;
+}
+
+std::vector<Address> bankFoundCosigners(const BankTx& b) {
+    std::set<Address> all;
+    for (const auto& f : b.founders) all.insert(f.address);
+    for (const auto& r : b.roles) all.insert(r.address);
+    all.erase(b.signer);
+    return {all.begin(), all.end()};
+}
+
+bool bankActive(const Bank& b, std::uint64_t height, std::uint64_t waiting) {
+    return !b.frozen && height >= b.registered + waiting;
+}
+
+Amount bankDeposits(const Bank& b) {
+    Amount total;
+    for (const auto& [a, x] : b.deposits) total = *total.add(x);  // bounded by the primes paid in
+    return total;
+}
+
+void encode(Writer& w, const BankTable& t) {
+    w.varint(t.banks.size());
+    for (const auto& [id, b] : t.banks) {
+        w.hash(id);
+        w.text(b.name);
+        w.varint(b.registered);
+        w.varint(b.owners.size());
+        for (const auto& [a, x] : b.owners) {
+            w.text(a);
+            w.amount(x);
+        }
+        w.varint(b.charter.pass_bp);
+        w.varint(b.charter.close_bp);
+        w.u8(b.charter.new_members ? 1 : 0);
+        w.u8(b.charter.leaving ? 1 : 0);
+        w.u8(b.charter.transferable ? 1 : 0);
+        w.varint(b.roles.size());
+        for (const auto& r : b.roles) {
+            w.u8(static_cast<std::uint8_t>(r.role));
+            w.text(r.address);
+        }
+        w.u8(b.frozen ? 1 : 0);
+        w.varint(b.frozen_at);
+        w.varint(b.deposits.size());
+        for (const auto& [a, x] : b.deposits) {
+            w.text(a);
+            w.amount(x);
+        }
+    }
+    w.varint(t.redemptions.size());
+    for (const auto& [id, r] : t.redemptions) {
+        w.hash(id);
+        w.hash(r.bank);
+        w.text(r.customer);
+        w.text(r.payee);
+        w.amount(r.amount);
+        w.varint(r.due);
+    }
+}
+
+namespace {
+bool flag(Reader& r, bool& out) {
+    std::uint8_t v = 0;
+    if (!r.u8(v) || v > 1) return false;
+    out = v == 1;
+    return true;
+}
+}  // namespace
+
+bool decode(Reader& r, BankTable& t, std::size_t max_text) {
+    t = BankTable{};
+    std::uint64_t n = 0;
+    if (!r.varint(n) || n > r.remaining()) return false;
+    for (std::uint64_t i = 0; i < n; ++i) {
+        Hash256 id{};
+        Bank b;
+        std::uint64_t count = 0, pass = 0, close = 0;
+        if (!r.hash(id) || !r.text(b.name, kMaxBankName) || !r.varint(b.registered) || !r.varint(count) || count > r.remaining())
+            return false;
+        for (std::uint64_t j = 0; j < count; ++j) {
+            Address a;
+            Amount x;
+            if (!r.text(a, max_text) || !r.amount(x)) return false;
+            b.owners.emplace_back(std::move(a), x);
+        }
+        if (!r.varint(pass) || !r.varint(close) || pass > 10000 || close > 10000 || !flag(r, b.charter.new_members) ||
+            !flag(r, b.charter.leaving) || !flag(r, b.charter.transferable) || !r.varint(count) || count > r.remaining())
+            return false;
+        b.charter.pass_bp = static_cast<std::uint32_t>(pass);
+        b.charter.close_bp = static_cast<std::uint32_t>(close);
+        for (std::uint64_t j = 0; j < count; ++j) {
+            std::uint8_t role = 0;
+            BankRoleAddress a;
+            if (!r.u8(role) || role < 1 || role > 2 || !r.text(a.address, max_text)) return false;
+            a.role = static_cast<BankRole>(role);
+            b.roles.push_back(std::move(a));
+        }
+        if (!flag(r, b.frozen) || !r.varint(b.frozen_at) || !r.varint(count) || count > r.remaining()) return false;
+        for (std::uint64_t j = 0; j < count; ++j) {
+            Address a;
+            Amount x;
+            if (!r.text(a, max_text) || !r.amount(x) || !b.deposits.emplace(std::move(a), x).second) return false;
+        }
+        if (!t.banks.emplace(id, std::move(b)).second) return false;
+    }
+    if (!r.varint(n) || n > r.remaining()) return false;
+    for (std::uint64_t i = 0; i < n; ++i) {
+        Hash256 id{};
+        Redemption x;
+        if (!r.hash(id) || !r.hash(x.bank) || !r.text(x.customer, max_text) || !r.text(x.payee, max_text) || !r.amount(x.amount) ||
+            !r.varint(x.due) || !t.redemptions.emplace(id, std::move(x)).second)
+            return false;
+    }
+    return true;
+}
+
+Hash256 banksRoot(const BankTable& t) {
+    if (t.empty()) return Hash256{};
+    Writer w;
+    w.text("primechain-next/finance-banks");
+    encode(w, t);
+    return sha3(w.data());
+}
+
+Hash256 financeRoot(const NoteTable& notes, const BankTable& banks) {
+    if (banks.empty()) return financeRoot(notes);
+    Writer w;
+    w.text("primechain-next/finance");
+    w.hash(financeRoot(notes));
+    w.hash(banksRoot(banks));
+    return sha3(w.data());
+}
+
+}  // namespace primechain::next

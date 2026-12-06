@@ -938,6 +938,54 @@ Code: `NoteTx` in `next/include/primechain_next/model.hpp`, the table in `notes.
   net the table becomes a journaled heavy member with an incremental root, and open notes get a bound
   (per issuer, or a deposit).
 
+### Banks, part 1: as built (2026-12-06)
+
+Code: `BankTx` in `next/include/primechain_next/model.hpp`, the table in `banks.hpp`, the rules in
+`next/src/engine_banks.cpp`; test `next_banks`. Agreed sketch: 2026-12-06 ("ok. lets do banks").
+
+- **One transaction, `BANK` (wire type 41), four kinds:** found, redeem, settle, reserve. The signer pays
+  the fee and uses its nonce sequence; at most parameter 8 waiting and per block. Applied after the notes.
+- **Found (`BANK_FOUND`):** founders with contributions (main-chain primes; they move to the first
+  operations address in the same transaction), at least one deposit and one operations address, an
+  optional name. The first founder signs and pays the fee; every other founder and every role address
+  co-signs (the wallet passes one file around; the last co-signer sends it). The contributions together
+  must reach parameter 83; an address has a role at one bank at most. Shares = contributions; the
+  charter is the agreed default for every bank (more than half passes, two thirds closes, new members at
+  book value, leaving with notice, shares not transferable). Bank ID = SHA3 over the signed founding.
+- **Waiting, then active:** deposits are refused until parameter 84 blocks after the founding block.
+  The reserve account is the keyless address `pcrs1_...` derived from the bank ID; nobody holds its key,
+  so only the chain pays out of it.
+- **Deposits:** a transfer of main-chain primes to an active bank's deposit address credits the sender
+  that much "deposit at bank X"; the primes are the bank's. A bank's own role addresses cannot deposit
+  with it; a transfer to a waiting or frozen bank's deposit address is refused.
+- **Redeem:** a customer turns in deposits and names any payee; a redemption is pending until settled,
+  due within parameter 50 blocks.
+- **Settle:** an operations address pays a redemption, exactly its amount, to the payee.
+- **Reserve:** an operations address moves primes into the reserve account.
+- **The deadline:** in the first block after a redemption's deadline the bank is frozen (no new
+  deposits) and the reserve account pays the payee what it holds, oldest deadline first; what it does
+  not reach stays owed, paid as the reserve refills or by the bank, which can still settle.
+- **State:** the banks and pending redemptions are committed with the notes by `finance_root` (zero
+  while there are neither notes nor banks) and by the state root; snapshots carry them.
+- **Follower query:** `BANKS_REQUEST` (type 66): one bank or all (paged), an address's deposits, the
+  pending redemptions. **Wallet:** `bank-found`, `bank-cosign`, `bank-redeem`, `bank-settle`,
+  `bank-reserve`, `banks`; depositing is `transfer` to the deposit address. **Explorer:** `bank ID`,
+  bank transactions in `block --full`.
+- **Different from the agreed design, for part 1 (open to change):**
+  - deposits are kept per customer in the bank's record, not as a "deposit at X" asset in the asset
+    ledger: they are not transferable, so nothing needs the ledger yet, and the wallet shows them with
+    `banks`;
+  - roles are deposit and operations; the cash role, `ACCOUNT_OPEN`, beneficiaries and deposits the
+    bank credits itself (cash, FX desk) come later;
+  - a frozen bank cannot be unfrozen yet, and the reserve account cannot be drawn by the bank: both
+    are Fed questions (below).
+- **Not yet:** interest on deposits, term offers (term deposits are M2 notes the bank issues), the
+  reserve ratio, owner votes and the charter's choices, the Fed fund and Fed shares, the prudential
+  ratios, the discount window, the FX desk.
+- **Fed questions found while building (2026-12-06), for the founder:** who unfreezes a frozen bank;
+  who covers what the reserve does not reach; when a bank may draw on its reserve account; whether the
+  Fed board may object to a bank during its waiting period.
+
 ### Public debt: note series (2026-11-27)
 
 **The founder's idea: an issuer writes a note to itself and investors buy in.** For a

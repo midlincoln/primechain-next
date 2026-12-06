@@ -103,6 +103,20 @@ come from the validator's ACCOUNT answer (not a proof); history from the followe
 
 The explorer shows one note with `note ID` and lists notes in `block H --full`.
 
+### Banks (M3 part 1, 2026-12-06)
+
+| Command | What it does |
+|---|---|
+| `bank-found --founders YOU:X[,ADDR:X...] --deposit ADDR --operations ADDR [--name N] --out FILE` | found a bank; the file goes to every other founder and role address |
+| `bank-cosign --file FILE` | co-sign a founding; the last co-signer sends it |
+| `transfer --to DEPOSIT_ADDRESS ...` | deposit at an active bank (main-chain primes) |
+| `bank-redeem --bank ID --amount X [--to PAYEE]` | turn in deposits; the bank pays PAYEE within parameter 50 blocks |
+| `bank-settle --bank ID --redemption ID --query PATH` | (operations key) pay a redemption |
+| `bank-reserve --bank ID --amount X` | (operations key) move primes into the reserve account |
+| `banks [--bank ID] [--key K \| --address A] --query PATH` | banks, your deposits, pending redemptions |
+
+The explorer shows one bank with `bank ID` and lists bank transactions in `block H --full`.
+
 ## The explorer: `primechain-next-explorer` (T1b, 2026-12-05)
 
 Every answer comes from your own follower's query socket (`--query PATH --network ID`, or `query` and

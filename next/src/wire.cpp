@@ -61,6 +61,7 @@ const std::vector<TypeInfo> kTypes = {
     {Type::RingReveal, "RING_REVEAL", kSubmission, LimitSource::RevealBytes, 0},
     {Type::RingWork, "RING_WORK", kSubmission, LimitSource::MiningMessageBytes, 0},
     {Type::Note, "NOTE", kSubmission, LimitSource::MessageBytes, 0},
+    {Type::Bank, "BANK", kSubmission, LimitSource::MessageBytes, 0},
     {Type::StatusRequest, "STATUS_REQUEST", kAll, LimitSource::Fixed, 0},
     {Type::Status, "STATUS", kAll, LimitSource::Fixed, kStatusBytes},
     {Type::SubmissionResult, "SUBMISSION_RESULT", kSubmission, LimitSource::Fixed, kResultBytes},
@@ -80,6 +81,7 @@ const std::vector<TypeInfo> kTypes = {
     {Type::QueryAnswer, "QUERY_ANSWER", kLocalQuery, LimitSource::Fixed, kQueryAnswerBytes},
     {Type::QueryRefused, "QUERY_REFUSED", kLocalQuery, LimitSource::Fixed, kQueryRefusedBytes},
     {Type::NotesRequest, "NOTES_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::BanksRequest, "BANKS_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
 };
 
 std::uint32_t clamp32(u128 v) { return v > 0xffffffffu ? 0xffffffffu : static_cast<std::uint32_t>(v); }
@@ -270,7 +272,8 @@ bool ourNetwork(const Message& m, const std::string& n) {
             else if constexpr (std::is_same_v<T, Hello>) return x.network_id == n;
             else if constexpr (std::is_same_v<T, RangeSubmission> || std::is_same_v<T, PrimeSubmission> ||
                                std::is_same_v<T, Transfer> || std::is_same_v<T, RingCommit> ||
-                               std::is_same_v<T, RingPayee> || std::is_same_v<T, RingWork> || std::is_same_v<T, NoteTx>)
+                               std::is_same_v<T, RingPayee> || std::is_same_v<T, RingWork> || std::is_same_v<T, NoteTx> ||
+                               std::is_same_v<T, BankTx>)
                 return x.network_id == n;
             else return true;  // no network ID inside (votes, requests, reveals, status)
         },
@@ -437,6 +440,7 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
     case Type::RingCommit: return decodeCanonical<RingCommit>(body, out, limits, error);
     case Type::RingPayee: return decodeCanonical<RingPayee>(body, out, limits, error);
     case Type::Note: return decodeCanonical<NoteTx>(body, out, limits, error);
+    case Type::Bank: return decodeCanonical<BankTx>(body, out, limits, error);
     case Type::RingReveal: return decodeCanonical<RingReveal>(body, out, limits, error);
     case Type::RingWork: {
         RingWork work;
@@ -550,7 +554,7 @@ Type typeOf(const Message& m) {
                                       Type::Transfer,  Type::Governance, Type::RingCommit,       Type::RingPayee,
                                       Type::RingReveal, Type::RingWork,  Type::StatusRequest,    Type::Status,
                                       Type::SubmissionResult, Type::Hello, Type::Auth, Type::AccountRequest,
-                                      Type::Account, Type::Note};
+                                      Type::Account, Type::Note, Type::Bank};
     static_assert(std::size(kOrder) == std::variant_size_v<Message>);
     return kOrder[m.index()];
 }

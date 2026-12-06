@@ -104,7 +104,7 @@ Bytes encodeTx(const Index::TxEntry& t) {
 bool decodeTx(const Bytes& payload, Index::TxEntry& t) {
     Reader r(payload, Limits{}.max_integer_bytes);
     std::uint8_t kind = 0;
-    if (!r.hash(t.hash) || !r.varint(t.height) || !r.u8(kind) || kind < 1 || kind > 6 || !r.varint(t.position) || !r.done())
+    if (!r.hash(t.hash) || !r.varint(t.height) || !r.u8(kind) || kind < 1 || kind > 7 || !r.varint(t.position) || !r.done())
         return false;
     t.kind = static_cast<query::ItemKind>(kind);
     return true;
@@ -531,6 +531,7 @@ bool Index::add(const Engine& engine, const Block& block, const std::optional<Ri
     for (std::size_t i = 0; i < block.ring_commits.size(); ++i) item(encode(block.ring_commits[i]), query::ItemKind::RingCommit, i);
     for (std::size_t i = 0; i < block.ring_payees.size(); ++i) item(encode(block.ring_payees[i]), query::ItemKind::RingPayee, i);
     for (std::size_t i = 0; i < block.notes.size(); ++i) item(encode(block.notes[i]), query::ItemKind::Note, i);  // M2
+    for (std::size_t i = 0; i < block.banks.size(); ++i) item(encode(block.banks[i]), query::ItemKind::Bank, i);  // M3
     if (batch)
         for (std::size_t i = 0; i < batch->reveals.size(); ++i) item(encode(batch->reveals[i]), query::ItemKind::RingReveal, i);
     // Events: the engine's report for this height, checked against the ledger before anything is written.

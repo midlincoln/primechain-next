@@ -38,6 +38,7 @@ int usage() {
                  "  latest [N]                 the last N blocks (10; at most 1,000)\n"
                  "  block H|HASH [--full]      one block; --full adds every range, transfer, vote, ring item and note\n"
                  "  note ID                    an open note (M2): issuer, holder, schedule, paid, overdue\n"
+                 "  bank ID                    a bank (M3): state, capital, owners, roles, deposits, redemptions\n"
                  "  prime P                    the block that closed with P, its provider and witness\n"
                  "  factor N                   the factorization of N from the divisors recorded on the chain\n"
                  "  pratt P                    the full Pratt certificate of P, checked before it is shown\n"
@@ -237,6 +238,9 @@ std::string transferJson(const Transfer& t) {
 }
 
 const char* noteKindText(NoteKind k) { return k == NoteKind::Issue ? "issue" : k == NoteKind::Endorse ? "endorse" : "pay"; }
+const char* bankKindText(BankKind k) {
+    return k == BankKind::Found ? "found" : k == BankKind::Redeem ? "redeem" : k == BankKind::Settle ? "settle" : "reserve";
+}
 
 std::string blockJson(const query::BlockAnswer& a, const Block& b) {
     std::ostringstream o;
@@ -274,6 +278,19 @@ std::string blockJson(const query::BlockAnswer& a, const Block& b) {
         for (std::size_t j = 0; j < n.schedule.size(); ++j)
             o << (j ? "," : "") << "{\"height\":" << n.schedule[j].height << ",\"amount\":" << js(n.schedule[j].amount) << "}";
         o << "]}";
+    }
+    o << "],\"bank_list\":[";  // M3
+    for (std::size_t i = 0; i < b.banks.size(); ++i) {
+        const BankTx& t = b.banks[i];
+        Amount money;
+        for (const auto& m : t.money) money = *money.add(m.amount);
+        for (const auto& f : t.founders)
+            for (const auto& m : f.contribution) money = *money.add(m.amount);
+        o << (i ? "," : "") << "{\"kind\":" << js(std::string(bankKindText(t.kind))) << ",\"bank\":"
+          << js(t.kind == BankKind::Found ? bankId(t) : t.bank) << ",\"signer\":" << js(t.signer) << ",\"money\":" << js(money);
+        if (t.kind == BankKind::Redeem) o << ",\"redemption\":" << js(redemptionId(t)) << ",\"amount\":" << js(t.amount) << ",\"payee\":" << js(t.payee);
+        if (t.kind == BankKind::Settle) o << ",\"redemption\":" << js(t.redemption);
+        o << "}";
     }
     o << "]";
     // The ring batch applied before the block (its reveals and ring works): its size and hash here;
@@ -327,6 +344,51 @@ int note() {
     return 0;
 }
 
+int bank() {
+    if (args.empty()) return usage();
+    Bytes raw;
+    query::BanksRequest q;
+    if (!unhex(args[0], raw) || raw.size() != 32) return usage();
+    std::copy(raw.begin(), raw.end(), q.bank.begin());
+    int rc = 0;
+    const auto a = askFor<query::BanksAnswer>(q, rc);
+    if (!a) return rc;
+    const auto& b = a->banks.at(0);
+    Amount capital;
+    for (const auto& [o, x] : b.owners) capital = *capital.add(x);
+    const std::string state = b.frozen ? "frozen" : b.active ? "active" : "waiting";
+    if (json()) {
+        std::cout << "{\"id\":" << js(b.id) << ",\"height\":" << a->height << ",\"name\":" << js(b.name) << ",\"registered\":" << b.registered
+                  << ",\"state\":" << js(state) << ",\"frozen_at\":" << b.frozen_at << ",\"capital\":" << js(capital)
+                  << ",\"deposits\":" << js(b.deposits) << ",\"customers\":" << b.customers << ",\"reserve_account\":" << js(b.reserve)
+                  << ",\"owners\":[";
+        for (std::size_t i = 0; i < b.owners.size(); ++i)
+            std::cout << (i ? "," : "") << "{\"address\":" << js(b.owners[i].first) << ",\"shares\":" << js(b.owners[i].second) << "}";
+        std::cout << "],\"roles\":[";
+        for (std::size_t i = 0; i < b.roles.size(); ++i)
+            std::cout << (i ? "," : "") << "{\"role\":" << js(std::string(b.roles[i].role == BankRole::Deposit ? "deposit" : "operations"))
+                      << ",\"address\":" << js(b.roles[i].address) << "}";
+        std::cout << "],\"redemptions\":[";
+        for (std::size_t i = 0; i < a->redemptions.size(); ++i) {
+            const auto& [id, r] = a->redemptions[i];
+            std::cout << (i ? "," : "") << "{\"id\":" << js(id) << ",\"payee\":" << js(r.payee) << ",\"amount\":" << js(r.amount)
+                      << ",\"due\":" << r.due << "}";
+        }
+        std::cout << "]}\n";
+        return 0;
+    }
+    std::cout << "bank       " << hex(b.id) << (b.name.empty() ? "" : "\nname       " + b.name) << "\nregistered height " << b.registered
+              << "\nstate      " << (b.frozen ? "FROZEN since height " + std::to_string(b.frozen_at) : state) << " at height " << a->height
+              << "\ncapital    " << primeText(capital) << " P\ndeposits   " << primeText(b.deposits) << " P from " << b.customers
+              << " customer(s)\nreserve    " << b.reserve << "\n";
+    for (const auto& [o, x] : b.owners) std::cout << "  owner " << o << ": " << primeText(x) << " P of shares\n";
+    for (const auto& r : b.roles) std::cout << "  " << (r.role == BankRole::Deposit ? "deposit to " : "operations ") << r.address << "\n";
+    for (const auto& [id, r] : a->redemptions)
+        std::cout << "  redemption " << hex(id).substr(0, 16) << ": " << primeText(r.amount) << " P to " << r.payee << ", due by height " << r.due
+                  << (r.due < a->height ? " (OVERDUE)" : "") << "\n";
+    return 0;
+}
+
 int block() {
     if (args.empty()) return usage();
     auto r = blockRequest(args[0]);
@@ -375,6 +437,21 @@ int block() {
         if (n.kind == NoteKind::Issue) std::cout << ": " << primeText(total) << " P in " << n.schedule.size() << " payment(s) to " << n.holder;
         if (n.kind == NoteKind::Endorse) std::cout << " to " << n.holder << (n.recourse ? " (with recourse)" : "");
         if (money != Amount{}) std::cout << (n.kind == NoteKind::Pay ? ", paid " : ", price ") << primeText(money) << " P";
+        std::cout << "\n";
+    }
+    for (const auto& t : b.banks) {  // M3
+        Amount money;
+        for (const auto& m : t.money) money = *money.add(m.amount);
+        std::cout << "  bank " << bankKindText(t.kind) << " " << hex(t.kind == BankKind::Found ? bankId(t) : t.bank).substr(0, 16) << " by "
+                  << t.signer;
+        if (t.kind == BankKind::Found) {
+            for (const auto& f : t.founders)
+                for (const auto& m : f.contribution) money = *money.add(m.amount);
+            std::cout << ": capital " << primeText(money) << " P from " << t.founders.size() << " founder(s)";
+        }
+        if (t.kind == BankKind::Redeem) std::cout << ": redeem " << primeText(t.amount) << " P to " << t.payee;
+        if (t.kind == BankKind::Settle) std::cout << ": paid " << primeText(money) << " P";
+        if (t.kind == BankKind::Reserve) std::cout << ": " << primeText(money) << " P to the reserve";
         std::cout << "\n";
     }
     for (const auto& k : b.new_keys) std::cout << "  new key  " << k.address << "\n";
@@ -835,6 +912,7 @@ int main(int argc, char** argv) {
         if (command == "latest") return latest();
         if (command == "block") return block();
         if (command == "note") return note();
+        if (command == "bank") return bank();
         if (command == "prime") return prime();
         if (command == "factor") return factor();
         if (command == "pratt") return pratt();

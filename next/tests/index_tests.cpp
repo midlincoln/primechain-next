@@ -357,6 +357,8 @@ void codecTest() {
         query::StatusRequest{},
         query::NotesRequest{"pcx-someone", Hash256{}, sha3(Bytes{9})},  // M2 (type 65)
         query::NotesRequest{"", sha3(Bytes{5}), Hash256{}},
+        query::BanksRequest{sha3(Bytes{7}), "pcx-someone", Hash256{}},  // M3 (type 66)
+        query::BanksRequest{Hash256{}, "", sha3(Bytes{8})},
     };
     const wire::Context local = query::queryContext(network);
     std::set<std::uint8_t> seen;
@@ -376,7 +378,7 @@ void codecTest() {
         require(wire::checkHeader(frame.data(), local, h) == wire::Refusal::None && h.type == static_cast<std::uint8_t>(type),
                 "the query socket accepts it from its header");
     }
-    require(seen.size() == 11, "every request type has a sample");
+    require(seen.size() == 12, "every request type has a sample");
     // Test 5 (codec): every query type (53-64) is refused from its header on every other side.
     for (std::uint8_t t = wire::kFirstQueryType; t <= wire::kLastQueryType; ++t) {
         const wire::TypeInfo* info = wire::typeInfo(t);
@@ -410,8 +412,23 @@ void codecTest() {
     notes.height = 77;
     notes.notes.push_back(query::NoteEntry{sha3(Bytes{6}), Note{"pcx-a", "pcx-b", {{80, Amount(5)}, {90, Amount(7)}}, Amount(3), 70, {"pcx-c"}}});
     notes.more = true;
+    query::BanksAnswer banks;  // M3
+    banks.height = 88;
+    query::BankEntry be;
+    be.id = sha3(Bytes{10});
+    be.name = "First";
+    be.registered = 40;
+    be.active = true;
+    be.owners = {{"pcx-a", Amount(2000)}, {"pcx-b", Amount(1000)}};
+    be.roles = {{BankRole::Deposit, "pcx-d"}, {BankRole::Operations, "pcx-o"}};
+    be.reserve = reserveAddress(be.id);
+    be.deposits = Amount(500);
+    be.customers = 1;
+    be.deposit = Amount(500);
+    banks.banks.push_back(be);
+    banks.redemptions.push_back(query::RedemptionEntry{sha3(Bytes{11}), Redemption{be.id, "pcx-c", "pcx-e", Amount(200), 95}});
     std::vector<query::Answer> answers = {query::Answer(pratt), query::Answer(query::LatestAnswer{}), query::Answer(query::StatusAnswer{}),
-                                          query::Answer(notes)};
+                                          query::Answer(notes), query::Answer(banks)};
     for (const auto& a : answers) {
         query::Answer back;
         std::string error;

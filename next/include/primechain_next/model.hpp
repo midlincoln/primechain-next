@@ -283,6 +283,68 @@ Hash256 noteId(const NoteTx& issue);         // sha3 over the issue's signing pa
 constexpr std::size_t kMaxNoteSchedule = 600;  // payments in one note (50 years of monthly coupons)
 constexpr std::size_t kMaxNoteMoney = 64;      // assets in one payment or price
 
+// M3 banks, part 1 (monetary-layer.md, "Onboarding a bank", "Deposits are notes"; agreed 2026-12-06). One
+// main-block transaction with four kinds:
+//   Found   - BANK_FOUND: founders (each with a contribution, moved to the bank's first operations address)
+//             and role addresses (deposit, operations); every founder and role address signs. The signer
+//             (the first founder) pays the fee and uses its nonce. Bank ID = bankId(this transaction).
+//   Redeem  - a customer turns in `amount` of its deposits at `bank`, to be paid to `payee` in primes by
+//             the bank within parameter 50 blocks.
+//   Settle  - an operations address of the bank pays `redemption` (exactly its amount) to its payee.
+//   Reserve - an operations address moves primes into the bank's reserve account (keyless).
+// Depositing is a transfer of main-chain primes to an active bank's deposit address (engine.cpp).
+enum class BankKind : std::uint8_t { Found = 1, Redeem = 2, Settle = 3, Reserve = 4 };
+enum class BankRole : std::uint8_t { Deposit = 1, Operations = 2 };
+
+struct BankFounder {
+    Address address;
+    std::vector<NoteMoney> contribution;  // main-chain primes, increasing asset order
+    bool operator==(const BankFounder&) const = default;
+};
+
+struct BankRoleAddress {
+    BankRole role{BankRole::Deposit};
+    Address address;
+    bool operator==(const BankRoleAddress&) const = default;
+};
+
+struct BankSignature {  // a co-signer of a Found: its key (optional once registered) and signature
+    Address address;
+    Bytes key;
+    Bytes signature;
+    bool operator==(const BankSignature&) const = default;
+};
+
+struct BankTx {
+    std::uint64_t version{kVersion1};
+    std::string network_id;
+    BankKind kind{BankKind::Found};
+    Address signer;
+    Hash256 bank{};                       // redeem, settle, reserve
+    std::string name;                     // found: optional, at most 64 bytes
+    std::vector<BankFounder> founders;    // found: the first is the signer
+    std::vector<BankRoleAddress> roles;   // found: at least one of each role, distinct addresses
+    Amount amount;                        // redeem
+    Address payee;                        // redeem
+    Hash256 redemption{};                 // settle
+    std::vector<NoteMoney> money;         // settle: the payment; reserve: what moves into the reserve
+    Integer fee_asset;
+    Amount fee;
+    std::uint64_t nonce{0};
+    Bytes public_key;                     // the signer's; optional once registered
+    Bytes signature;
+    std::vector<BankSignature> cosigners; // found: every other founder and role address, in address order
+    bool operator==(const BankTx&) const = default;
+};
+
+Bytes bankSigningPayload(const BankTx& tx);  // every field but the cosigners (all sign this)
+Bytes encode(const BankTx& tx);
+bool decode(const Bytes& data, BankTx& out, const Limits& limits, std::string& error);
+Hash256 bankId(const BankTx& found);         // sha3 over the found's signing payload
+Hash256 redemptionId(const BankTx& redeem);  // sha3 over the redeem's signing payload
+Address reserveAddress(const Hash256& bank); // the keyless reserve account: "pcrs1_" + 40 hex
+constexpr std::size_t kMaxBankFounders = 64, kMaxBankRoles = 64, kMaxBankName = 64;
+
 Hash256 certificateHash(std::uint64_t type, std::uint64_t version, const Bytes& certificate);
 Hash256 ringCommitment(const std::string& network_id, const Address& discoverer, const Bytes& salt,
                        const Hash256& certificate_hash);
@@ -318,6 +380,7 @@ struct Block {
     // M2: note transactions, applied after the ring payees. Encoded only when there are any, so blocks
     // without notes keep their encoding and hash.
     std::vector<NoteTx> notes;
+    std::vector<BankTx> banks;  // M3: after the notes; encoded only when there are any
 };
 
 Bytes rangeSigningPayload(const RangeSubmission& range);

@@ -63,8 +63,8 @@ so far. The rest is designed or planned.
 | 80 | **memo bytes per transfer, at most** (T1-0): checked against the value in force at submission and at inclusion; a waiting transfer whose memo a vote now refuses is dropped from the mempool. The fee does not depend on the memo | 64 (agreed 2026-11-30); 0 turns memos off; bounds 0 – 1,024 (the decoders' hard bound) | D16, engine table, `wire-format.md` |
 | 81 | **monetary notice** (blocks): the notice for changes of 1, 17, 19 and 25 (`monetary-layer.md`, "The Fed's reward numbers") | 10,000 (proposed 2026-11-30; recalibrate to about one week of blocks) | T2 |
 | 82 | **largest step of a reward vote**: one vote moves 1 or 17 by at most this share of its current value; one waiting change each | 25% (proposed 2026-11-30) | T2 |
-| 83 | **minimum capital of a new bank** (the founders' contributions together, checked at `BANK_FOUND`); applies to new registrations only | 1,000 P (proposed 2026-12-01, testnet) | monetary-layer, "Onboarding a bank" |
-| 84 | **waiting period of a registered bank** before it may take deposits, in blocks | 1,000 (proposed) | monetary-layer, "Onboarding a bank" |
+| 83 | **minimum capital of a new bank** (the founders' contributions together, checked at `BANK_FOUND`); applies to new registrations only | 1,000 P (agreed 2026-12-06, testnet; built, id 58) | monetary-layer, "Onboarding a bank" |
+| 84 | **waiting period of a registered bank** before it may take deposits, in blocks | 1,000 (agreed 2026-12-06; built, id 59) | monetary-layer, "Onboarding a bank" |
 | 85 | **net open currency position of a bank, at most**, as a share of its capital (FX desk) | 20% (agreed 2026-12-03) | monetary-layer, "The FX desk" |
 | 86 | **FX delivery deadline** (blocks): a bank fills a customer's locked `FX_TRADE` (`FX_FILL`), or settles a late or wrong payment, within this | 240 (about 30 minutes; proposed 2026-12-05) | monetary-layer, "FX details" |
 | 87 | **FX dispute window** (blocks): a customer's locked primes go to the bank this long after `FX_FILL`, unless disputed | 2,880 (about 6 hours; proposed 2026-12-05) | monetary-layer, "FX details" |
@@ -133,7 +133,7 @@ so far. The rest is designed or planned.
 | 47 | share of ring income on reserves paid to the bank (interest on reserves); the rest goes to the Fed fund | 90% (agreed 2026-12-01; the Fed keeps 10%) | monetary-layer |
 | 48 | proof interval for banks (fingerprint and total of customer balances), in blocks | 10,000 (to tune on the testnet) | monetary-layer |
 | 49 | Fed lending (the discount window): penalty rate (per 1,000 blocks), haircuts by kind of note, eligible notes, longest term, limit per bank in proportion to its Fed shares; lends only from the Fed fund | to be set (sketch agreed 2026-12-05) | monetary-layer, "The discount window" |
-| 50 | blocks a bank has to pay a withdrawal claim before the Fed pays and the bank is frozen | to be set | monetary-layer |
+| 50 | blocks a bank has to pay a redemption before its reserve account pays and the bank is frozen | 100 (agreed 2026-12-06; built, id 60) | monetary-layer, "Banks, part 1: as built" |
 | 51 | blocks a frozen bank has to fix the cause before wind-down | to be set | monetary-layer |
 | 52 | withdrawal claim deposit | to be set | monetary-layer |
 | 53 | minimum withdrawal claim | to be set | monetary-layer |

@@ -6,6 +6,7 @@
 #include "primechain_next/consensus_messages.hpp"
 #include "primechain_next/journal.hpp"
 #include "primechain_next/model.hpp"
+#include "primechain_next/banks.hpp"
 #include "primechain_next/notes.hpp"
 #include "primechain_next/parameters.hpp"
 #include "primechain_next/registry.hpp"
@@ -224,9 +225,10 @@ public:
     // counted here; included ones are not counted. Statistics of this process, not state.
     struct MempoolDrops {
         std::uint64_t ranges{0}, primes{0}, transfers{0}, governance{0}, ring_commits{0}, ring_payees{0},
-            ring_reveals{0}, ring_works{0}, notes{0};
+            ring_reveals{0}, ring_works{0}, notes{0}, banks{0};
         std::uint64_t total() const {
-            return ranges + primes + transfers + governance + ring_commits + ring_payees + ring_reveals + ring_works + notes;
+            return ranges + primes + transfers + governance + ring_commits + ring_payees + ring_reveals + ring_works + notes +
+                   banks;
         }
     };
     const MempoolDrops& mempoolDrops() const { return drops_; }
@@ -234,7 +236,8 @@ public:
     std::set<Hash256> mempoolHashes() const;
     std::size_t mempoolCount() const {
         return pending_.size() + pending_primes_.size() + pending_transfers_.size() + pending_governance_.size() +
-               pendingRingCount() + pending_works_.size() + pending_notes_.size();
+               pendingRingCount() + pending_works_.size() + pending_notes_.size() +
+               pending_banks_.size();
     }
 
     // M2 Notes, part 1 (engine_notes.cpp). Submission checks form, signatures, fee minimum and that the
@@ -243,6 +246,12 @@ public:
     bool submitNote(const NoteTx& note, std::string& error);
     const NoteTable& notes() const { return notes_; }  // the open notes (state)
     std::size_t pendingNoteCount() const { return pending_notes_.size(); }
+
+    // M3 banks, part 1 (engine_banks.cpp). As notes: form and signatures at submission, nonce, balances
+    // and the bank table at inclusion; at most [8] waiting.
+    bool submitBank(const BankTx& tx, std::string& error);
+    const BankTable& banks() const { return banks_; }  // the banks and pending redemptions (state)
+    std::size_t pendingBankCount() const { return pending_banks_.size(); }
 
     // Key registry: each key is stored once (in the block where it is first accepted).
     bool hasKey(const Address& address) const { return keys_.count(address) != 0; }
@@ -363,6 +372,13 @@ private:
     bool applyRingBatch(const RingBatch& batch, bool append, std::string& error, bool segments_checked = false);
     bool checkNoteForm(const NoteTx& n, std::string& error) const;  // M2
     bool applyNote(const NoteTx& n, std::string& error);
+    bool checkMoneyForm(const std::vector<NoteMoney>& money, std::string& error) const;  // M3
+    bool checkBankForm(const BankTx& b, std::string& error) const;
+    bool applyBank(const BankTx& b, std::string& error);
+    bool isOperations(const Hash256& bank, const Address& a) const;
+    bool checkDeposits(const Transfer& t, std::string& error) const;  // a transfer's outputs to deposit addresses
+    void creditDeposits(const Transfer& t);
+    void settleOverdueRedemptions();  // once per main block, after its transactions
     bool checkGovernanceForm(const GovernanceTx& tx, std::string& error) const;
     bool applyGovernance(const GovernanceTx& tx, std::string& error);
     bool isScheduled(const Hash256& proposal_id) const;
@@ -444,11 +460,13 @@ private:
     std::vector<RingReveal> pending_ring_reveals_;
     std::vector<NoteTx> pending_notes_, included_notes_;     // M2
     NoteTable notes_;                                         // M2: open notes (state; a light member, copied by dry runs)
+    std::vector<BankTx> pending_banks_, included_banks_;     // M3
+    BankTable banks_;                                         // M3: banks and pending redemptions (state; light, as notes_)
     // M2: financeRoot(notes_), recomputed only after the notes change (stateRoot and the header use it).
     // Not state. Before main net: make the table a journaled heavy member (b3.7 problem 1) and its root incremental.
     mutable std::optional<Hash256> finance_root_cache_;
     Hash256 cachedFinanceRoot() const {
-        if (!finance_root_cache_) finance_root_cache_ = financeRoot(notes_);
+        if (!finance_root_cache_) finance_root_cache_ = financeRoot(notes_, banks_);
         return *finance_root_cache_;
     }
     Hash256 open_batch_hash_{};                               // B3.6: the ring batch of the open block (zero: none)

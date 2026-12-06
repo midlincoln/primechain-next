@@ -79,6 +79,18 @@ int usage() {
                  "                                        sign a priced issue or endorsement as the holder, and send\n"
                  "  notes --query PATH --network ID [--key FILE | --address A | --note ID] [--after ID] [--json]\n"
                  "                                        open notes you issued, hold or answer for, with what is due\n"
+                 "  banks (M3, part 1; a deposit is a send to the bank's deposit address):\n"
+                 "  bank-found --network ID --connect HOST:PORT --key FILE --founders YOU:X[,ADDR:X...]\n"
+                 "           --deposit ADDR[,ADDR] --operations ADDR[,ADDR] [--name N] --out FILE [--fee X] [--yes]\n"
+                 "                                        found a bank; every founder and role address co-signs FILE\n"
+                 "  bank-cosign --network ID --connect HOST:PORT --key FILE --file FILE [--yes]\n"
+                 "                                        sign a founding; the last co-signer sends it\n"
+                 "  bank-redeem --network ID --connect HOST:PORT --key FILE --bank ID --amount X [--to PAYEE] [--yes]\n"
+                 "                                        turn in deposits; the bank pays PAYEE (default you) in primes\n"
+                 "  bank-settle --network ID --connect HOST:PORT --query PATH --key OPS --bank ID --redemption ID [--yes]\n"
+                 "  bank-reserve --network ID --connect HOST:PORT --key OPS --bank ID --amount X [--yes]\n"
+                 "  banks --query PATH --network ID [--bank ID] [--key FILE | --address A] [--after ID] [--json]\n"
+                 "                                        banks, your deposits, pending redemptions\n"
                  "  options: --passphrase-file FILE (mode 0600), else PRIMECHAIN_NEXT_WALLET_PASSPHRASE, else a\n"
                  "           prompt; --bind ADDR (the local address to connect from)\n";
     return 64;
@@ -1290,6 +1302,303 @@ int notesList() {
     return 0;
 }
 
+// ---------------------------------------------------------------- banks (M3, part 1)
+
+const char* bankKindName(BankKind k) {
+    switch (k) {
+    case BankKind::Found: return "found";
+    case BankKind::Redeem: return "redeem";
+    case BankKind::Settle: return "settle";
+    case BankKind::Reserve: return "reserve";
+    }
+    return "?";
+}
+
+void printBankTx(const BankTx& b, std::ostream& os) {
+    os << "  bank-" << bankKindName(b.kind) << " by " << b.signer << " (nonce " << b.nonce << ", fee " << primeText(b.fee) << " P in p"
+       << b.fee_asset.get_str() << ")\n";
+    if (b.kind == BankKind::Found) {
+        if (!b.name.empty()) os << "  name: " << b.name << "\n";
+        for (const auto& f : b.founders)
+            os << "  founder " << f.address << " puts in " << primeText(moneyTotal(f.contribution)) << " P (shares by contribution)\n";
+        for (const auto& r : b.roles)
+            os << "  " << (r.role == BankRole::Deposit ? "deposit address " : "operations address ") << r.address << "\n";
+        os << "  bank ID will be " << hex(bankId(b)) << "\n";
+        return;
+    }
+    os << "  bank " << hex(b.bank) << "\n";
+    if (b.kind == BankKind::Redeem) os << "  redeem " << primeText(b.amount) << " P of deposits, paid to " << b.payee << "\n";
+    if (b.kind == BankKind::Settle) os << "  pay redemption " << hex(b.redemption) << ": " << primeText(moneyTotal(b.money)) << " P\n";
+    if (b.kind == BankKind::Reserve) os << "  move " << primeText(moneyTotal(b.money)) << " P into the reserve account\n";
+}
+
+std::optional<query::BanksAnswer> askBanks(const query::BanksRequest& q, std::string& error) {
+    if (opt("query").empty()) { error = "needs --query PATH (the follower's query.sock)"; return std::nullopt; }
+    bool refused = false;
+    const auto ans = ask(opt("query"), opt("network"), q, error, refused);
+    const auto* a = ans ? std::get_if<query::BanksAnswer>(&*ans) : nullptr;
+    if (!a) {
+        if (error.empty()) error = "no answer";
+        return std::nullopt;
+    }
+    return *a;
+}
+
+// ADDR[,ADDR...]
+std::vector<Address> addressList(const std::string& text) {
+    std::vector<Address> out;
+    std::stringstream in(text);
+    std::string part;
+    while (std::getline(in, part, ','))
+        if (!part.empty()) out.push_back(part);
+    return out;
+}
+
+// Signs as the signer, records it in the sent log, then sends; a founding goes to --out for the co-signers.
+int finishBank(BankTx& b, const KeyPair& k, bool key_registered, Connection& conn, const std::string& what) {
+    std::string error;
+    if (!key_registered) b.public_key = k.public_key;
+    auto sig = signWithKey(k.secret_key, bankSigningPayload(b), error);
+    if (!sig) { std::cerr << what << ": " << error << "\n"; return 1; }
+    b.signature = *sig;
+    std::ostringstream rec;
+    rec << "tx " << hex(sha3(encode(b))) << " " << b.nonce << " " << static_cast<std::uint64_t>(std::time(nullptr)) << " bank-"
+        << bankKindName(b.kind) << " " << moneyTotal(b.money).str() << " " << b.fee_asset.get_str() << "\n";
+    if (b.kind == BankKind::Found && !b.cosigners.empty()) {
+        const std::string out = opt("out");
+        if (out.empty()) { std::cerr << what << ": a founding needs --out FILE (every founder and role address co-signs it)\n"; return 64; }
+        std::ofstream f(out, std::ios::trunc);
+        f << hex(encode(b)) << "\n";
+        if (!f.flush()) { std::cerr << what << ": cannot write " << out << "\n"; return 1; }
+        if (!appendSentLog(rec.str(), error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        std::cout << "signed; " << out << " goes to each co-signer in turn for bank-cosign:\n";
+        for (const auto& c : b.cosigners) std::cout << "  " << c.address << "\n";
+        std::cout << "the last one sends it; the bank ID will be " << hex(bankId(b)) << "\n";
+        return 0;
+    }
+    if (!appendSentLog(rec.str(), error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+    const std::string hash = hex(sha3(encode(b)));
+    const auto r = conn.submit(b, 10, error);
+    if (!r) { std::cerr << what << ": " << error << " (kept as pending)\n"; return 1; }
+    std::cout << "nonce " << b.nonce << " " << hash << ": " << resultName(r->code) << (r->reason.empty() ? "" : " (" + r->reason + ")");
+    if (b.kind == BankKind::Found) std::cout << "\nbank ID " << hex(bankId(b));
+    if (b.kind == BankKind::Redeem) std::cout << "\nredemption ID " << hex(redemptionId(b));
+    std::cout << std::endl;
+    if (r->code != wire::ResultCode::Accepted) {
+        appendSentLog("forget " + hash + "\n", error);
+        return 1;
+    }
+    return 0;
+}
+
+int bankCommand(BankKind kind) {
+    const std::string what = std::string("bank-") + bankKindName(kind);
+    std::string error;
+    KeyPair k;
+    if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+    const Address me = addressOfKey(k.public_key);
+    Amount fee;
+    if (!feeArg(fee, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
+    Connection conn(opt("network"));
+    if (!connect(conn, error)) { std::cerr << what << ": " << error << "\n"; return 2; }
+    const auto a = conn.account(me, 10, error);
+    if (!a) { std::cerr << what << ": " << error << "\n"; return 2; }
+    BankTx b;
+    b.network_id = opt("network");
+    b.kind = kind;
+    b.signer = me;
+    b.fee = fee;
+    b.nonce = freeNonces(*a, readSentLog(), 1).at(0);
+    if (kind != BankKind::Found && !hashArg("bank", b.bank, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
+    Integer ignored;
+    switch (kind) {
+    case BankKind::Found: {
+        // --founders ADDR:X[,ADDR:X...]: the first is you; each contribution is planned from that founder's holdings.
+        b.name = opt("name");
+        std::stringstream in(opt("founders"));
+        std::string part;
+        while (std::getline(in, part, ',')) {
+            const auto colon = part.rfind(':');
+            BankFounder f;
+            Amount x;
+            if (colon == std::string::npos || !parseAmount(part.substr(colon + 1), x, error) || x == Amount(0)) {
+                std::cerr << what << ": --founders ADDR:X[,ADDR:X...], got " << part << "\n";
+                return 64;
+            }
+            f.address = part.substr(0, colon);
+            const auto fa = conn.account(f.address, 10, error);
+            if (!fa) { std::cerr << what << ": " << error << "\n"; return 2; }
+            // The first founder (you) pays the fee too: planned together, so one holding is not counted twice.
+            const bool mine = b.founders.empty();
+            if (!planMoney(*fa, x, mine ? fee : Amount(0), f.contribution, mine ? b.fee_asset : ignored, error)) {
+                std::cerr << what << ": " << f.address << ": " << error << "\n";
+                return 1;
+            }
+            b.founders.push_back(std::move(f));
+        }
+        if (b.founders.empty() || b.founders.front().address != me) {
+            std::cerr << what << ": --founders must start with you (" << me << ")\n";
+            return 64;
+        }
+        for (const auto& d : addressList(opt("deposit"))) b.roles.push_back({BankRole::Deposit, d});
+        for (const auto& o : addressList(opt("operations"))) b.roles.push_back({BankRole::Operations, o});
+        for (const auto& c : bankFoundCosigners(b)) {  // keys of co-signers not yet registered are added as they sign
+            BankSignature sg;
+            sg.address = c;
+            b.cosigners.push_back(sg);
+        }
+        break;
+    }
+    case BankKind::Redeem:
+        if (!parseAmount(opt("amount"), b.amount, error) || b.amount == Amount(0)) { std::cerr << what << ": --amount X is needed\n"; return 64; }
+        b.payee = opt("to").empty() ? me : opt("to");
+        if (!planMoney(*a, Amount(0), fee, b.money, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        break;
+    case BankKind::Settle: {
+        if (!hashArg("redemption", b.redemption, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
+        query::BanksRequest q;
+        q.bank = b.bank;
+        const auto ans = askBanks(q, error);
+        if (!ans) { std::cerr << what << ": " << error << "\n"; return 2; }
+        const query::RedemptionEntry* r = nullptr;
+        for (const auto& e : ans->redemptions)
+            if (e.id == b.redemption) r = &e;
+        if (!r) { std::cerr << what << ": no pending redemption " << hex(b.redemption) << " at this bank\n"; return 1; }
+        std::cout << "  owed to " << r->redemption.payee << ": " << primeText(r->redemption.amount) << " P, due by height "
+                  << r->redemption.due << "\n";
+        if (!planMoney(*a, r->redemption.amount, fee, b.money, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        break;
+    }
+    case BankKind::Reserve: {
+        Amount x;
+        if (!parseAmount(opt("amount"), x, error) || x == Amount(0)) { std::cerr << what << ": --amount X is needed\n"; return 64; }
+        if (!planMoney(*a, x, fee, b.money, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        break;
+    }
+    }
+    std::cout << what << ":\n";
+    printBankTx(b, std::cout);
+    if (!confirm(what)) return 1;
+    return finishBank(b, k, a->key_registered, conn, what);
+}
+
+// A co-signer of a founding signs the file; the last one sends it.
+int bankCosign() {
+    std::string error;
+    KeyPair k;
+    if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << "bank-cosign: " << error << "\n"; return 1; }
+    const std::string file = opt("file");
+    std::ifstream f(file);
+    std::string text;
+    std::getline(f, text);
+    Bytes raw;
+    BankTx b;
+    if (!unhex(text, raw) || !decode(raw, b, Limits{}, error)) { std::cerr << "bank-cosign: " << file << ": " << error << "\n"; return 1; }
+    const Address me = addressOfKey(k.public_key);
+    BankSignature* slot = nullptr;
+    for (auto& c : b.cosigners)
+        if (c.address == me) slot = &c;
+    if (b.kind != BankKind::Found || !slot) { std::cerr << "bank-cosign: " << me << " is not a co-signer of this founding\n"; return 1; }
+    if (!slot->signature.empty()) { std::cerr << "bank-cosign: already signed by " << me << "\n"; return 1; }
+    const Bytes payload = bankSigningPayload(b);
+    if (!b.public_key.empty() && !verifyWithKey(b.public_key, payload, b.signature)) {
+        std::cerr << "bank-cosign: the first founder's signature does not verify\n";
+        return 1;
+    }
+    Connection conn(opt("network"));
+    if (!connect(conn, error)) { std::cerr << "bank-cosign: " << error << "\n"; return 2; }
+    const auto a = conn.account(me, 10, error);
+    if (!a) { std::cerr << "bank-cosign: " << error << "\n"; return 2; }
+    std::cout << "bank-cosign: you sign this founding";
+    for (const auto& fd : b.founders)
+        if (fd.address == me) std::cout << " and put in " << primeText(moneyTotal(fd.contribution)) << " P";
+    std::cout << ":\n";
+    printBankTx(b, std::cout);
+    if (!confirm("bank-cosign")) return 1;
+    if (!a->key_registered) slot->key = k.public_key;
+    auto sig = signWithKey(k.secret_key, payload, error);
+    if (!sig) { std::cerr << "bank-cosign: " << error << "\n"; return 1; }
+    slot->signature = *sig;
+    std::size_t missing = 0;
+    for (const auto& c : b.cosigners) missing += c.signature.empty() ? 1 : 0;
+    if (missing > 0) {
+        std::ofstream o(file, std::ios::trunc);
+        o << hex(encode(b)) << "\n";
+        if (!o.flush()) { std::cerr << "bank-cosign: cannot write " << file << "\n"; return 1; }
+        std::cout << "signed; " << missing << " co-signature(s) still missing:\n";
+        for (const auto& c : b.cosigners)
+            if (c.signature.empty()) std::cout << "  " << c.address << "\n";
+        return 0;
+    }
+    const auto r = conn.submit(b, 10, error);
+    if (!r) { std::cerr << "bank-cosign: " << error << "\n"; return 1; }
+    std::cout << hex(sha3(encode(b))) << ": " << resultName(r->code) << (r->reason.empty() ? "" : " (" + r->reason + ")") << "\nbank ID "
+              << hex(bankId(b)) << std::endl;
+    return r->code == wire::ResultCode::Accepted ? 0 : 1;
+}
+
+int banksList() {
+    std::string error;
+    query::BanksRequest q;
+    if (!opt("bank").empty() && !hashArg("bank", q.bank, error)) { std::cerr << "banks: " << error << "\n"; return 64; }
+    if (!opt("key").empty() || !opt("address").empty()) {
+        q.address = addressArg(error);
+        if (q.address.empty()) { std::cerr << "banks: " << error << "\n"; return 64; }
+    }
+    if (!opt("after").empty() && !hashArg("after", q.after, error)) { std::cerr << "banks: " << error << "\n"; return 64; }
+    const auto a = askBanks(q, error);
+    if (!a) { std::cerr << "banks: " << error << "\n"; return 2; }
+    const bool json = flag("json");
+    if (json) std::cout << "{\"height\":" << a->height << ",\"banks\":[";
+    else std::cout << "height " << a->height << ": " << a->banks.size() << " bank(s)\n";
+    bool first = true;
+    for (const auto& b : a->banks) {
+        Amount capital;
+        for (const auto& [o, x] : b.owners) capital = *capital.add(x);
+        if (json) {
+            std::cout << (first ? "" : ",") << "{\"id\":\"" << hex(b.id) << "\",\"name\":" << jsonText(b.name) << ",\"registered\":"
+                      << b.registered << ",\"active\":" << (b.active ? "true" : "false") << ",\"frozen\":" << (b.frozen ? "true" : "false")
+                      << ",\"capital\":\"" << primeText(capital) << "\",\"deposits\":\"" << primeText(b.deposits)
+                      << "\",\"customers\":" << b.customers << ",\"reserve_account\":\"" << b.reserve << "\"";
+            if (!q.address.empty()) std::cout << ",\"your_deposit\":\"" << primeText(b.deposit) << "\"";
+            std::cout << ",\"roles\":[";
+            for (std::size_t i = 0; i < b.roles.size(); ++i)
+                std::cout << (i ? "," : "") << "{\"role\":\"" << (b.roles[i].role == BankRole::Deposit ? "deposit" : "operations")
+                          << "\",\"address\":\"" << b.roles[i].address << "\"}";
+            std::cout << "]}";
+        } else {
+            std::cout << "bank " << hex(b.id) << (b.name.empty() ? "" : " \"" + b.name + "\"") << "\n"
+                      << "  " << (b.frozen ? "FROZEN since height " + std::to_string(b.frozen_at) : b.active ? std::string("active") : std::string("waiting (parameter 84)"))
+                      << ", registered at height " << b.registered << "\n"
+                      << "  capital " << primeText(capital) << " P from " << b.owners.size() << " owner(s); deposits "
+                      << primeText(b.deposits) << " P from " << b.customers << " customer(s)\n";
+            for (const auto& r : b.roles)
+                std::cout << "  " << (r.role == BankRole::Deposit ? "deposit to: " : "operations: ") << r.address << "\n";
+            std::cout << "  reserve account: " << b.reserve << "\n";
+            if (!q.address.empty()) std::cout << "  your deposits: " << primeText(b.deposit) << " P\n";
+        }
+        first = false;
+    }
+    if (json) {
+        std::cout << "],\"redemptions\":[";
+        for (std::size_t i = 0; i < a->redemptions.size(); ++i) {
+            const auto& e = a->redemptions[i];
+            std::cout << (i ? "," : "") << "{\"id\":\"" << hex(e.id) << "\",\"bank\":\"" << hex(e.redemption.bank) << "\",\"customer\":\""
+                      << e.redemption.customer << "\",\"payee\":\"" << e.redemption.payee << "\",\"amount\":\""
+                      << primeText(e.redemption.amount) << "\",\"due\":" << e.redemption.due
+                      << ",\"overdue\":" << (e.redemption.due < a->height ? "true" : "false") << "}";
+        }
+        std::cout << "],\"more\":" << (a->more ? "true" : "false") << "}\n";
+        return 0;
+    }
+    for (const auto& e : a->redemptions)
+        std::cout << "redemption " << hex(e.id) << ": " << primeText(e.redemption.amount) << " P to " << e.redemption.payee
+                  << ", due by height " << e.redemption.due << (e.redemption.due < a->height ? " (OVERDUE: paid from the reserve)" : "")
+                  << "\n";
+    if (a->more) std::cout << "more: banks --after " << hex(a->banks.back().id) << "\n";
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1328,6 +1637,7 @@ int main(int argc, char** argv) {
             std::cout << addressOfKey(pub) << "\n";
             return 0;
         }
+        if (command == "banks") return banksList();
         if (command == "notes") {
             if (opt("query").empty() || opt("network").empty()) {
                 std::cerr << "notes: needs --query PATH (the follower's query.sock) and --network ID\n";
@@ -1356,6 +1666,11 @@ int main(int argc, char** argv) {
         if (command == "note-endorse") return noteCommand(NoteKind::Endorse);
         if (command == "note-pay") return noteCommand(NoteKind::Pay);
         if (command == "note-cosign") return noteCosign();
+        if (command == "bank-found") return bankCommand(BankKind::Found);
+        if (command == "bank-redeem") return bankCommand(BankKind::Redeem);
+        if (command == "bank-settle") return bankCommand(BankKind::Settle);
+        if (command == "bank-reserve") return bankCommand(BankKind::Reserve);
+        if (command == "bank-cosign") return bankCosign();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
         return 2;

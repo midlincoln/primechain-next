@@ -380,6 +380,7 @@ if(PRIMECHAIN_BUILD_NEXT)
         next/src/keys.cpp
         next/src/checkpoint.cpp
         next/src/notes.cpp
+        next/src/banks.cpp
         next/src/mining.cpp
     )
     # T1b: hybrid keys call ML-DSA-65 key generation from a seed directly.
@@ -393,6 +394,7 @@ if(PRIMECHAIN_BUILD_NEXT)
         next/src/engine.cpp
         next/src/engine_rings.cpp
         next/src/engine_notes.cpp
+        next/src/engine_banks.cpp
         next/src/engine_mining.cpp
         next/src/registry.cpp
         next/src/store.cpp
@@ -423,6 +425,7 @@ if(PRIMECHAIN_BUILD_NEXT)
     add_test(NAME next_transfers COMMAND primechain-next-tests transfers)
     add_test(NAME next_keys COMMAND primechain-next-tests keys)
     add_test(NAME next_notes COMMAND primechain-next-tests notes)
+    add_test(NAME next_banks COMMAND primechain-next-tests banks)
     add_test(NAME next_persistence COMMAND primechain-next-tests persistence)
     add_test(NAME next_parameters COMMAND primechain-next-tests parameters)
     add_test(NAME next_generated_chain COMMAND primechain-next-tests chain 20000)

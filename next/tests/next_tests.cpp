@@ -1422,6 +1422,244 @@ NoteTx makeNote(const Engine& e, const Miner& signer, NoteKind kind, std::uint64
     return n;
 }
 
+// M3: an unsigned bank transaction; signBank signs it as `signer` and, for a founding, as every co-signer.
+BankTx makeBank(const Engine& e, const Miner& signer, BankKind kind, std::uint64_t nonce, const Integer& fee_asset) {
+    BankTx b;
+    b.network_id = e.policy().network_id;
+    b.kind = kind;
+    b.signer = signer.address;
+    b.fee_asset = fee_asset;
+    b.fee = Amount(1);
+    b.nonce = nonce;
+    return b;
+}
+
+void signBank(const Engine& e, BankTx& b, const Miner& signer, const std::vector<const Miner*>& all) {
+    if (!e.hasKey(signer.address)) b.public_key = signer.key.public_key;
+    b.cosigners.clear();
+    for (const auto& a : bankFoundCosigners(b)) {
+        BankSignature s;
+        s.address = a;
+        for (const Miner* m : all)
+            if (m->address == a && !e.hasKey(a)) s.key = m->key.public_key;
+        b.cosigners.push_back(s);
+    }
+    const Bytes payload = bankSigningPayload(b);
+    b.signature = sign(signer, payload);
+    for (auto& s : b.cosigners)
+        for (const Miner* m : all)
+            if (m->address == s.address) s.signature = sign(*m, payload);
+}
+
+void banksTests() {
+    namespace fs = std::filesystem;
+    std::string tmpl = (fs::temp_directory_path() / "pcnext-banks-XXXXXX").string();
+    require(mkdtemp(tmpl.data()) != nullptr, "temp dir");
+    const std::string dir = tmpl + "/chain";
+    Policy policy;
+    policy.epoch_length = 1000;  // no distribution during these checks
+    policy.snapshot_interval = 4;
+    policy.parameters[pid(Param::BankMinCapital)] = 3000;  // 3,000u for the test
+    policy.parameters[pid(Param::BankWaiting)] = 3;
+    policy.parameters[pid(Param::RedeemDeadline)] = 2;
+    // Founders F1, F2 (miners, so they hold primes); the bank's deposit and operations keys; customers C1, C2.
+    const std::vector<Miner> miners{newMiner(), newMiner(), newMiner()};
+    const Miner &F1 = miners[0], &F2 = miners[1], &C1 = miners[2];
+    const Miner D = newMiner(), O = newMiner(), C2 = newMiner();
+    const std::vector<const Miner*> everyone{&F1, &F2, &C1, &D, &O, &C2};
+    std::string error;
+    auto opened = Engine::open(dir, policy, Genesis{}, error);
+    require(opened.has_value(), "store: " + error);
+    Engine& e = *opened;
+    mineTo(e, 200, miners);
+    const Integer a = assetWith(e, F1, 10000), b = assetWith(e, F2, 10000), c = assetWith(e, C1, 10000);
+    require(e.banks().empty() && e.blocks().back().header.finance_root == Hash256{}, "no banks: finance_root is zero");
+
+    // 1. Founding: F1 puts in 2,000u, F2 1,000u (capital 3,000u = parameter 83); D takes deposits, O operates.
+    BankTx found = makeBank(e, F1, BankKind::Found, 1, a);
+    found.name = "First Test Bank";
+    found.founders = {{F1.address, {{a, Amount(2000)}}}, {F2.address, {{b, Amount(1000)}}}};
+    found.roles = {{BankRole::Deposit, D.address}, {BankRole::Operations, O.address}};
+    signBank(e, found, F1, everyone);
+    {
+        BankTx bad = found;
+        bad.cosigners.pop_back();
+        require(!e.submitBank(bad, error) && error == "every founder and role address must sign", "all must sign: " + error);
+        bad = found;
+        bad.cosigners.back().signature = bad.cosigners.front().signature;
+        require(!e.submitBank(bad, error), "a wrong co-signature is refused");
+        bad = found;
+        bad.roles = {{BankRole::Deposit, D.address}};
+        signBank(e, bad, F1, everyone);
+        require(!e.submitBank(bad, error) && error == "a bank needs a deposit address and an operations address", "roles: " + error);
+        bad = found;
+        bad.founders[1].contribution = {{b, Amount(999)}};  // 2,999u < 3,000u: refused at inclusion
+        signBank(e, bad, F1, everyone);
+        require(e.submitBank(bad, error), "form ok: " + error);
+        mineOne(e, miners);
+        require(e.banks().empty() && e.nonce(F1.address) == 0, "capital below parameter 83 is refused at inclusion");
+    }
+    const Amount o_a = e.balance(O.address, a), o_b = e.balance(O.address, b);
+    require(e.submitBank(found, error), "found: " + error);
+    mineOne(e, miners);
+    const Hash256 id = bankId(found);
+    require(e.banks().banks.count(id) == 1, "the bank is registered");
+    const Bank& bank = e.banks().banks.at(id);
+    require(bank.registered == e.height() && bank.owners.size() == 2 && bank.owners[0].second == Amount(2000) &&
+                bank.owners[1].second == Amount(1000) && !bank.frozen && bank.name == "First Test Bank",
+            "owners hold shares by contribution");
+    {
+        std::map<Integer, Amount> want{{a, o_a}, {b, o_b}};  // a and b may be the same prime
+        want[a] = *want[a].add(Amount(2000));
+        want[b] = *want[b].add(Amount(1000));
+        for (const auto& [x, amount] : want)
+            require(e.balance(O.address, x) == amount, "the contributions went to the operations address: p" + x.get_str() + " " +
+                                                           e.balance(O.address, x).str() + ", want " + amount.str());
+    }
+    require(e.blocks().back().header.finance_root == financeRoot(e.notes(), e.banks()) &&
+                e.blocks().back().header.finance_root != Hash256{},
+            "finance_root commits to the banks");
+    {
+        BankTx again = found;  // the same role addresses cannot found a second bank
+        again.nonce = 2;
+        again.name = "Second";
+        signBank(e, again, F1, everyone);
+        require(e.submitBank(again, error), "form ok: " + error);
+        mineOne(e, miners);
+        require(e.banks().banks.size() == 1, "a role address belongs to one bank");
+    }
+
+    // 2. Waiting period: deposits are refused until registered + parameter 84.
+    std::uint64_t c1_nonce = e.nonce(C1.address);
+    {
+        const std::uint64_t active_at = bank.registered + 3;
+        if (e.height() + 1 < active_at) {
+            require(e.submitTransfer(makeTransfer(e, C1, {{c, Amount(501)}}, {{c, Amount(500), D.address}}, c, 1, c1_nonce + 1), error), "queued");
+            mineOne(e, miners);
+            require(e.nonce(C1.address) == c1_nonce, "a deposit before the waiting period ends is refused");
+        }
+        while (e.height() + 1 < active_at) mineOne(e, miners);
+    }
+
+    // 3. Deposits: C1 pays 500u to the deposit address and holds 500u of deposits at the bank.
+    const Amount d_before = e.balance(D.address, c);
+    require(e.submitTransfer(makeTransfer(e, C1, {{c, Amount(501)}}, {{c, Amount(500), D.address}}, c, 1, ++c1_nonce), error), "deposit: " + error);
+    mineOne(e, miners);
+    require(e.nonce(C1.address) == c1_nonce, "the deposit is included");
+    require(e.banks().banks.at(id).deposits.at(C1.address) == Amount(500) && e.balance(D.address, c) == *d_before.add(Amount(500)),
+            "500u of deposits; the primes are the bank's");
+
+    // 4. Redeem and settle: C1 redeems 200u to C2; the bank pays from O.
+    BankTx redeem = makeBank(e, C1, BankKind::Redeem, ++c1_nonce, c);
+    redeem.bank = id;
+    redeem.amount = Amount(200);
+    redeem.payee = C2.address;
+    signBank(e, redeem, C1, everyone);
+    {
+        BankTx too_much = redeem;
+        too_much.amount = Amount(501);
+        signBank(e, too_much, C1, everyone);
+        require(e.submitBank(too_much, error), "form ok");
+        mineOne(e, miners);
+        require(e.nonce(C1.address) == c1_nonce - 1, "redeeming more than one holds is refused");
+    }
+    require(e.submitBank(redeem, error), "redeem: " + error);
+    mineOne(e, miners);
+    const Hash256 rid = redemptionId(redeem);
+    require(e.banks().redemptions.count(rid) && e.banks().banks.at(id).deposits.at(C1.address) == Amount(300),
+            "the redemption is pending; 300u of deposits left");
+    const Amount c2_before = e.balance(C2.address, a);
+    BankTx settle = makeBank(e, O, BankKind::Settle, 1, a);
+    settle.bank = id;
+    settle.redemption = rid;
+    settle.money = {{a, Amount(199)}};
+    signBank(e, settle, O, everyone);
+    require(e.submitBank(settle, error), "form ok");
+    mineOne(e, miners);
+    require(e.banks().redemptions.count(rid) && e.nonce(O.address) == 0, "a settlement pays exactly what is owed");
+    settle.money = {{a, Amount(200)}};
+    signBank(e, settle, O, everyone);
+    require(e.submitBank(settle, error), "settle: " + error);
+    mineOne(e, miners);
+    require(!e.banks().redemptions.count(rid) && e.balance(C2.address, a) == *c2_before.add(Amount(200)), "C2 was paid 200u");
+
+    // 5. Reserve: O moves 150u into the reserve account; only the chain pays out of it.
+    BankTx reserve = makeBank(e, O, BankKind::Reserve, 2, a);
+    reserve.bank = id;
+    reserve.money = {{a, Amount(150)}};
+    signBank(e, reserve, O, everyone);
+    require(e.submitBank(reserve, error), "reserve: " + error);
+    mineOne(e, miners);
+    require(e.balance(reserveAddress(id), a) == Amount(150), "150u in the reserve account");
+
+    // 6. Overdue: C1 redeems 300u to C2; the bank does not pay; after parameter 50 blocks the bank is frozen and
+    // the reserve pays what it holds (150u); 150u stays owed.
+    BankTx late = makeBank(e, C1, BankKind::Redeem, ++c1_nonce, c);
+    late.bank = id;
+    late.amount = Amount(300);
+    late.payee = C2.address;
+    signBank(e, late, C1, everyone);
+    require(e.submitBank(late, error), "redeem: " + error);
+    mineOne(e, miners);
+    const Hash256 lid = redemptionId(late);
+    const std::uint64_t due = e.banks().redemptions.at(lid).due;
+    require(due == e.height() + 2 && !e.banks().banks.at(id).deposits.count(C1.address), "due in parameter 50 blocks; no deposits left");
+    const Amount c2_mid = e.balance(C2.address, a);
+    while (e.height() < due) mineOne(e, miners);
+    require(!e.banks().banks.at(id).frozen, "not frozen within the deadline");
+    mineOne(e, miners);
+    require(e.banks().banks.at(id).frozen && e.banks().banks.at(id).frozen_at == e.height(), "frozen after the deadline");
+    require(e.balance(C2.address, a) == *c2_mid.add(Amount(150)) && e.balance(reserveAddress(id), a) == Amount{},
+            "the reserve paid what it held");
+    require(e.banks().redemptions.at(lid).amount == Amount(150), "150u stays owed");
+    {
+        const std::uint64_t n = e.nonce(C1.address);
+        require(e.submitTransfer(makeTransfer(e, C1, {{c, Amount(11)}}, {{c, Amount(10), D.address}}, c, 1, n + 1), error), "queued");
+        mineOne(e, miners);
+        require(e.nonce(C1.address) == n, "a frozen bank takes no deposits");
+    }
+    // The bank can still pay what it owes.
+    settle = makeBank(e, O, BankKind::Settle, 3, a);
+    settle.bank = id;
+    settle.redemption = lid;
+    settle.money = {{a, Amount(150)}};
+    signBank(e, settle, O, everyone);
+    require(e.submitBank(settle, error), "settle: " + error);
+    mineOne(e, miners);
+    require(e.banks().redemptions.empty() && e.balance(C2.address, a) == *c2_mid.add(Amount(300)), "a frozen bank settles the rest");
+
+    // 7. Encodings, replay and reopening.
+    {
+        for (const BankTx* t : {&found, &redeem, &settle, &reserve}) {
+            BankTx back;
+            require(decode(encode(*t), back, policy.limits, error) && back == *t, "bank transaction round trip: " + error);
+            Bytes longer = encode(*t);
+            longer.push_back(0);
+            require(!decode(longer, back, policy.limits, error), "trailing bytes refused");
+        }
+    }
+    const Hash256 root = e.stateRoot();
+    const BankTable table = e.banks();
+    {
+        std::vector<Block> all;
+        for (std::uint64_t h = 1; h <= e.height(); ++h) {
+            Bytes raw;
+            std::optional<Bytes> ring;
+            Block blk;
+            require(e.storedHeight(h, raw, ring, error) && decode(raw, blk, policy.limits, error), "stored block: " + error);
+            all.push_back(blk);
+        }
+        auto replayed = Engine::replay(policy, all, error);
+        require(replayed && replayed->stateRoot() == root && replayed->banks() == table, "replay reproduces the banks: " + error);
+    }
+    opened.reset();
+    auto again = Engine::open(dir, policy, Genesis{}, error);
+    require(again && again->stateRoot() == root && again->banks() == table, "reopening (snapshot and replay) keeps the banks: " + error);
+    fs::remove_all(tmpl);
+    std::cout << "banks: founding, waiting period, deposits, redemption and settlement, reserve, deadline freeze and reserve "
+                 "payment, encodings, replay and reopening ok\n";
+}
+
 void notesTests() {
     namespace fs = std::filesystem;
     std::string tmpl = (fs::temp_directory_path() / "pcnext-notes-XXXXXX").string();
@@ -1598,6 +1836,7 @@ int main(int argc, char** argv) {
         else if (mode == "memo") memoTests();
         else if (mode == "keys") keysTests();
         else if (mode == "notes") notesTests();
+        else if (mode == "banks") banksTests();
         else throw std::runtime_error("usage: primechain-next-tests codec|engine|transfers|persistence|parameters|chain|caps|memo [limit]");
         return 0;
     } catch (const std::exception& e) {
