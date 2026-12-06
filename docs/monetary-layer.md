@@ -900,6 +900,36 @@ calls and conversions can be added as types later.
   An issue fee (as for any transaction) limits spam. Who stands behind an address is the
   lender's business; the protocol does not ask.
 
+### Notes, part 1: as built (2026-12-06)
+
+Code: `NoteTx` in `next/include/primechain_next/model.hpp`, the table in `notes.hpp`, the rules in
+`next/src/engine_notes.cpp`; tests `next_notes` and `next_net_index`.
+
+- **One transaction, `NOTE` (wire type 40), three kinds:** issue, endorse, pay. The signer pays the fee
+  and uses its nonce sequence (shared with transfers); at most parameter 8 waiting and per block, as
+  transfers. Applied after the ring payees.
+- **Amounts** are micro-units of main-chain primes, paid in any mix of primes (as the wallet pays).
+- **Issue:** a schedule of 1 to 600 payments (height, amount), heights increasing, the first after the
+  issuing block: one payment is a discount note, several a coupon bond or instalments. Optional price,
+  paid by the first holder to the issuer in the same transaction; then the holder signs too.
+- **Endorse:** only the holder; to another address; with or without recourse (the endorser is listed and
+  answers if the issuer does not pay); optional price, paid by the new holder, who then signs too.
+- **Pay:** anyone; the money goes to whoever holds the note at that block, the oldest payment first;
+  early and partial payment allowed, more than is still owed refused. Fully paid notes leave the table.
+- **Overdue** is computed: a payment due at or before the current height and not covered.
+- **Note ID** = SHA3-256 over the issue's signed payload (unique by the issuer's nonce).
+- **State:** the open notes are committed by the header's `finance_root` (zero while none is open, so
+  older blocks keep their hashes) and by the state root; snapshots carry them. Blocks, consensus values
+  and snapshots without notes keep their old encoding.
+- **Two signatures:** the holder's key is not in the signed payload (it is added at co-signing and must
+  be the key of the holder's address), so the signer signs first and the holder second.
+- **Follower query:** `NOTES_REQUEST` (type 65): one note, an address's notes, or all.
+- **Wallet:** `note-issue`, `note-endorse`, `note-pay`, `note-cosign` (a priced issue or endorsement:
+  the signer writes a file, the holder co-signs and sends it), `notes`. **Explorer:** `note ID`, notes in
+  `block --full`.
+- **Not yet:** floaters, guarantors (aval), liens on rings, note series, claims on endorsers with
+  recourse (listed only), bank sight notes (M3).
+
 ### Public debt: note series (2026-11-27)
 
 **The founder's idea: an issuer writes a note to itself and investors buy in.** For a

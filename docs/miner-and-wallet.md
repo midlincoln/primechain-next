@@ -91,6 +91,18 @@ refuses a memo over 1,024 bytes (the decoders' bound) itself; the validator refu
 **Limits.** Main-chain primes only; ring primes need transfer version 2 (later). Balances and nonces
 come from the validator's ACCOUNT answer (not a proof); history from the follower's index.
 
+### Notes (M2, 2026-12-06)
+
+| Command | What it does |
+|---|---|
+| `note-issue --to HOLDER --pay HEIGHT:X[,...] [--price X --out FILE]` | promise HOLDER the payments (HEIGHT may be `+N`); with a price the holder pays it and co-signs the file |
+| `note-endorse --note ID --to NEW [--recourse] [--price X --out FILE]` | pass a note you hold; with recourse you answer if the issuer does not pay |
+| `note-pay --note ID --amount X` | pay towards a note; the chain pays whoever holds it |
+| `note-cosign --file FILE` | sign a priced issue or endorsement as the holder, and send it |
+| `notes [--key K \| --address A \| --note ID] --query PATH` | open notes you issued, hold or answer for: paid, next payment, overdue |
+
+The explorer shows one note with `note ID` and lists notes in `block H --full`.
+
 ## The explorer: `primechain-next-explorer` (T1b, 2026-12-05)
 
 Every answer comes from your own follower's query socket (`--query PATH --network ID`, or `query` and

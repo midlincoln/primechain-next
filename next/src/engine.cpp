@@ -148,6 +148,10 @@ Hash256 Engine::stateRoot() const {
         }
     }
     w.hash(governanceDigest());
+    if (!notes_.empty()) {  // M2: the open notes (absent: the root is unchanged)
+        w.text("primechain-next/notes");
+        w.hash(financeRoot(notes_));
+    }
     return sha3(w.data());
 }
 
@@ -715,6 +719,8 @@ std::optional<Block> Engine::closeBlock(const PrimeSubmission& prime, std::strin
     pending_ring_commits_.clear();
     candidates.ring_payees = std::move(pending_ring_payees_);
     pending_ring_payees_.clear();
+    candidates.notes = std::move(pending_notes_);
+    pending_notes_.clear();
     auto block = closeAccepted(accepted, candidates, /*strict=*/false, error);
     std::erase_if(pending_ring_reveals_, [&](const RingReveal& v) {
         std::string ignored;
@@ -742,7 +748,8 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     };
     if (strict) {
         if (contents.transfers.size() > max_items || contents.governance.size() > max_items ||
-            contents.ring_commits.size() > max_items || contents.ring_payees.size() > max_items) {
+            contents.ring_commits.size() > max_items || contents.ring_payees.size() > max_items ||
+            contents.notes.size() > max_items) {
             error = "block holds more items than parameter 8 allows";
             return std::nullopt;
         }
@@ -751,6 +758,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
         for (const auto& g : contents.governance) total += encode(g).size() + 8;
         for (const auto& c : contents.ring_commits) total += encode(c).size() + 8;
         for (const auto& q : contents.ring_payees) total += encode(q).size() + 8;
+        for (const auto& n : contents.notes) total += encode(n).size() + 8;
         if (total > value_limit) {
             error = "block contents exceed the validator message size (parameter 72)";
             return std::nullopt;
@@ -788,6 +796,18 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
             included_ring_payees_.push_back(p);
         } else if (strict) {
             error = "invalid ring payee change in block: " + reason;
+            return std::nullopt;
+        }
+    }
+    // 1b'. M2: note transactions (issue, endorse, pay), after the ring payees.
+    included_notes_.clear();
+    for (const auto& n : contents.notes) {
+        std::string reason;
+        if (!strict && !fits(encode(n), included_notes_.size())) break;
+        if (checkNoteForm(n, reason) && applyNote(n, reason)) {
+            included_notes_.push_back(n);
+        } else if (strict) {
+            error = "invalid note transaction in block: " + reason;
             return std::nullopt;
         }
     }
@@ -855,6 +875,8 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     included_ring_commits_.clear();
     block.ring_payees = std::move(included_ring_payees_);
     included_ring_payees_.clear();
+    block.notes = std::move(included_notes_);
+    included_notes_.clear();
     block.prime = accepted;
     ++height_;
     accepted_frontier_ = prime;
@@ -871,8 +893,10 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     for (const auto& g : block.governance) tx_leaves.push_back(encode(g));
     for (const auto& c : block.ring_commits) tx_leaves.push_back(encode(c));
     for (const auto& p : block.ring_payees) tx_leaves.push_back(encode(p));
+    for (const auto& n : block.notes) tx_leaves.push_back(encode(n));
     h.transactions_root = merkleRoot(tx_leaves);
     h.state_root = stateRoot();
+    h.finance_root = financeRoot(notes_);  // M2: zero while no note is open
     // ring-records section 3 (proposed form): the ring records with their tips and pause state,
     // ordered by number, the open commits, then the ring batch decided for this block (its ring
     // blocks and reveals), if any (B3.6: the root covers every ring batch since the last prime).
@@ -934,6 +958,7 @@ bool Engine::applyBlock(const Block& b, std::string& error) {
     contents.governance = b.governance;
     contents.ring_commits = b.ring_commits;
     contents.ring_payees = b.ring_payees;
+    contents.notes = b.notes;
     const auto rebuilt = closeAccepted(*b.prime, contents, /*strict=*/true, error);
     if (!rebuilt) {
         error += where;
@@ -1063,6 +1088,10 @@ Bytes Engine::encodeState() const {
     }
     registry_.encode(w);  // ring records and open commits (B3.4)
     w.varint(last_ring_batch_);  // B3.5: one ring batch per main block
+    if (!notes_.empty()) {  // M2: the open notes, only when there are any (older snapshots stay readable)
+        w.varint(notes_.size());
+        for (const auto& [id, n] : notes_) encode(w, id, n);
+    }
     return w.data();
 }
 
@@ -1170,6 +1199,15 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
     if (!r.varint(last_ring_batch_) || last_ring_batch_ > height_ + 1) return fail("bad ring batch height");
     ring_batches_.clear();
     pending_works_.clear();
+    notes_.clear();
+    if (!r.done()) {  // M2: open notes
+        if (!r.varint(count) || count == 0 || count > r.remaining()) return fail("bad note table");
+        for (std::uint64_t i = 0; i < count; ++i) {
+            Hash256 id{};
+            Note n;
+            if (!decode(r, id, n, l.max_text) || !notes_.emplace(id, std::move(n)).second) return fail("bad note");
+        }
+    }
     if (!r.done()) return fail("trailing bytes");
     for (const auto& asset : assets) refreshAssetHash(asset);
     for (const auto& x : ring_assets) refreshAsset(x);
@@ -1430,6 +1468,7 @@ std::set<Hash256> Engine::mempoolHashes() const {
     for (const auto& p : pending_ring_payees_) out.insert(sha3(encode(p)));
     for (const auto& v : pending_ring_reveals_) out.insert(sha3(encode(v)));
     for (const auto& w : pending_works_) out.insert(sha3(encode(w.work)));
+    for (const auto& n : pending_notes_) out.insert(sha3(encode(n)));
     return out;
 }
 
@@ -1458,6 +1497,7 @@ std::optional<Engine::PrimeContents> Engine::buildPrimeContents(const PrimeSubmi
     candidates.governance = pending_governance_;
     candidates.ring_commits = pending_ring_commits_;
     candidates.ring_payees = pending_ring_payees_;
+    candidates.notes = pending_notes_;
     PrimeContents out;
     const bool ok = dryRun([&](Engine& sim) {
         if (!sim.validatePrime(prime, error)) return false;
@@ -1468,6 +1508,7 @@ std::optional<Engine::PrimeContents> Engine::buildPrimeContents(const PrimeSubmi
         out.governance = block->governance;
         out.ring_commits = block->ring_commits;
         out.ring_payees = block->ring_payees;
+        out.notes = block->notes;
         out.header_hash = blockHash(block->header);
         return true;
     });
@@ -1551,6 +1592,15 @@ std::optional<Block> Engine::applyDecidedPrime(const PrimeSubmission& prime, con
         const RingEntry* r = registry_.ring(p.ring);
         const bool stale = !r || p.nonce <= nonce(r->payees.back().second);
         drops_.ring_payees += stale ? 1 : 0;
+        return stale;
+    });
+    // M2: drop included notes and stale nonces.
+    std::set<Hash256> included_notes;
+    for (const auto& n : block->notes) included_notes.insert(sha3(encode(n)));
+    std::erase_if(pending_notes_, [&](const NoteTx& n) {
+        if (included_notes.count(sha3(encode(n)))) return true;
+        const bool stale = n.nonce <= nonce(n.signer);
+        drops_.notes += stale ? 1 : 0;
         return stale;
     });
     drops_.ring_reveals += std::erase_if(pending_ring_reveals_, [&](const RingReveal& v) {  // revealed in a batch, or expired

@@ -2955,6 +2955,93 @@ void indexTest(const std::string& binary, std::uint16_t base) {
                 "two observers that disagree are reported, with the height they last agreed on:\n" + dis);
         std::cout << "  observer: checkpoints every 10 blocks, verified by the explorer; a forgery and a disagreement caught\n";
     }
+    // M2: promissory notes end to end, with the wallet and the explorer. Alice funds Carol; Alice issues Carol a
+    // note for a price (Carol co-signs and pays); Carol endorses it to Dave with recourse; Alice pays part, then
+    // the rest, and the chain pays Dave, the holder; the paid note leaves the table.
+    {
+        const std::string qs = f.dir + "/query.sock", pub = "127.0.0.1:" + std::to_string(net.publicPort(0));
+        std::string ex = g_wallet;
+        ex.replace(ex.rfind("wallet"), 6, "explorer");
+        auto run = [&](const std::string& tool, std::vector<std::string> args, const std::string& name) {
+            const std::string out = net.root + "/n-" + name + ".txt";
+            const int rc = runTool(tool, args, out, 120);
+            if (std::getenv("PCNEXT_SHOW_EXPLORER")) std::cout << "--- " << name << " (rc " << rc << ")\n" << slurp(out);
+            return std::make_pair(rc, slurp(out));
+        };
+        auto send = [&](std::vector<std::string> args, const std::string& name) {
+            args.insert(args.end(), {"--network", net.network, "--connect", pub, "--bind", "127.0.0.3", "--yes"});
+            return run(g_wallet, args, name);
+        };
+        auto notesOf = [&](const std::string& who, const std::string& name) {
+            return run(g_wallet, {"notes", "--address", who, "--json", "--query", qs, "--network", net.network}, name);
+        };
+        auto waitFor = [&](const std::function<bool()>& ok) {
+            for (int i = 0; i < 240; ++i) {
+                if (ok()) return true;
+                sleepMs(500);
+            }
+            return false;
+        };
+        std::string keys[2], who[2];
+        for (int i = 0; i < 2; ++i) {
+            keys[i] = net.root + (i ? "/dave.key" : "/carol.key");
+            require(runTool(g_wallet, {"keygen", "--key", keys[i], "--plain"}, keys[i] + ".txt") == 0, "keygen");
+            who[i] = addressOf(net, keys[i]);
+        }
+        const std::string &carol = who[0], &dave = who[1];
+        const std::string alice = addressOf(net, key);
+        const auto [rt, fund] = send({"transfer", "--key", key, "--to", carol, "--amount", "3000u", "--wait", "60"}, "fund-carol");
+        require(rt == 0 && fund.find("included") != std::string::npos, "Alice funds Carol:\n" + fund);
+        // A priced issue: Alice signs and writes the file; Carol co-signs it (she pays the price) and sends it.
+        const std::string file = net.root + "/note-issue.hex";
+        const auto [ri, iss] = send({"note-issue", "--key", key, "--to", carol, "--pay", "+60:2000u", "--price", "1500u", "--out", file},
+                                    "note-issue");
+        const std::string tag = "the note ID will be ";
+        require(ri == 0 && iss.find(tag) != std::string::npos && iss.find("note-cosign") != std::string::npos,
+                "Alice signs a note for Carol, priced 1,500u:\n" + iss);
+        const std::string id = iss.substr(iss.find(tag) + tag.size(), 64);
+        const auto [rw, wrong] = send({"note-cosign", "--key", keys[1], "--file", file}, "cosign-wrong");
+        require(rw != 0 && wrong.find("not a priced note for") != std::string::npos, "Dave cannot co-sign Carol's note:\n" + wrong);
+        const auto [rc, co] = send({"note-cosign", "--key", keys[0], "--file", file}, "cosign");
+        require(rc == 0 && co.find(": accepted") != std::string::npos && co.find(id) != std::string::npos, "Carol co-signs:\n" + co);
+        std::string listed;
+        require(waitFor([&] { listed = notesOf(carol, "carol-notes").second; return listed.find(id) != std::string::npos; }),
+                "the note appears for Carol:\n" + listed);
+        require(listed.find("\"issuer\":\"" + alice + "\"") != std::string::npos && listed.find("\"total\":\"2000\"") != std::string::npos &&
+                    listed.find("\"paid\":\"0\"") != std::string::npos,
+                "Alice owes Carol 2,000u:\n" + listed);
+        // Carol endorses it to Dave with recourse.
+        const auto [re, en] = send({"note-endorse", "--key", keys[0], "--note", id, "--to", dave, "--recourse"}, "endorse");
+        require(re == 0 && en.find(": accepted") != std::string::npos, "Carol endorses to Dave:\n" + en);
+        require(waitFor([&] { listed = notesOf(dave, "dave-notes").second; return listed.find("\"holder\":\"" + dave + "\"") != std::string::npos; }),
+                "Dave holds it, Carol answers with recourse:\n" + listed);
+        require(listed.find("\"recourse\":[\"" + carol + "\"]") != std::string::npos, "Carol listed with recourse:\n" + listed);
+        // Alice pays 500u, then the rest; Dave is paid.
+        const auto [rp, paid] = send({"note-pay", "--key", key, "--note", id, "--amount", "500u"}, "pay-part");
+        require(rp == 0 && paid.find(": accepted") != std::string::npos, "Alice pays 500u:\n" + paid);
+        require(waitFor([&] { listed = notesOf(dave, "dave-notes2").second; return listed.find("\"paid\":\"500\"") != std::string::npos; }),
+                "500u paid:\n" + listed);
+        const auto [rx, shown] = run(ex, {"note", id, "--query", qs, "--network", net.network}, "explorer-note");
+        require(rx == 0 && shown.find("holder     " + dave) != std::string::npos && shown.find("paid       0.000500 P") != std::string::npos &&
+                    shown.find("endorser with recourse " + carol) != std::string::npos,
+                "the explorer shows the note:\n" + shown);
+        const auto [rp2, rest] = send({"note-pay", "--key", key, "--note", id, "--amount", "1500u"}, "pay-rest");
+        require(rp2 == 0 && rest.find(": accepted") != std::string::npos, "Alice pays the rest:\n" + rest);
+        require(waitFor([&] { listed = notesOf(dave, "dave-notes3").second; return listed.find(id) == std::string::npos; }),
+                "paid in full: the note leaves the table:\n" + listed);
+        const auto [rb, bal] = run(g_wallet, {"balance", "--address", dave, "--network", net.network, "--connect", pub, "--bind", "127.0.0.3"},
+                                   "dave-balance");
+        std::uint64_t held = 0;
+        for (std::size_t at = bal.find("holding: prime "); at != std::string::npos; at = bal.find("holding: prime ", at + 1)) {
+            const std::size_t eol = bal.find('\n', at), sp = bal.rfind(' ', eol);
+            held += std::stoull(bal.substr(sp + 1, eol - sp - 1));
+        }
+        require(rb == 0 && held == 2000, "Dave received 2,000u in all:\n" + bal);
+        const auto [rg, gone] = run(ex, {"note", id, "--query", qs, "--network", net.network}, "explorer-gone");
+        require(rg != 0, "the explorer no longer finds a paid note:\n" + gone);
+        std::cout << "  notes: a priced issue co-signed by the holder, an endorsement with recourse, partial and full payment to "
+                     "the holder, via the wallet and the explorer\n";
+    }
     // Test 5: query types on the public port and on a validator link are refused from the header.
     {
         const std::uint64_t before = num(net.status(1), "public_violations");

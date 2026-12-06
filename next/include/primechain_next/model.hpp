@@ -227,6 +227,60 @@ struct RingPayee {
     Bytes signature;                      // by the current payee
 };
 
+// M2 Notes, part 1 (monetary-layer.md, "Loans as promissory notes"; agreed 2026-12-06): promissory
+// notes (veksels). One main-block transaction with three kinds:
+//   Issue   - the signer (issuer) promises to pay the holder on a schedule: one payment (a discount
+//             note) or a list of (height, amount) (a coupon bond, instalments). `holder` is the first
+//             holder; with a price (`money`), the holder pays it to the issuer in the same transaction
+//             and signs too (delivery versus payment).
+//   Endorse - the signer (the current holder) passes the note to `holder`, with or without recourse;
+//             with a price, the new holder pays it and signs too.
+//   Pay     - the signer (anyone) pays `money` towards the note; the chain routes it to whoever holds
+//             the note at that block, the oldest instalment first. Early and partial payment allowed.
+// Amounts are micro-units of main-chain primes (any mix, as the wallet pays). The signer pays the fee
+// and uses its nonce sequence (shared with transfers). A note's ID is noteId(its issue transaction).
+enum class NoteKind : std::uint8_t { Issue = 1, Endorse = 2, Pay = 3 };
+
+struct NotePayment {
+    std::uint64_t height{0};  // due at the end of this main block
+    Amount amount;
+    bool operator==(const NotePayment&) const = default;
+};
+
+struct NoteMoney {
+    Integer asset;  // a main-chain prime
+    Amount amount;
+    bool operator==(const NoteMoney&) const = default;
+};
+
+struct NoteTx {
+    std::uint64_t version{kVersion1};
+    std::string network_id;
+    NoteKind kind{NoteKind::Issue};
+    Address signer;                     // issuer (issue), current holder (endorse), payer (pay)
+    Hash256 note{};                     // endorse, pay: the note's ID; zero for an issue
+    std::vector<NotePayment> schedule;  // issue only: strictly increasing heights
+    Address holder;                     // issue: the first holder; endorse: the new holder; pay: empty
+    bool recourse{false};               // endorse only: the endorser answers if the issuer does not pay
+    std::vector<NoteMoney> money;       // issue, endorse: the price (from the holder to the signer); pay: the payment
+    Integer fee_asset;
+    Amount fee;
+    std::uint64_t nonce{0};             // the signer's
+    Bytes public_key;                   // the signer's; optional once registered (D15)
+    Bytes signature;
+    Bytes holder_key;                   // issue, endorse with a price: the (new) holder's; optional once registered;
+                                        // not in the signed payload (added at co-signing; bound by the address)
+    Bytes holder_signature;             // over the same payload
+    bool operator==(const NoteTx&) const = default;
+};
+
+Bytes noteSigningPayload(const NoteTx& tx);  // every field but holder_key and the two signatures (both sign it)
+Bytes encode(const NoteTx& tx);
+bool decode(const Bytes& data, NoteTx& out, const Limits& limits, std::string& error);
+Hash256 noteId(const NoteTx& issue);         // sha3 over the issue's signing payload (unique by the issuer's nonce)
+constexpr std::size_t kMaxNoteSchedule = 600;  // payments in one note (50 years of monthly coupons)
+constexpr std::size_t kMaxNoteMoney = 64;      // assets in one payment or price
+
 Hash256 certificateHash(std::uint64_t type, std::uint64_t version, const Bytes& certificate);
 Hash256 ringCommitment(const std::string& network_id, const Address& discoverer, const Bytes& salt,
                        const Hash256& certificate_hash);
@@ -259,6 +313,9 @@ struct Block {
     // ring step (expiry, openings). Reveals are in ring batches (B3.6), applied before the block.
     std::vector<RingCommit> ring_commits;
     std::vector<RingPayee> ring_payees;
+    // M2: note transactions, applied after the ring payees. Encoded only when there are any, so blocks
+    // without notes keep their encoding and hash.
+    std::vector<NoteTx> notes;
 };
 
 Bytes rangeSigningPayload(const RangeSubmission& range);

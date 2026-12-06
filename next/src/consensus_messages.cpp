@@ -84,6 +84,11 @@ Bytes encode(const Value& v) {
         w.varint(v.contents.ring_payees.size());
         for (const auto& p : v.contents.ring_payees) w.bytes(primechain::next::encode(p));
         w.hash(v.contents.header_hash);  // the certificate binds the sealed block header (F7)
+        if (!v.contents.notes.empty()) {  // M2: a marker byte 2 (never a previous-certificate flag), only with notes
+            w.u8(2);
+            w.varint(v.contents.notes.size());
+            for (const auto& n : v.contents.notes) w.bytes(primechain::next::encode(n));
+        }
     }
     w.u8(v.previous ? 1 : 0);
     if (v.previous) w.bytes(encode(*v.previous));
@@ -229,6 +234,11 @@ bool decode(const Bytes& data, Value& out, const Limits& limits, std::string& er
             !list(out.contents.ring_commits, "ring commit") || !list(out.contents.ring_payees, "ring payee"))
             return false;
         if (!r.hash(out.contents.header_hash)) return fail("bad header hash");
+        if (r.remaining() > 0 && data[data.size() - r.remaining()] == 2) {
+            std::uint8_t marker = 0;
+            r.u8(marker);
+            if (!list(out.contents.notes, "note") || out.contents.notes.empty()) return fail("bad note list");
+        }
     } else {
         return fail("unknown value kind");
     }
@@ -256,6 +266,7 @@ Value sealedValue(const Block& block, const Seal& seal) {
     v.contents.governance = block.governance;
     v.contents.ring_commits = block.ring_commits;
     v.contents.ring_payees = block.ring_payees;
+    v.contents.notes = block.notes;
     v.contents.header_hash = blockHash(block.header);
     v.previous = seal.previous;
     return v;

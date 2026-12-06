@@ -19,6 +19,7 @@ struct PrimeContents {
     std::vector<GovernanceTx> governance;
     std::vector<RingCommit> ring_commits;  // B3.4
     std::vector<RingPayee> ring_payees;    // reveals ride in ring batches (B3.6)
+    std::vector<NoteTx> notes;             // M2
     Hash256 header_hash{};
 };
 

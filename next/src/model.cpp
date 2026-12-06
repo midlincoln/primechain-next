@@ -11,7 +11,7 @@ namespace {
 enum Tag : std::uint64_t {
     kRangeTag = 1, kPrimeTag = 2, kAcceptedTag = 3, kHeaderTag = 4, kBlockTag = 5, kAcceptedPrimeTag = 6, kKeyTag = 7,
     kTransferTag = 8, kValidatorTag = 9, kProposalTag = 10, kGovernanceTag = 11, kRingCommitTag = 12,
-    kRingRevealTag = 13, kRingPayeeTag = 14
+    kRingRevealTag = 13, kRingPayeeTag = 14, kNoteTag = 15
 };
 
 void writeRangeFields(Writer& w, const RangeSubmission& r) {
@@ -93,6 +93,33 @@ void writeRingPayeeFields(Writer& w, const RingPayee& p) {
     w.text(p.payee);
     w.varint(p.nonce);
     w.bytes(p.public_key);
+}
+
+void writeNoteFields(Writer& w, const NoteTx& n) {
+    w.varint(kNoteTag);
+    w.varint(n.version);
+    w.text(n.network_id);
+    w.u8(static_cast<std::uint8_t>(n.kind));
+    w.text(n.signer);
+    w.hash(n.note);
+    w.varint(n.schedule.size());
+    for (const auto& p : n.schedule) {
+        w.varint(p.height);
+        w.amount(p.amount);
+    }
+    w.text(n.holder);
+    w.u8(n.recourse ? 1 : 0);
+    w.varint(n.money.size());
+    for (const auto& m : n.money) {
+        w.integer(m.asset);
+        w.amount(m.amount);
+    }
+    w.integer(n.fee_asset);
+    w.amount(n.fee);
+    w.varint(n.nonce);
+    w.bytes(n.public_key);
+    // holder_key is not signed: the holder adds it when co-signing, after the signer; it must still be
+    // the key of the holder's address (checked), so leaving it out of the payload gives nothing away.
 }
 
 void writeHeader(Writer& w, const BlockHeader& h) {
@@ -265,6 +292,34 @@ bool readRingPayee(Reader& r, RingPayee& p, const Limits& l) {
     return expectTag(r, kRingPayeeTag, p.version) && r.text(p.network_id, l.max_text) && r.varint(p.ring) &&
            r.text(p.payee, l.max_text) && r.varint(p.nonce) && r.bytes(p.public_key, l.max_key_bytes) &&
            r.bytes(p.signature, l.max_signature_bytes);
+}
+
+bool readNote(Reader& r, NoteTx& n, const Limits& l) {
+    std::uint8_t kind = 0, recourse = 0;
+    std::uint64_t count = 0;
+    if (!expectTag(r, kNoteTag, n.version) || !r.text(n.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 3 ||
+        !r.text(n.signer, l.max_text) || !r.hash(n.note) || !r.varint(count) || count > kMaxNoteSchedule || count > r.remaining())
+        return false;
+    n.kind = static_cast<NoteKind>(kind);
+    n.schedule.clear();
+    for (std::uint64_t i = 0; i < count; ++i) {
+        NotePayment p;
+        if (!r.varint(p.height) || !r.amount(p.amount)) return false;
+        n.schedule.push_back(p);
+    }
+    if (!r.text(n.holder, l.max_text) || !r.u8(recourse) || recourse > 1 || !r.varint(count) || count > kMaxNoteMoney ||
+        count > r.remaining())
+        return false;
+    n.recourse = recourse == 1;
+    n.money.clear();
+    for (std::uint64_t i = 0; i < count; ++i) {
+        NoteMoney m;
+        if (!r.integer(m.asset) || !r.amount(m.amount)) return false;
+        n.money.push_back(std::move(m));
+    }
+    return r.integer(n.fee_asset) && r.amount(n.fee) && r.varint(n.nonce) && r.bytes(n.public_key, l.max_key_bytes) &&
+           r.bytes(n.holder_key, l.max_key_bytes) && r.bytes(n.signature, l.max_signature_bytes) &&
+           r.bytes(n.holder_signature, l.max_signature_bytes);
 }
 
 template <typename T, typename F>
@@ -463,6 +518,10 @@ Bytes encode(const Block& block) {
     for (const auto& c : block.ring_commits) w.bytes(encode(c));
     w.varint(block.ring_payees.size());
     for (const auto& p : block.ring_payees) w.bytes(encode(p));
+    if (!block.notes.empty()) {  // M2: absent when empty (blocks without notes keep their encoding)
+        w.varint(block.notes.size());
+        for (const auto& n : block.notes) w.bytes(encode(n));
+    }
     return w.data();
 }
 
@@ -515,8 +574,14 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
             b.prime = prime;
         }
         const std::size_t tx_bytes = 4 * limits.max_text + limits.max_key_bytes + limits.max_signature_bytes + 256;
-        return readList(b.ring_commits, tx_bytes, limits.max_block_items) &&
-               readList(b.ring_payees, tx_bytes, limits.max_block_items);
+        if (!readList(b.ring_commits, tx_bytes, limits.max_block_items) || !readList(b.ring_payees, tx_bytes, limits.max_block_items))
+            return false;
+        b.notes.clear();
+        if (r.done()) return true;
+        // M2: present only when non-empty (one encoding per block).
+        const std::size_t note_bytes = 2 * limits.max_text + 2 * limits.max_key_bytes + 2 * limits.max_signature_bytes +
+                                       kMaxNoteSchedule * 24 + kMaxNoteMoney * (limits.max_integer_bytes + 24) + 512;
+        return readList(b.notes, note_bytes, limits.max_block_items) && !b.notes.empty();
     });
 }
 
@@ -578,6 +643,33 @@ Bytes encode(const RingPayee& payee) {
     writeRingPayeeFields(w, payee);
     w.bytes(payee.signature);
     return w.data();
+}
+
+Bytes noteSigningPayload(const NoteTx& tx) {
+    Writer w;
+    w.text("primechain-next/note");
+    writeNoteFields(w, tx);
+    return w.data();
+}
+
+Bytes encode(const NoteTx& tx) {
+    Writer w;
+    writeNoteFields(w, tx);
+    w.bytes(tx.holder_key);
+    w.bytes(tx.signature);
+    w.bytes(tx.holder_signature);
+    return w.data();
+}
+
+bool decode(const Bytes& data, NoteTx& out, const Limits& limits, std::string& error) {
+    return decodeStrict(data, out, limits, error, [&](Reader& r, NoteTx& o) { return readNote(r, o, limits); });
+}
+
+Hash256 noteId(const NoteTx& issue) {
+    Writer w;
+    w.text("primechain-next/note-id");
+    w.bytes(noteSigningPayload(issue));
+    return sha3(w.data());
 }
 
 Bytes encode(const RingReveal& v) {

@@ -127,6 +127,10 @@ struct RequestWriter {
     void operator()(const PrattRequest& q) const { w.integer(q.p); }
     void operator()(const ValidatorsRequest&) const {}
     void operator()(const StatusRequest&) const {}
+    void operator()(const NotesRequest& q) const {
+        w.text(q.address);
+        w.hash(q.note);
+    }
 };
 
 // ---------------------------------------------------------------- answers
@@ -228,6 +232,12 @@ struct AnswerWriter {
         w.varint(a.memory_bytes);
         w.text(a.stopped);
     }
+    void operator()(const NotesAnswer& a) const {
+        w.varint(a.height);
+        w.varint(a.notes.size());
+        for (const auto& e : a.notes) encode(w, e.id, e.note);
+        w.u8(a.more ? 1 : 0);
+    }
 };
 
 bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& out) {
@@ -248,7 +258,7 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
     case 1: {
         ItemAnswer a;
         std::uint8_t kind = 0;
-        if (!r.hash(a.hash) || !r.u8(kind) || kind < 1 || kind > 5 || !r.varint(a.height) || !r.varint(a.position) ||
+        if (!r.hash(a.hash) || !r.u8(kind) || kind < 1 || kind > 6 || !r.varint(a.height) || !r.varint(a.position) ||
             !r.bytes(a.item, body.size()) || !r.bytes(a.memo, kMaxMemoBytes) || !readEvents(r, a.events))
             return false;
         a.kind = static_cast<ItemKind>(kind);
@@ -356,6 +366,19 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
         out = std::move(a);
         return true;
     }
+    case 10: {
+        NotesAnswer a;
+        std::uint64_t n = 0;
+        if (!r.varint(a.height) || !readCount(r, n) || n > kMaxPage) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            NoteEntry e;
+            if (!decode(r, e.id, e.note, kMaxText)) return false;
+            a.notes.push_back(std::move(e));
+        }
+        if (!readFlag(r, a.more)) return false;
+        out = std::move(a);
+        return true;
+    }
     }
     return false;
 }
@@ -416,6 +439,7 @@ const char* itemKindName(ItemKind kind) {
     case ItemKind::RingCommit: return "ring-commit";
     case ItemKind::RingPayee: return "ring-payee";
     case ItemKind::RingReveal: return "ring-reveal";
+    case ItemKind::Note: return "note";
     }
     return "?";
 }
@@ -482,14 +506,22 @@ bool decode(Reader& r, BlockSummary& b) {
 
 // ---------------------------------------------------------------- requests
 
-wire::Type typeOf(const Request& request) {
-    return static_cast<wire::Type>(wire::kFirstQueryType + request.index());
+namespace {
+// Alternatives 0-9 are types 53-62; alternative 10 (notes, M2) is type 65 (63 and 64 are the answer and refusal).
+wire::Type typeAt(std::size_t index) {
+    return index == 10 ? wire::Type::NotesRequest : static_cast<wire::Type>(wire::kFirstQueryType + index);
 }
+int indexOfType(std::uint8_t type) {
+    if (type == static_cast<std::uint8_t>(wire::Type::NotesRequest)) return 10;
+    if (type >= wire::kFirstQueryType && type <= static_cast<std::uint8_t>(wire::Type::QueryStatusRequest))
+        return type - wire::kFirstQueryType;
+    return -1;
+}
+}  // namespace
 
-bool isRequestType(std::uint8_t type) {
-    return type >= wire::kFirstQueryType &&
-           static_cast<std::size_t>(type) < static_cast<std::size_t>(wire::kFirstQueryType) + std::variant_size_v<Request>;
-}
+wire::Type typeOf(const Request& request) { return typeAt(request.index()); }
+
+bool isRequestType(std::uint8_t type) { return indexOfType(type) >= 0; }
 
 Bytes encodeRequest(const Request& request) {
     Writer w;
@@ -502,7 +534,7 @@ bool decodeRequest(wire::Type type, const Bytes& body, Request& out, std::string
     if (!isRequestType(t)) { error = "not a query request type"; return false; }
     Reader r(body, kMaxInteger);
     bool ok = false;
-    switch (static_cast<int>(t) - static_cast<int>(wire::kFirstQueryType)) {
+    switch (indexOfType(t)) {
     case 0: {
         HistoryRequest q;
         bool has_asset = false;
@@ -564,6 +596,12 @@ bool decodeRequest(wire::Type type, const Bytes& body, Request& out, std::string
     }
     case 8: ok = true; out = ValidatorsRequest{}; break;
     case 9: ok = true; out = StatusRequest{}; break;
+    case 10: {
+        NotesRequest q;
+        ok = r.text(q.address, kMaxText) && r.hash(q.note);
+        if (ok) out = std::move(q);
+        break;
+    }
     default: break;
     }
     if (!ok) {
@@ -579,9 +617,7 @@ bool decodeRequest(wire::Type type, const Bytes& body, Request& out, std::string
 
 // ---------------------------------------------------------------- answers
 
-wire::Type requestTypeOf(const Answer& answer) {
-    return static_cast<wire::Type>(wire::kFirstQueryType + answer.index());
-}
+wire::Type requestTypeOf(const Answer& answer) { return typeAt(answer.index()); }
 
 Bytes encodeAnswer(const Answer& answer) {
     Writer w;
@@ -594,7 +630,7 @@ bool decodeAnswer(const Bytes& body, Answer& out, std::string& error) {
     Reader r(body, kMaxInteger);
     std::uint8_t type = 0;
     if (!r.u8(type) || !isRequestType(type)) { error = "bad query answer: unknown request type"; return false; }
-    if (!decodeAnswerBody(type - wire::kFirstQueryType, r, body, out)) {
+    if (!decodeAnswerBody(static_cast<std::size_t>(indexOfType(type)), r, body, out)) {
         error = "bad query answer" + (r.error().empty() ? std::string() : ": " + r.error());
         return false;
     }

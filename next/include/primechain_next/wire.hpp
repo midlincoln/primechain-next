@@ -52,6 +52,7 @@ enum class Type : std::uint8_t {
     RingPayee = 37,
     RingReveal = 38,
     RingWork = 39,
+    Note = 40,  // M2: NOTE_ISSUE, NOTE_ENDORSE, NOTE_PAY (NoteTx)
     // status and replies
     StatusRequest = 48,
     Status = 49,
@@ -74,8 +75,9 @@ enum class Type : std::uint8_t {
     QueryStatusRequest = 62,
     QueryAnswer = 63,
     QueryRefused = 64,
+    NotesRequest = 65,  // M2: the open notes of an address, or one note
 };
-constexpr std::uint8_t kFirstQueryType = 53, kLastQueryType = 64;
+constexpr std::uint8_t kFirstQueryType = 53, kLastQueryType = 65;
 
 // Where a type is accepted (rule 7), as a bit set. A frame of a type not allowed on the side it
 // arrived on is refused from its header.
@@ -240,7 +242,7 @@ Bytes linkAuthPayload(const std::string& network_id, const Hash256& genesis, con
 using Message = std::variant<consensus::Proposal, consensus::Vote, consensus::Decision, consensus::SyncRequest,
                              BlocksRequest, BlocksChunk, RangeSubmission, PrimeSubmission, Transfer, GovernanceTx,
                              RingCommit, RingPayee, RingReveal, RingWork, StatusRequest, Status, SubmissionResult,
-                             Hello, Auth, AccountRequest, Account>;
+                             Hello, Auth, AccountRequest, Account, NoteTx>;
 Type typeOf(const Message& message);
 
 // ---------------------------------------------------------------- frames

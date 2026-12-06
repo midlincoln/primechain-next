@@ -1398,6 +1398,179 @@ void keysTests() {
     std::cout << "keys: BIP-39 vectors, determinism, both halves, plain keys, engine and replay ok\n";
 }
 
+// M2 Notes, part 1: NOTE_ISSUE, NOTE_ENDORSE, NOTE_PAY (monetary-layer.md, "Loans as promissory notes").
+NoteTx makeNote(const Engine& e, const Miner& signer, NoteKind kind, std::uint64_t nonce, const Integer& fee_asset,
+                const Hash256& note = {}, std::vector<NotePayment> schedule = {}, const Address& holder = {},
+                std::vector<NoteMoney> money = {}, const Miner* holder_signs = nullptr, bool recourse = false) {
+    NoteTx n;
+    n.network_id = e.policy().network_id;
+    n.kind = kind;
+    n.signer = signer.address;
+    n.note = note;
+    n.schedule = std::move(schedule);
+    n.holder = holder;
+    n.recourse = recourse;
+    n.money = std::move(money);
+    n.fee_asset = fee_asset;
+    n.fee = Amount(1);
+    n.nonce = nonce;
+    if (!e.hasKey(signer.address)) n.public_key = signer.key.public_key;
+    if (holder_signs && !e.hasKey(holder_signs->address)) n.holder_key = holder_signs->key.public_key;
+    const Bytes payload = noteSigningPayload(n);
+    n.signature = sign(signer, payload);
+    if (holder_signs) n.holder_signature = sign(*holder_signs, payload);
+    return n;
+}
+
+void notesTests() {
+    namespace fs = std::filesystem;
+    std::string tmpl = (fs::temp_directory_path() / "pcnext-notes-XXXXXX").string();
+    require(mkdtemp(tmpl.data()) != nullptr, "temp dir");
+    const std::string dir = tmpl + "/chain";
+    Policy policy;
+    policy.epoch_length = 1000;  // no distribution during these checks
+    policy.snapshot_interval = 4;
+    const std::vector<Miner> miners{newMiner(), newMiner(), newMiner()};
+    const Miner &A = miners[0], &B = miners[1], &C = miners[2];
+    std::string error;
+    auto opened = Engine::open(dir, policy, Genesis{}, error);
+    require(opened.has_value(), "store: " + error);
+    Engine& e = *opened;
+    mineTo(e, 200, miners);
+    const Integer a = assetWith(e, A, 10000), b = assetWith(e, B, 10000);
+    require(e.blocks().back().header.finance_root == Hash256{} && e.notes().empty(), "no notes: finance_root is zero");
+
+    // 1. A discount note, sold: A promises B 1,000 at height h0; B pays 900 now. Delivery versus payment.
+    const std::uint64_t h0 = e.height() + 6;
+    const Amount a_before = e.balance(A.address, b), b_before = e.balance(B.address, b);
+    NoteTx issue = makeNote(e, A, NoteKind::Issue, 1, a, {}, {{h0, Amount(1000)}}, B.address, {{b, Amount(900)}}, &B);
+    // Refusals at submission: the form.
+    {
+        NoteTx unsigned_holder = issue;
+        unsigned_holder.holder_signature.clear();
+        require(!e.submitNote(unsigned_holder, error), "a priced issue needs the holder's signature");
+        NoteTx bad = makeNote(e, A, NoteKind::Issue, 1, a, {}, {{h0, Amount(5)}, {h0, Amount(5)}}, B.address);
+        require(!e.submitNote(bad, error) && error == "payment heights must increase", "heights must increase: " + error);
+        bad = makeNote(e, A, NoteKind::Pay, 1, a, noteId(issue));
+        require(!e.submitNote(bad, error) && error == "a payment needs money", "a payment needs money: " + error);
+        bad = makeNote(e, A, NoteKind::Endorse, 1, a, noteId(issue), {}, A.address);
+        require(!e.submitNote(bad, error), "endorse to another holder");
+        bad = issue;
+        bad.network_id = "other";
+        require(!e.submitNote(bad, error) && error == "wrong network", "wrong network");
+        bad = issue;
+        bad.schedule[0].amount = Amount(1001);  // the holder signed other terms
+        require(!e.submitNote(bad, error), "a changed note no longer verifies");
+    }
+    require(e.submitNote(issue, error), "issue accepted: " + error);
+    mineOne(e, miners);
+    const Hash256 id = noteId(issue);
+    require(e.blocks().back().notes.size() == 1 && e.notes().count(id), "the note is in the block and the table");
+    const Note& n0 = e.notes().at(id);
+    require(n0.issuer == A.address && n0.holder == B.address && n0.paid == Amount{} && n0.issued == e.height(), "issuer, holder, nothing paid");
+    const Amount a_fee = a == b ? Amount(1) : Amount{};  // A's fee, when it is paid in the same asset
+    require(e.balance(A.address, b) == *a_before.add(Amount(900))->sub(a_fee) && e.balance(B.address, b) == *b_before.sub(Amount(900)),
+            "the price moved from the holder to the issuer in the same transaction: A " + e.balance(A.address, b).str() + " from " +
+                a_before.str() + ", B " + e.balance(B.address, b).str() + " from " + b_before.str());
+    require(e.nonce(A.address) == 1 && e.nonce(B.address) == 0, "the issuer's nonce is used, not the holder's");
+    require(e.blocks().back().header.finance_root == financeRoot(e.notes()) && e.blocks().back().header.finance_root != Hash256{},
+            "finance_root commits to the open notes");
+
+    // 2. B endorses to C with recourse (no price): C holds it; B answers if A does not pay.
+    require(e.submitNote(makeNote(e, B, NoteKind::Endorse, 1, b, id, {}, C.address, {}, nullptr, true), error), "endorse: " + error);
+    // Not the holder: A cannot endorse it (form passes, the state refuses: left out of the block).
+    require(e.submitNote(makeNote(e, A, NoteKind::Endorse, 2, a, id, {}, B.address), error),
+            "a non-holder's endorsement passes the form check: " + error);
+    mineOne(e, miners);
+    require(e.notes().at(id).holder == C.address && e.notes().at(id).recourse == std::vector<Address>{B.address},
+            "C holds the note; B is liable with recourse");
+    require(e.blocks().back().notes.size() == 1 && e.nonce(A.address) == 1, "the non-holder's endorsement was left out");
+
+    // 3. Overdue: computed from the schedule and the height.
+    while (e.height() < h0) mineOne(e, miners);
+    require(!noteOverdue(e.notes().at(id), h0 - 1) && noteOverdue(e.notes().at(id), e.height()) &&
+                noteOverdueAmount(e.notes().at(id), e.height()) == Amount(1000),
+            "unpaid at its height: overdue by 1,000");
+
+    // 4. Payments go to the holder at that block (C), oldest first; partial, then the rest. Too much is refused.
+    const Amount c_before = e.balance(C.address, a);
+    require(e.submitNote(makeNote(e, A, NoteKind::Pay, 2, a, id, {}, {}, {{a, Amount(400)}}), error), "pay 400: " + error);
+    mineOne(e, miners);
+    require(e.balance(C.address, a) == *c_before.add(Amount(400)) && e.notes().at(id).paid == Amount(400) &&
+                noteOverdueAmount(e.notes().at(id), e.height()) == Amount(600),
+            "400 reached the holder; 600 still overdue");
+    require(e.submitNote(makeNote(e, A, NoteKind::Pay, 3, a, id, {}, {}, {{a, Amount(601)}}), error), "overpay queued");
+    mineOne(e, miners);
+    require(e.notes().at(id).paid == Amount(400) && e.nonce(A.address) == 2, "paying more than is owed is refused");
+    const Amount pool_before = e.feePoolBalance(a);
+    require(e.submitNote(makeNote(e, A, NoteKind::Pay, 3, a, id, {}, {}, {{a, Amount(600)}}), error), "pay the rest: " + error);
+    mineOne(e, miners);
+    require(e.notes().empty() && e.balance(C.address, a) == *c_before.add(Amount(1000)), "fully paid: the note leaves the table");
+    require(e.blocks().back().header.finance_root == Hash256{} && e.feePoolBalance(a) == *pool_before.add(Amount(1)),
+            "finance_root is zero again; the payer's fee went to the pool");
+
+    // 5. A coupon note issued to oneself, then sold by endorsement: A sells it to B (both sign).
+    const std::uint64_t h1 = e.height() + 10;
+    NoteTx coupons = makeNote(e, A, NoteKind::Issue, 4, a, {}, {{h1, Amount(50)}, {h1 + 10, Amount(50)}, {h1 + 20, Amount(1050)}}, A.address);
+    require(e.submitNote(coupons, error), "a coupon note to oneself: " + error);
+    mineOne(e, miners);
+    const Hash256 cid = noteId(coupons);
+    require(e.notes().at(cid).holder == A.address, "A holds its own note");
+    require(e.submitNote(makeNote(e, A, NoteKind::Endorse, 5, a, cid, {}, B.address, {{b, Amount(1000)}}, &B), error),
+            "sold to B for 1,000: " + error);
+    mineOne(e, miners);
+    require(e.notes().at(cid).holder == B.address && *noteNextPayment(e.notes().at(cid)) == NotePayment{h1, Amount(50)},
+            "B holds it; the next payment is the first coupon");
+    require(e.submitNote(makeNote(e, A, NoteKind::Pay, 6, a, cid, {}, {}, {{a, Amount(70)}}), error), "pay 70: " + error);
+    mineOne(e, miners);
+    require(*noteNextPayment(e.notes().at(cid)) == NotePayment{h1 + 10, Amount(30)}, "70 covers the first coupon and 20 of the second");
+
+    // 6. Encodings: a note transaction and a block with notes decode to themselves.
+    {
+        NoteTx back;
+        require(decode(encode(coupons), back, policy.limits, error) && back == coupons, "note round trip: " + error);
+        Bytes extra = encode(coupons);
+        extra.push_back(0);
+        require(!decode(extra, back, policy.limits, error), "trailing bytes refused");
+        Block block;
+        const Block* with = nullptr;
+        for (const auto& x : e.blocks()) if (!x.notes.empty()) with = &x;
+        require(with && decode(encode(*with), block, policy.limits, error) && encode(block) == encode(*with), "block with notes round trip: " + error);
+        consensus::Value v;
+        v.kind = consensus::Value::Kind::Prime;
+        v.prime = makePrime(e, A, 3);
+        v.contents.notes = with->notes;
+        consensus::Value v2;
+        require(consensus::decode(consensus::encode(v), v2, policy.limits, error) && consensus::encode(v2) == consensus::encode(v),
+                "a consensus value with notes round trip: " + error);
+        v.contents.notes.clear();
+        const Bytes plain = consensus::encode(v);
+        require(consensus::decode(plain, v2, policy.limits, error) && v2.contents.notes.empty(), "and without notes: " + error);
+    }
+
+    // 7. Replay and reopening reproduce the notes exactly.
+    const Hash256 root = e.stateRoot();
+    const NoteTable table = e.notes();
+    {
+        std::vector<Block> all;
+        for (std::uint64_t h = 1; h <= e.height(); ++h) {
+            Bytes raw;
+            std::optional<Bytes> ring;
+            Block blk;
+            require(e.storedHeight(h, raw, ring, error) && decode(raw, blk, policy.limits, error), "stored block: " + error);
+            all.push_back(blk);
+        }
+        auto replayed = Engine::replay(policy, all, error);
+        require(replayed && replayed->stateRoot() == root && replayed->notes() == table, "replay reproduces the notes: " + error);
+    }
+    opened.reset();
+    auto again = Engine::open(dir, policy, Genesis{}, error);
+    require(again && again->stateRoot() == root && again->notes() == table, "reopening (snapshot and replay) keeps the notes: " + error);
+    fs::remove_all(tmpl);
+    std::cout << "notes: issue with price, endorse with recourse, overdue, partial and full payment, coupons, encodings, "
+                 "replay and reopening ok\n";
+}
+
 int main(int argc, char** argv) {
     try {
         const std::string mode = argc > 1 ? argv[1] : "engine";
@@ -1410,6 +1583,7 @@ int main(int argc, char** argv) {
         else if (mode == "caps") capsTests();
         else if (mode == "memo") memoTests();
         else if (mode == "keys") keysTests();
+        else if (mode == "notes") notesTests();
         else throw std::runtime_error("usage: primechain-next-tests codec|engine|transfers|persistence|parameters|chain|caps|memo [limit]");
         return 0;
     } catch (const std::exception& e) {

@@ -245,6 +245,9 @@ bool answerItem(const QueryEnv& env, Heights& heights, const query::ItemRequest&
     case query::ItemKind::RingReveal:
         if ((ok = l->batch && i < l->batch->reveals.size())) a.item = encode(l->batch->reveals[i]);
         break;
+    case query::ItemKind::Note:
+        if ((ok = i < b.notes.size())) a.item = encode(b.notes[i]);
+        break;
     }
     if (!ok || sha3(a.item) != q.hash) {
         reason = "the index names an item the stored block does not hold (height " + std::to_string(t.height) + ")";
@@ -467,6 +470,34 @@ bool answerValidators(const QueryEnv& env, const query::ValidatorsRequest&, Answ
     return true;
 }
 
+// M2: open notes from the engine's state (not the index): one by ID, those an address is party to, or all.
+bool answerNotes(const QueryEnv& env, const query::NotesRequest& q, Answer& out, std::string& reason) {
+    const Engine& engine = *env.engine;
+    query::NotesAnswer a;
+    a.height = engine.height();
+    if (q.note != Hash256{}) {
+        const auto it = engine.notes().find(q.note);
+        if (it == engine.notes().end()) {
+            reason = "no open note with that ID (unknown, or fully paid)";
+            return false;
+        }
+        a.notes.push_back(query::NoteEntry{it->first, it->second});
+    } else {
+        for (const auto& [id, n] : engine.notes()) {
+            const bool party = q.address.empty() || n.issuer == q.address || n.holder == q.address ||
+                               std::find(n.recourse.begin(), n.recourse.end(), q.address) != n.recourse.end();
+            if (!party) continue;
+            if (a.notes.size() >= query::kMaxPage) {
+                a.more = true;
+                break;
+            }
+            a.notes.push_back(query::NoteEntry{id, n});
+        }
+    }
+    out = std::move(a);
+    return true;
+}
+
 bool answerStatus(const QueryEnv& env, Answer& out) {
     query::StatusAnswer a;
     if (env.status) a.status = wire::encodeBody(wire::Message(env.status()));
@@ -495,6 +526,7 @@ bool answerQuery(const QueryEnv& env, const query::Request& request, Answer& out
     if (const auto* q = std::get_if<query::FactorRequest>(&request)) return answerFactor(env, heights, *q, out, reason);
     if (const auto* q = std::get_if<query::PrattRequest>(&request)) return answerPratt(env, heights, *q, out, reason);
     if (const auto* q = std::get_if<query::ValidatorsRequest>(&request)) return answerValidators(env, *q, out, reason);
+    if (const auto* q = std::get_if<query::NotesRequest>(&request)) return answerNotes(env, *q, out, reason);
     return answerStatus(env, out);
 }
 

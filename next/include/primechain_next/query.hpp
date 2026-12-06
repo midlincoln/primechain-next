@@ -9,6 +9,7 @@
 //   55 BLOCK_REQUEST        60 PRATT_REQUEST
 //   56 LATEST_REQUEST       61 VALIDATORS_REQUEST
 //   57 REWARDS_REQUEST      62 QUERY_STATUS_REQUEST
+//   65 NOTES_REQUEST (M2: open notes)
 //
 // Part of the shared library (rule 3): the follower answers with it, the wallet and explorer (T1b) ask
 // with it. The answers are not proven (A4): they are trusted because the follower is the asker's own.
@@ -19,6 +20,7 @@
 // height, by its own clock. A follower that synced late has its sync times, not the mining times; two
 // followers give different times for the same height; 0 is unknown (heights indexed by a rebuild or a
 // repair that were never applied live). Never use them for anything but display and rough grouping.
+#include "primechain_next/notes.hpp"
 #include "primechain_next/wire.hpp"
 
 #include <optional>
@@ -81,7 +83,7 @@ void encode(Writer& w, const Event& e);
 bool decode(Reader& r, Event& e);
 
 // The item kinds of txs.ix and of ITEM answers.
-enum class ItemKind : std::uint8_t { Transfer = 1, Governance = 2, RingCommit = 3, RingPayee = 4, RingReveal = 5 };
+enum class ItemKind : std::uint8_t { Transfer = 1, Governance = 2, RingCommit = 3, RingPayee = 4, RingReveal = 5, Note = 6 };
 const char* itemKindName(ItemKind kind);
 
 // A block's summary, as blocks.ix keeps it (plus the local time, which is not derived: see local_time).
@@ -149,9 +151,16 @@ struct ValidatorsRequest {
 struct StatusRequest {
     bool operator==(const StatusRequest&) const = default;
 };
-// In type order: alternative i is type 53 + i.
+// M2 (type 65): one note by its ID (note set), else the open notes an address issued, holds or answers for
+// with recourse (address set), else every open note; at most kMaxPage, in ID order.
+struct NotesRequest {
+    Address address;
+    Hash256 note{};
+    bool operator==(const NotesRequest&) const = default;
+};
+// In type order: alternative i is type 53 + i for i <= 9; NotesRequest (alternative 10) is type 65.
 using Request = std::variant<HistoryRequest, ItemRequest, BlockRequest, LatestRequest, RewardsRequest, PoolRequest,
-                             FactorRequest, PrattRequest, ValidatorsRequest, StatusRequest>;
+                             FactorRequest, PrattRequest, ValidatorsRequest, StatusRequest, NotesRequest>;
 wire::Type typeOf(const Request& request);
 bool isRequestType(std::uint8_t type);
 Bytes encodeRequest(const Request& request);
@@ -274,9 +283,20 @@ struct StatusAnswer {
     std::string stopped;           // why indexing stopped (empty: it runs)
     bool operator==(const StatusAnswer&) const = default;
 };
-// In the order of the requests: alternative i answers type 53 + i.
+struct NoteEntry {
+    Hash256 id{};
+    Note note;
+    bool operator==(const NoteEntry&) const = default;
+};
+struct NotesAnswer {
+    std::uint64_t height{0};       // the chain height the notes are at (overdue is computed against it)
+    std::vector<NoteEntry> notes;  // in ID order
+    bool more{false};              // more than kMaxPage matched
+    bool operator==(const NotesAnswer&) const = default;
+};
+// In the order of the requests: alternative i answers type 53 + i (NotesAnswer: 65).
 using Answer = std::variant<HistoryAnswer, ItemAnswer, BlockAnswer, LatestAnswer, RewardsAnswer, PoolAnswer, FactorAnswer,
-                            PrattAnswer, ValidatorsAnswer, StatusAnswer>;
+                            PrattAnswer, ValidatorsAnswer, StatusAnswer, NotesAnswer>;
 wire::Type requestTypeOf(const Answer& answer);
 Bytes encodeAnswer(const Answer& answer);  // the QUERY_ANSWER body: the request's type, then the answer
 bool decodeAnswer(const Bytes& body, Answer& out, std::string& error);

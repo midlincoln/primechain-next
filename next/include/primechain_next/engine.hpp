@@ -6,6 +6,7 @@
 #include "primechain_next/consensus_messages.hpp"
 #include "primechain_next/journal.hpp"
 #include "primechain_next/model.hpp"
+#include "primechain_next/notes.hpp"
 #include "primechain_next/parameters.hpp"
 #include "primechain_next/registry.hpp"
 #include "primechain_next/store.hpp"
@@ -223,9 +224,9 @@ public:
     // counted here; included ones are not counted. Statistics of this process, not state.
     struct MempoolDrops {
         std::uint64_t ranges{0}, primes{0}, transfers{0}, governance{0}, ring_commits{0}, ring_payees{0},
-            ring_reveals{0}, ring_works{0};
+            ring_reveals{0}, ring_works{0}, notes{0};
         std::uint64_t total() const {
-            return ranges + primes + transfers + governance + ring_commits + ring_payees + ring_reveals + ring_works;
+            return ranges + primes + transfers + governance + ring_commits + ring_payees + ring_reveals + ring_works + notes;
         }
     };
     const MempoolDrops& mempoolDrops() const { return drops_; }
@@ -233,8 +234,15 @@ public:
     std::set<Hash256> mempoolHashes() const;
     std::size_t mempoolCount() const {
         return pending_.size() + pending_primes_.size() + pending_transfers_.size() + pending_governance_.size() +
-               pendingRingCount() + pending_works_.size();
+               pendingRingCount() + pending_works_.size() + pending_notes_.size();
     }
+
+    // M2 Notes, part 1 (engine_notes.cpp). Submission checks form, signatures, fee minimum and that the
+    // nonce is ahead; the nonce order, balances and the note are checked at inclusion. At most [8] waiting
+    // and [8] in a block, as transfers. Applied after the ring payees.
+    bool submitNote(const NoteTx& note, std::string& error);
+    const NoteTable& notes() const { return notes_; }  // the open notes (state)
+    std::size_t pendingNoteCount() const { return pending_notes_.size(); }
 
     // Key registry: each key is stored once (in the block where it is first accepted).
     bool hasKey(const Address& address) const { return keys_.count(address) != 0; }
@@ -353,6 +361,8 @@ private:
     // segments were checked in full at these positions under the limits in force (applyDecidedRingBatch),
     // so the segment check is not repeated (the rows are still built from the chain's primes).
     bool applyRingBatch(const RingBatch& batch, bool append, std::string& error, bool segments_checked = false);
+    bool checkNoteForm(const NoteTx& n, std::string& error) const;  // M2
+    bool applyNote(const NoteTx& n, std::string& error);
     bool checkGovernanceForm(const GovernanceTx& tx, std::string& error) const;
     bool applyGovernance(const GovernanceTx& tx, std::string& error);
     bool isScheduled(const Hash256& proposal_id) const;
@@ -432,6 +442,8 @@ private:
     std::vector<RingCommit> pending_ring_commits_, included_ring_commits_;
     std::vector<RingPayee> pending_ring_payees_, included_ring_payees_;
     std::vector<RingReveal> pending_ring_reveals_;
+    std::vector<NoteTx> pending_notes_, included_notes_;     // M2
+    NoteTable notes_;                                         // M2: open notes (state; a light member, copied by dry runs)
     Hash256 open_batch_hash_{};                               // B3.6: the ring batch of the open block (zero: none)
     std::uint64_t outcomes_height_{0};                        // the block lastRingOutcomes() describes
     std::vector<BalanceChange> changes_;                      // T1a: of height changes_height_ (not state)

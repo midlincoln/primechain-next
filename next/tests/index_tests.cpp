@@ -355,6 +355,8 @@ void codecTest() {
         query::PrattRequest{Integer(1009)},
         query::ValidatorsRequest{},
         query::StatusRequest{},
+        query::NotesRequest{"pcx-someone", Hash256{}},  // M2 (type 65)
+        query::NotesRequest{"", sha3(Bytes{5})},
     };
     const wire::Context local = query::queryContext(network);
     std::set<std::uint8_t> seen;
@@ -374,7 +376,7 @@ void codecTest() {
         require(wire::checkHeader(frame.data(), local, h) == wire::Refusal::None && h.type == static_cast<std::uint8_t>(type),
                 "the query socket accepts it from its header");
     }
-    require(seen.size() == 10, "every request type has a sample");
+    require(seen.size() == 11, "every request type has a sample");
     // Test 5 (codec): every query type (53-64) is refused from its header on every other side.
     for (std::uint8_t t = wire::kFirstQueryType; t <= wire::kLastQueryType; ++t) {
         const wire::TypeInfo* info = wire::typeInfo(t);
@@ -404,7 +406,12 @@ void codecTest() {
     bad = pratt;
     bad.nodes.erase(bad.nodes.begin() + 1);
     require(!query::verifyPratt(bad, why), "a missing node is refused");
-    std::vector<query::Answer> answers = {query::Answer(pratt), query::Answer(query::LatestAnswer{}), query::Answer(query::StatusAnswer{})};
+    query::NotesAnswer notes;  // M2
+    notes.height = 77;
+    notes.notes.push_back(query::NoteEntry{sha3(Bytes{6}), Note{"pcx-a", "pcx-b", {{80, Amount(5)}, {90, Amount(7)}}, Amount(3), 70, {"pcx-c"}}});
+    notes.more = true;
+    std::vector<query::Answer> answers = {query::Answer(pratt), query::Answer(query::LatestAnswer{}), query::Answer(query::StatusAnswer{}),
+                                          query::Answer(notes)};
     for (const auto& a : answers) {
         query::Answer back;
         std::string error;

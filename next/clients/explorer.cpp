@@ -36,7 +36,8 @@ int usage() {
                  "  status                     network, height, tip, frontier, last prime, blocks per hour and day,\n"
                  "                             validators, the follower's index\n"
                  "  latest [N]                 the last N blocks (10; at most 1,000)\n"
-                 "  block H|HASH [--full]      one block; --full adds every range, transfer, vote and ring item\n"
+                 "  block H|HASH [--full]      one block; --full adds every range, transfer, vote, ring item and note\n"
+                 "  note ID                    an open note (M2): issuer, holder, schedule, paid, overdue\n"
                  "  prime P                    the block that closed with P, its provider and witness\n"
                  "  factor N                   the factorization of N from the divisors recorded on the chain\n"
                  "  pratt P                    the full Pratt certificate of P, checked before it is shown\n"
@@ -235,6 +236,8 @@ std::string transferJson(const Transfer& t) {
     return o.str();
 }
 
+const char* noteKindText(NoteKind k) { return k == NoteKind::Issue ? "issue" : k == NoteKind::Endorse ? "endorse" : "pay"; }
+
 std::string blockJson(const query::BlockAnswer& a, const Block& b) {
     std::ostringstream o;
     std::string s = summaryJson(a.summary);
@@ -260,6 +263,18 @@ std::string blockJson(const query::BlockAnswer& a, const Block& b) {
     o << "],\"ring_payee_list\":[";
     for (std::size_t i = 0; i < b.ring_payees.size(); ++i)
         o << (i ? "," : "") << "{\"ring\":" << b.ring_payees[i].ring << ",\"payee\":" << js(b.ring_payees[i].payee) << "}";
+    o << "],\"note_list\":[";  // M2
+    for (std::size_t i = 0; i < b.notes.size(); ++i) {
+        const NoteTx& n = b.notes[i];
+        Amount money;
+        for (const auto& m : n.money) money = *money.add(m.amount);
+        o << (i ? "," : "") << "{\"kind\":" << js(std::string(noteKindText(n.kind))) << ",\"note\":"
+          << js(n.kind == NoteKind::Issue ? noteId(n) : n.note) << ",\"signer\":" << js(n.signer) << ",\"holder\":" << js(n.holder)
+          << ",\"recourse\":" << (n.recourse ? "true" : "false") << ",\"money\":" << js(money) << ",\"payments\":[";
+        for (std::size_t j = 0; j < n.schedule.size(); ++j)
+            o << (j ? "," : "") << "{\"height\":" << n.schedule[j].height << ",\"amount\":" << js(n.schedule[j].amount) << "}";
+        o << "]}";
+    }
     o << "]";
     // The ring batch applied before the block (its reveals and ring works): its size and hash here;
     // its items are certificate data, not listed.
@@ -275,6 +290,41 @@ bool decodeBlock(const query::BlockAnswer& a, Block& b) {
         return false;
     }
     return true;
+}
+
+// M2: one open note, with its schedule and what is due.
+int note() {
+    if (args.empty()) return usage();
+    Bytes raw;
+    query::NotesRequest q;
+    if (!unhex(args[0], raw) || raw.size() != 32) return usage();
+    std::copy(raw.begin(), raw.end(), q.note.begin());
+    int rc = 0;
+    const auto a = askFor<query::NotesAnswer>(q, rc);
+    if (!a) return rc;
+    const auto& [id, n] = a->notes.at(0);
+    const auto total = noteTotal(n.schedule);
+    const auto next = noteNextPayment(n);
+    const Amount overdue = noteOverdueAmount(n, a->height);
+    if (json()) {
+        std::cout << "{\"id\":" << js(id) << ",\"height\":" << a->height << ",\"issuer\":" << js(n.issuer) << ",\"holder\":" << js(n.holder)
+                  << ",\"issued\":" << n.issued << ",\"total\":" << js(total ? *total : Amount{}) << ",\"paid\":" << js(n.paid)
+                  << ",\"overdue\":" << js(overdue) << ",\"payments\":[";
+        for (std::size_t j = 0; j < n.schedule.size(); ++j)
+            std::cout << (j ? "," : "") << "{\"height\":" << n.schedule[j].height << ",\"amount\":" << js(n.schedule[j].amount) << "}";
+        std::cout << "],\"recourse\":[";
+        for (std::size_t j = 0; j < n.recourse.size(); ++j) std::cout << (j ? "," : "") << js(n.recourse[j]);
+        std::cout << "]}\n";
+        return 0;
+    }
+    std::cout << "note       " << hex(id) << "\nissuer     " << n.issuer << "\nholder     " << n.holder << "\nissued     height " << n.issued
+              << "\ntotal      " << primeText(total ? *total : Amount{}) << " P\npaid       " << primeText(n.paid) << " P\n";
+    if (next) std::cout << "next       " << primeText(next->amount) << " P at height " << next->height << "\n";
+    std::cout << "status     " << (overdue != Amount{} ? "OVERDUE " + primeText(overdue) + " P" : std::string("in order")) << " at height "
+              << a->height << "\n";
+    for (const auto& p : n.schedule) std::cout << "  pays " << primeText(p.amount) << " P at height " << p.height << "\n";
+    for (const auto& r : n.recourse) std::cout << "  endorser with recourse " << r << "\n";
+    return 0;
 }
 
 int block() {
@@ -316,6 +366,17 @@ int block() {
                   << hex(proposalId(v.proposal)).substr(0, 16) << "\n";
     for (const auto& c : b.ring_commits) std::cout << "  ring commit by " << c.discoverer << "\n";
     for (const auto& x : b.ring_payees) std::cout << "  ring payee ring " << x.ring << " -> " << x.payee << "\n";
+    for (const auto& n : b.notes) {  // M2
+        Amount money, total;
+        for (const auto& m : n.money) money = *money.add(m.amount);
+        for (const auto& p : n.schedule) total = *total.add(p.amount);
+        std::cout << "  note " << noteKindText(n.kind) << " " << hex(n.kind == NoteKind::Issue ? noteId(n) : n.note).substr(0, 16) << " by "
+                  << n.signer;
+        if (n.kind == NoteKind::Issue) std::cout << ": " << primeText(total) << " P in " << n.schedule.size() << " payment(s) to " << n.holder;
+        if (n.kind == NoteKind::Endorse) std::cout << " to " << n.holder << (n.recourse ? " (with recourse)" : "");
+        if (money != Amount{}) std::cout << (n.kind == NoteKind::Pay ? ", paid " : ", price ") << primeText(money) << " P";
+        std::cout << "\n";
+    }
     for (const auto& k : b.new_keys) std::cout << "  new key  " << k.address << "\n";
     if (a->ring_batch) std::cout << "  ring batch " << a->ring_batch->size() << " bytes, applied before this block\n";
     return 0;
@@ -773,6 +834,7 @@ int main(int argc, char** argv) {
         if (command == "status") return status();
         if (command == "latest") return latest();
         if (command == "block") return block();
+        if (command == "note") return note();
         if (command == "prime") return prime();
         if (command == "factor") return factor();
         if (command == "pratt") return pratt();
