@@ -71,13 +71,13 @@ int usage() {
                  "           [--price X --out FILE] [--fee X] [--yes]\n"
                  "                                        promise HOLDER the payments; with a price the holder pays\n"
                  "                                        it and must co-sign: written to FILE for note-cosign\n"
-                 "  note-endorse --network ID --connect HOST:PORT --key FILE --note ID --to NEW [--recourse]\n"
+                 "  note-endorse --network ID --connect HOST:PORT --query PATH --key FILE --note ID --to NEW [--recourse]\n"
                  "           [--price X --out FILE] [--fee X] [--yes]   pass a note you hold to NEW\n"
                  "  note-pay --network ID --connect HOST:PORT --key FILE --note ID --amount X [--fee X] [--yes]\n"
                  "                                        pay towards a note; the chain pays whoever holds it\n"
                  "  note-cosign --network ID --connect HOST:PORT --key FILE --file FILE [--yes]\n"
                  "                                        sign a priced issue or endorsement as the holder, and send\n"
-                 "  notes --query PATH --network ID [--key FILE | --address A | --note ID] [--json]\n"
+                 "  notes --query PATH --network ID [--key FILE | --address A | --note ID] [--after ID] [--json]\n"
                  "                                        open notes you issued, hold or answer for, with what is due\n"
                  "  options: --passphrase-file FILE (mode 0600), else PRIMECHAIN_NEXT_WALLET_PASSPHRASE, else a\n"
                  "           prompt; --bind ADDR (the local address to connect from)\n";
@@ -1081,6 +1081,31 @@ int finishNote(NoteTx& n, const KeyPair& k, bool key_registered, Connection& con
     return 0;
 }
 
+// One open note from the follower (--query); nullopt with `error` if there is none or no follower.
+std::optional<query::NoteEntry> askNote(const Hash256& id, std::uint64_t* height, std::string& error) {
+    if (opt("query").empty()) { error = "needs --query PATH (the follower's query.sock) to read the note"; return std::nullopt; }
+    bool refused = false;
+    query::NotesRequest q;
+    q.note = id;
+    const auto ans = ask(opt("query"), opt("network"), q, error, refused);
+    const auto* a = ans ? std::get_if<query::NotesAnswer>(&*ans) : nullptr;
+    if (!a || a->notes.empty()) {
+        if (error.empty()) error = "no open note " + hex(id);
+        return std::nullopt;
+    }
+    if (height) *height = a->height;
+    return a->notes[0];
+}
+
+void printNoteState(const query::NoteEntry& e, std::uint64_t height, std::ostream& os) {
+    const auto& n = e.note;
+    const auto total = noteTotal(n.schedule);
+    os << "  the note now: issuer " << n.issuer << ", " << primeText(noteOutstanding(n)) << " P of "
+       << primeText(total ? *total : Amount{}) << " P still owed";
+    if (const Amount od = noteOverdueAmount(n, height); od != Amount{}) os << ", OVERDUE " << primeText(od) << " P";
+    os << "\n";
+}
+
 bool hashArg(const std::string& name, Hash256& out, std::string& error) {
     Bytes raw;
     if (!unhex(opt(name), raw) || raw.size() != 32) { error = "--" + name + " must be 64 hex digits"; return false; }
@@ -1103,7 +1128,7 @@ bool scheduleArg(std::uint64_t now, std::vector<NotePayment>& out, std::string& 
             return false;
         }
         NotePayment p;
-        p.height = std::stoull(digits) + (rel ? now : 0);
+        p.height = std::stoull(digits) + (rel ? now + 1 : 0);  // +N: N blocks after the next one (which may issue it)
         if (!parseAmount(part.substr(colon + 1), p.amount, error) || p.amount == Amount(0)) {
             if (error.empty()) error = "--pay: a payment of zero";
             return false;
@@ -1134,6 +1159,20 @@ int noteCommand(NoteKind kind) {
     n.nonce = freeNonces(*a, readSentLog(), 1).at(0);
     if (kind != NoteKind::Issue && !hashArg("note", n.note, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
     if (kind == NoteKind::Issue && !scheduleArg(a->height, n.schedule, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
+    if (kind == NoteKind::Endorse) {  // the paid amount is signed: a payment cannot slip in before the sale
+        std::uint64_t h = 0;
+        const auto e = askNote(n.note, &h, error);
+        if (!e) { std::cerr << what << ": " << error << "\n"; return 2; }
+        if (e->note.holder != me) { std::cerr << what << ": you do not hold this note (" << e->note.holder << " does)\n"; return 1; }
+        n.paid = e->note.paid;
+        printNoteState(*e, h, std::cout);
+    }
+    if (kind == NoteKind::Pay && !opt("query").empty()) {
+        std::uint64_t h = 0;
+        const auto e = askNote(n.note, &h, error);
+        if (!e) { std::cerr << what << ": " << error << "\n"; return 2; }
+        printNoteState(*e, h, std::cout);
+    }
     if (kind != NoteKind::Pay) {
         n.holder = opt("to");
         n.recourse = kind == NoteKind::Endorse && flag("recourse");
@@ -1177,13 +1216,23 @@ int noteCosign() {
     if (!n.public_key.empty() && !verifyWithKey(n.public_key, noteSigningPayload(n), n.signature)) {
         std::cerr << "note-cosign: the signer's signature does not verify\n";
         return 1;
-    }
+    }  // without the signer's key in the file (a registered signer), the validators check the signature
     Connection conn(opt("network"));
     if (!connect(conn, error)) { std::cerr << "note-cosign: " << error << "\n"; return 2; }
     const auto a = conn.account(me, 10, error);
     if (!a) { std::cerr << "note-cosign: " << error << "\n"; return 2; }
     std::cout << "note-cosign: you pay " << primeText(moneyTotal(n.money)) << " P and receive the note:\n";
     printNoteTx(n, std::cout);
+    if (n.kind == NoteKind::Endorse) {  // what is still owed, from your own follower
+        std::uint64_t h = 0;
+        const auto e = askNote(n.note, &h, error);
+        if (!e) { std::cerr << "note-cosign: " << error << "\n"; return 2; }
+        printNoteState(*e, h, std::cout);
+        if (e->note.paid != n.paid || e->note.holder != n.signer) {
+            std::cerr << "note-cosign: the note changed since it was signed (paid or holder); not signing\n";
+            return 1;
+        }
+    }
     if (!confirm("note-cosign")) return 1;
     if (!a->key_registered) n.holder_key = k.public_key;
     auto sig = signWithKey(k.secret_key, noteSigningPayload(n), error);
@@ -1204,6 +1253,7 @@ int notesList() {
     } else {
         q.address = addressArg(error);
         if (q.address.empty()) { std::cerr << "notes: " << error << "\n"; return 64; }
+        if (!opt("after").empty() && !hashArg("after", q.after, error)) { std::cerr << "notes: " << error << "\n"; return 64; }
     }
     bool refused = false;
     const auto ans = ask(opt("query"), opt("network"), q, error, refused);
@@ -1236,6 +1286,7 @@ int notesList() {
         }
     }
     if (json) std::cout << "],\"more\":" << (a->more ? "true" : "false") << "}\n";
+    else if (a->more) std::cout << "more: notes --after " << hex(a->notes.back().id) << "\n";
     return 0;
 }
 

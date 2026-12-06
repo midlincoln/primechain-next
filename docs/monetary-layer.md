@@ -913,7 +913,10 @@ Code: `NoteTx` in `next/include/primechain_next/model.hpp`, the table in `notes.
   issuing block: one payment is a discount note, several a coupon bond or instalments. Optional price,
   paid by the first holder to the issuer in the same transaction; then the holder signs too.
 - **Endorse:** only the holder; to another address; with or without recourse (the endorser is listed and
-  answers if the issuer does not pay); optional price, paid by the new holder, who then signs too.
+  answers if the issuer does not pay); optional price, paid by the new holder, who then signs too. The
+  endorsement states what the note has been paid so far, and is refused if that changed before it was
+  included, so a buyer never pays the price of a note that was paid down in the meantime (review,
+  2026-12-06). The wallet reads it from the follower and shows the buyer what is still owed.
 - **Pay:** anyone; the money goes to whoever holds the note at that block, the oldest payment first;
   early and partial payment allowed, more than is still owed refused. Fully paid notes leave the table.
 - **Overdue** is computed: a payment due at or before the current height and not covered.
@@ -923,12 +926,17 @@ Code: `NoteTx` in `next/include/primechain_next/model.hpp`, the table in `notes.
   and snapshots without notes keep their old encoding.
 - **Two signatures:** the holder's key is not in the signed payload (it is added at co-signing and must
   be the key of the holder's address), so the signer signs first and the holder second.
-- **Follower query:** `NOTES_REQUEST` (type 65): one note, an address's notes, or all.
+- **Follower query:** `NOTES_REQUEST` (type 65): one note, an address's notes, or all; in pages (at most
+  100 notes or about 2 MB, with a cursor), so notes issued to an address unasked cannot block its answer.
 - **Wallet:** `note-issue`, `note-endorse`, `note-pay`, `note-cosign` (a priced issue or endorsement:
   the signer writes a file, the holder co-signs and sends it), `notes`. **Explorer:** `note ID`, notes in
   `block --full`.
 - **Not yet:** floaters, guarantors (aval), liens on rings, note series, claims on endorsers with
   recourse (listed only), bank sight notes (M3).
+- **Known limit, before main net:** the table's root is cached and recomputed only after a change, but
+  is still a hash over every open note, and dry runs copy the table. Fine for the testnet; before main
+  net the table becomes a journaled heavy member with an incremental root, and open notes get a bound
+  (per issuer, or a deposit).
 
 ### Public debt: note series (2026-11-27)
 

@@ -444,6 +444,13 @@ private:
     std::vector<RingReveal> pending_ring_reveals_;
     std::vector<NoteTx> pending_notes_, included_notes_;     // M2
     NoteTable notes_;                                         // M2: open notes (state; a light member, copied by dry runs)
+    // M2: financeRoot(notes_), recomputed only after the notes change (stateRoot and the header use it).
+    // Not state. Before main net: make the table a journaled heavy member (b3.7 problem 1) and its root incremental.
+    mutable std::optional<Hash256> finance_root_cache_;
+    Hash256 cachedFinanceRoot() const {
+        if (!finance_root_cache_) finance_root_cache_ = financeRoot(notes_);
+        return *finance_root_cache_;
+    }
     Hash256 open_batch_hash_{};                               // B3.6: the ring batch of the open block (zero: none)
     std::uint64_t outcomes_height_{0};                        // the block lastRingOutcomes() describes
     std::vector<BalanceChange> changes_;                      // T1a: of height changes_height_ (not state)

@@ -1486,6 +1486,20 @@ void notesTests() {
             "C holds the note; B is liable with recourse");
     require(e.blocks().back().notes.size() == 1 && e.nonce(A.address) == 1, "the non-holder's endorsement was left out");
 
+    // 2b. An endorsement states what was paid; a payment between signing and inclusion makes it fail (a buyer never
+    // pays the price of a note that was paid down meanwhile).
+    {
+        NoteTx stale = makeNote(e, C, NoteKind::Endorse, 1, a, id, {}, A.address);
+        stale.paid = Amount(1);  // signed against another state
+        stale.signature = sign(C, noteSigningPayload(stale));
+        require(e.submitNote(stale, error), "queued: " + error);
+        mineOne(e, miners);
+        require(e.notes().at(id).holder == C.address && e.nonce(C.address) == 0, "an endorsement signed for another paid amount is refused");
+        NoteTx issue_paid = makeNote(e, A, NoteKind::Issue, 2, a, {}, {{h0, Amount(5)}}, B.address);
+        issue_paid.paid = Amount(1);
+        issue_paid.signature = sign(A, noteSigningPayload(issue_paid));
+        require(!e.submitNote(issue_paid, error) && error == "only an endorsement states what was paid", "paid only on endorsements: " + error);
+    }
     // 3. Overdue: computed from the schedule and the height.
     while (e.height() < h0) mineOne(e, miners);
     require(!noteOverdue(e.notes().at(id), h0 - 1) && noteOverdue(e.notes().at(id), e.height()) &&

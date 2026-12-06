@@ -262,6 +262,8 @@ struct NoteTx {
     std::vector<NotePayment> schedule;  // issue only: strictly increasing heights
     Address holder;                     // issue: the first holder; endorse: the new holder; pay: empty
     bool recourse{false};               // endorse only: the endorser answers if the issuer does not pay
+    Amount paid;                        // endorse only: what the note has been paid so far, as both sides saw it;
+                                        // refused if the note has changed (a payment cannot slip in before a sale)
     std::vector<NoteMoney> money;       // issue, endorse: the price (from the holder to the signer); pay: the payment
     Integer fee_asset;
     Amount fee;

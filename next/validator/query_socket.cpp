@@ -483,14 +483,19 @@ bool answerNotes(const QueryEnv& env, const query::NotesRequest& q, Answer& out,
         }
         a.notes.push_back(query::NoteEntry{it->first, it->second});
     } else {
-        for (const auto& [id, n] : engine.notes()) {
+        // A page: at most kDefaultPage notes and about 2 MB (a note is at most ~15 KB), so anyone who issues an
+        // address many notes cannot push its answer past kMaxAnswerBytes.
+        std::size_t bytes = 0;
+        for (auto it = engine.notes().upper_bound(q.after); it != engine.notes().end(); ++it) {
+            const auto& [id, n] = *it;
             const bool party = q.address.empty() || n.issuer == q.address || n.holder == q.address ||
                                std::find(n.recourse.begin(), n.recourse.end(), q.address) != n.recourse.end();
             if (!party) continue;
-            if (a.notes.size() >= query::kMaxPage) {
+            if (a.notes.size() >= query::kDefaultPage || bytes > (2u << 20)) {
                 a.more = true;
                 break;
             }
+            bytes += 128 + n.schedule.size() * 24 + n.recourse.size() * 64;
             a.notes.push_back(query::NoteEntry{id, n});
         }
     }

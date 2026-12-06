@@ -36,6 +36,7 @@ bool Engine::checkNoteForm(const NoteTx& n, std::string& error) const {
     const auto money = moneyTotal(n.money);
     if (!money || (money->raw() >> 100)) { error = "amount overflow"; return false; }
     const bool priced = !n.money.empty();
+    if (n.kind != NoteKind::Endorse && n.paid != Amount{}) { error = "only an endorsement states what was paid"; return false; }
     switch (n.kind) {
     case NoteKind::Issue: {
         if (n.note != Hash256{}) { error = "an issue names no note"; return false; }
@@ -101,6 +102,7 @@ bool Engine::applyNote(const NoteTx& n, std::string& error) {
     case NoteKind::Endorse:
         if (it == notes_.end()) { error = "unknown or paid note"; return false; }
         if (it->second.holder != n.signer) { error = "only the holder endorses a note"; return false; }
+        if (it->second.paid != n.paid) { error = "the note was paid since the endorsement was signed"; return false; }
         break;
     case NoteKind::Pay:
         if (it == notes_.end()) { error = "unknown or paid note"; return false; }
@@ -161,6 +163,7 @@ bool Engine::applyNote(const NoteTx& n, std::string& error) {
     for (const auto& x : touched) refreshAsset(x);
 
     // The note.
+    finance_root_cache_.reset();
     switch (n.kind) {
     case NoteKind::Issue:
         notes_.emplace(id, Note{n.signer, n.holder, n.schedule, Amount{}, h, {}});

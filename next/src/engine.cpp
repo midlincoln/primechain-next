@@ -150,7 +150,7 @@ Hash256 Engine::stateRoot() const {
     w.hash(governanceDigest());
     if (!notes_.empty()) {  // M2: the open notes (absent: the root is unchanged)
         w.text("primechain-next/notes");
-        w.hash(financeRoot(notes_));
+        w.hash(cachedFinanceRoot());
     }
     return sha3(w.data());
 }
@@ -896,7 +896,7 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     for (const auto& n : block.notes) tx_leaves.push_back(encode(n));
     h.transactions_root = merkleRoot(tx_leaves);
     h.state_root = stateRoot();
-    h.finance_root = financeRoot(notes_);  // M2: zero while no note is open
+    h.finance_root = cachedFinanceRoot();  // M2: zero while no note is open
     // ring-records section 3 (proposed form): the ring records with their tips and pause state,
     // ordered by number, the open commits, then the ring batch decided for this block (its ring
     // blocks and reveals), if any (B3.6: the root covers every ring batch since the last prime).
@@ -1200,6 +1200,7 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
     ring_batches_.clear();
     pending_works_.clear();
     notes_.clear();
+    finance_root_cache_.reset();
     if (!r.done()) {  // M2: open notes
         if (!r.varint(count) || count == 0 || count > r.remaining()) return fail("bad note table");
         for (std::uint64_t i = 0; i < count; ++i) {

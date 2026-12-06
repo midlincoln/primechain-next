@@ -355,8 +355,8 @@ void codecTest() {
         query::PrattRequest{Integer(1009)},
         query::ValidatorsRequest{},
         query::StatusRequest{},
-        query::NotesRequest{"pcx-someone", Hash256{}},  // M2 (type 65)
-        query::NotesRequest{"", sha3(Bytes{5})},
+        query::NotesRequest{"pcx-someone", Hash256{}, sha3(Bytes{9})},  // M2 (type 65)
+        query::NotesRequest{"", sha3(Bytes{5}), Hash256{}},
     };
     const wire::Context local = query::queryContext(network);
     std::set<std::uint8_t> seen;

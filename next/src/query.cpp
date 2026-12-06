@@ -130,6 +130,7 @@ struct RequestWriter {
     void operator()(const NotesRequest& q) const {
         w.text(q.address);
         w.hash(q.note);
+        w.hash(q.after);
     }
 };
 
@@ -598,7 +599,7 @@ bool decodeRequest(wire::Type type, const Bytes& body, Request& out, std::string
     case 9: ok = true; out = StatusRequest{}; break;
     case 10: {
         NotesRequest q;
-        ok = r.text(q.address, kMaxText) && r.hash(q.note);
+        ok = r.text(q.address, kMaxText) && r.hash(q.note) && r.hash(q.after);
         if (ok) out = std::move(q);
         break;
     }

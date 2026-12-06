@@ -3002,7 +3002,7 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         const std::string id = iss.substr(iss.find(tag) + tag.size(), 64);
         const auto [rw, wrong] = send({"note-cosign", "--key", keys[1], "--file", file}, "cosign-wrong");
         require(rw != 0 && wrong.find("not a priced note for") != std::string::npos, "Dave cannot co-sign Carol's note:\n" + wrong);
-        const auto [rc, co] = send({"note-cosign", "--key", keys[0], "--file", file}, "cosign");
+        const auto [rc, co] = send({"note-cosign", "--key", keys[0], "--file", file, "--query", qs}, "cosign");
         require(rc == 0 && co.find(": accepted") != std::string::npos && co.find(id) != std::string::npos, "Carol co-signs:\n" + co);
         std::string listed;
         require(waitFor([&] { listed = notesOf(carol, "carol-notes").second; return listed.find(id) != std::string::npos; }),
@@ -3011,7 +3011,7 @@ void indexTest(const std::string& binary, std::uint16_t base) {
                     listed.find("\"paid\":\"0\"") != std::string::npos,
                 "Alice owes Carol 2,000u:\n" + listed);
         // Carol endorses it to Dave with recourse.
-        const auto [re, en] = send({"note-endorse", "--key", keys[0], "--note", id, "--to", dave, "--recourse"}, "endorse");
+        const auto [re, en] = send({"note-endorse", "--key", keys[0], "--note", id, "--to", dave, "--recourse", "--query", qs}, "endorse");
         require(re == 0 && en.find(": accepted") != std::string::npos, "Carol endorses to Dave:\n" + en);
         require(waitFor([&] { listed = notesOf(dave, "dave-notes").second; return listed.find("\"holder\":\"" + dave + "\"") != std::string::npos; }),
                 "Dave holds it, Carol answers with recourse:\n" + listed);

@@ -109,6 +109,7 @@ void writeNoteFields(Writer& w, const NoteTx& n) {
     }
     w.text(n.holder);
     w.u8(n.recourse ? 1 : 0);
+    w.amount(n.paid);
     w.varint(n.money.size());
     for (const auto& m : n.money) {
         w.integer(m.asset);
@@ -307,7 +308,7 @@ bool readNote(Reader& r, NoteTx& n, const Limits& l) {
         if (!r.varint(p.height) || !r.amount(p.amount)) return false;
         n.schedule.push_back(p);
     }
-    if (!r.text(n.holder, l.max_text) || !r.u8(recourse) || recourse > 1 || !r.varint(count) || count > kMaxNoteMoney ||
+    if (!r.text(n.holder, l.max_text) || !r.u8(recourse) || recourse > 1 || !r.amount(n.paid) || !r.varint(count) || count > kMaxNoteMoney ||
         count > r.remaining())
         return false;
     n.recourse = recourse == 1;

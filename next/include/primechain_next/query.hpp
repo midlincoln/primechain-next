@@ -152,10 +152,12 @@ struct StatusRequest {
     bool operator==(const StatusRequest&) const = default;
 };
 // M2 (type 65): one note by its ID (note set), else the open notes an address issued, holds or answers for
-// with recourse (address set), else every open note; at most kMaxPage, in ID order.
+// with recourse (address set), else every open note; in ID order, after `after` (a cursor: the last ID of
+// the previous page), at most kDefaultPage notes or 2 MB per page.
 struct NotesRequest {
     Address address;
     Hash256 note{};
+    Hash256 after{};
     bool operator==(const NotesRequest&) const = default;
 };
 // In type order: alternative i is type 53 + i for i <= 9; NotesRequest (alternative 10) is type 65.
@@ -291,7 +293,7 @@ struct NoteEntry {
 struct NotesAnswer {
     std::uint64_t height{0};       // the chain height the notes are at (overdue is computed against it)
     std::vector<NoteEntry> notes;  // in ID order
-    bool more{false};              // more than kMaxPage matched
+    bool more{false};              // more matched: ask again with after = the last ID
     bool operator==(const NotesAnswer&) const = default;
 };
 // In the order of the requests: alternative i answers type 53 + i (NotesAnswer: 65).
