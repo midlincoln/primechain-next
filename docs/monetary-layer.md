@@ -986,20 +986,26 @@ Code: `BankTx` in `next/include/primechain_next/model.hpp`, the table in `banks.
   reserve ratio, owner votes and the charter's choices, the Fed fund and Fed shares, the prudential
   ratios, the discount window, the FX desk.
 - **Fed questions found while building (2026-12-06), for the founder:** who unfreezes a frozen bank;
-  who covers what the reserve does not reach; when a bank may draw on its reserve account; whether the
-  Fed board may object to a bank during its waiting period.
+  who covers what the reserve does not reach; when a bank may draw on its reserve account (these three
+  answered below); whether the Fed board may object to a bank during its waiting period (open).
 - **Answered (the founder, 2026-12-07):**
   - **Unfreezing:** a frozen bank unfreezes automatically once everything it owes is paid; the Fed
     board may also unfreeze it by vote (once the board exists).
   - **The discount window stays open to a frozen bank,** and to a bank before its deadline: it may
     borrow (`FED_BORROW`, "The discount window" above) to pay its redemptions, avoid the freeze, or
     unfreeze.
-  - **Who covers a shortfall, in order:** (1) the bank's own borrowing at the discount window, if it
-    has eligible notes; (2) its reserve account; (3) its own capital: the chain takes the rest from its
-    operations account, so owners lose before customers; (4) a Fed deposit fund that every bank pays
+  - **Who covers a shortfall, in order:** (1) borrowing from other banks: the bank issues a note to a
+    lending bank, which pays primes into its operations account (an ordinary priced M2 note; each
+    lender decides, also for a frozen bank); (2) the discount window, if it has eligible notes, at a
+    penalty rate; (3) its reserve account; (4) its own capital: the chain takes the rest from its
+    operations account, so owners lose before customers; (5) a Fed deposit fund that every bank pays
     into, covering each customer up to a limit (starting value 10,000 P per customer per bank);
-    (5) anything beyond that stays owed by the bank. Steps 2 and 3 come with banks part 2; step 4
-    needs the Fed fund.
+    (6) anything beyond that stays owed by the bank. Part 2 adds notes signed by a bank's role
+    addresses as the bank, and a published interbank rate (the average on bank-to-bank notes) for the
+    board to watch. Steps 3 and 4 come with banks part 2; step 5 needs the Fed fund.
+  - **Drawing on the reserve account:** a bank may withdraw freely as long as the reserve stays at or
+    above its required level (parameter 44, ρ = 10% of its customers' demand deposits, set by the
+    board's vote); a frozen bank cannot withdraw at all: its reserve is kept for its customers.
 
 ### Public debt: note series (2026-11-27)
 
