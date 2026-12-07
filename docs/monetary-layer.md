@@ -1115,24 +1115,32 @@ limit, disputes recorded only, a simple desk tool. Three new kinds of `BANK`:
   - **The customer sells** the currency: an operations address pays the primes to the customer's
     address at once, naming the customer's Bitcoin or Tron transaction. The bank goes long.
   - **The customer buys:** the customer signs; the primes are **locked** at the keyless FX account
-    (`pcfx1_...`). At most 256 open locked trades per bank.
+    (`pcfx1_...`). At least parameter 74 (10 P); at most 256 open locked trades per bank and 4 per
+    customer at one bank (review 2026-12-07: else anyone could fill a bank's slots with tiny trades).
 - **fx-fill (10):** an operations address names the bank's payment on the other chain within parameter 72
   (240 blocks, about 30 minutes); the bank goes short. The primes go to the bank's first operations
   address when the dispute window, parameter 73 (2,880 blocks, about 6 hours), ends undisputed. With no
   fill by the deadline the primes go back to the customer. **A fill with no transaction is a refund:**
-  the primes go back at once (any time, disputed or not), and a counted fill is undone.
+  the primes go back at once (any time), and a counted fill is undone; undoing an undisputed fill must
+  pass the position limit (review 2026-12-07), a disputed one can always be refunded.
 - **fx-dispute (11):** the customer disputes a filled trade within the window, with evidence (the signed
   quote, at most 8 KB): the primes stay locked until the bank refunds; who settles a dispute is decided
   later, when observers can check other chains. A customer can also dispute **without a locked trade**
   (they paid the currency and the bank never paid primes), naming the currency, the quote and their
-  payment. Both are public: each bank shows its number of disputes. Nothing freezes automatically yet.
+  payment. Both are public; the second kind is shown apart, as **unverified claims**, since anyone can
+  post one (review 2026-12-07). Nothing freezes automatically yet.
 - **The position limit:** per bank and currency, net = bought − sold. Valued in primes, the larger of
   all net longs and all net shorts (Basel's shorthand) must stay within parameter 71 (20%) of the
   bank's capital (the founders' contributions). A trade or fill that would breach it is refused; one
   that reduces the currency's net position is always allowed.
 - **The valuation price (the founder, 2026-12-07):** per currency, the median of the latest 16 trades of
   at least parameter 74 (10 P), across all banks, in primes per whole coin; a trade with a customer who
-  is a role address of a bank sharing an owner is not counted. **Before a currency has any priced
+  is a role address of a bank sharing an owner is not counted. **Against manipulation (the founder,
+  2026-12-07, after review; a bank could otherwise trade with fresh keys of its own at any price):**
+  only settled trades count (a customer's sale when the bank pays; a customer's purchase when its
+  dispute window ends, never a refunded one); a bank holds at most 2 of the 16 samples (its newest
+  replaces its oldest); once there is a price, a sample must lie within half to double it. No minimum
+  bid-offer spread: prices are each bank's own (the founder, 2026-12-07). **Before a currency has any priced
   trade,** a bank's open position in it is limited by amount: parameter 75 (1 BTC) and 76 (100,000
   USDT). Parameter 89 (a day's window) is not used.
 - **The desk tool (wallet):** `fx-quote` (the bank signs a quote with an operations key: bank, currency,

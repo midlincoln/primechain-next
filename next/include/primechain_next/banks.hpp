@@ -59,7 +59,8 @@ struct Bank {
     bool reserve_short{false};                         // the reserve is below rho and the operations addresses could not fill it
     Amount fed_shares;                                 // paid in to the Fed fund at founding (half the subscription)
     std::map<std::uint64_t, FxPosition> fx;            // the FX desk: per currency, what it bought and sold
-    std::uint64_t fx_disputes{0};                      // FX disputes customers posted against it (public; recorded only)
+    std::uint64_t fx_disputes{0};                      // disputes of its filled FX trades (public; recorded only)
+    std::uint64_t fx_claims{0};                        // disputes with no locked trade: unverified claims (anyone can post one)
     bool operator==(const Bank&) const = default;
 };
 
@@ -89,6 +90,13 @@ struct FxLock {
     bool operator==(const FxLock&) const = default;
 };
 
+// A valuation sample: a settled trade's price, primes per whole coin, and the bank that traded.
+struct FxSample {
+    Hash256 bank{};
+    Amount price;
+    bool operator==(const FxSample&) const = default;
+};
+
 struct FedLoan {
     Hash256 bank{};
     Address borrower;               // the operations address that borrowed (and repays)
@@ -102,6 +110,8 @@ constexpr std::size_t kInterbankSamples = 16;
 constexpr std::size_t kMaxFedLoans = 16;                       // open Fed loans per bank, at most (bounds the per-block work)
 constexpr std::size_t kFxPriceSamples = 16;                    // the FX valuation price: the median of the latest 16 trades
 constexpr std::size_t kMaxFxLocks = 256;                       // open locked FX trades per bank, at most
+constexpr std::size_t kMaxFxLocksPerCustomer = 4;              // ... and per customer at one bank
+constexpr std::size_t kFxSamplesPerBank = 2;                   // a bank's trades among the 16 samples, at most
 
 struct BankTable {
     std::map<Hash256, Bank> banks;
@@ -109,8 +119,12 @@ struct BankTable {
     std::map<Hash256, FedLoan> loans;           // open Fed loans, by loan ID
     std::vector<std::uint64_t> interbank;       // yearly rates (basis points) of the latest priced bank-to-bank notes
     std::map<Hash256, FxLock> fx_locks;         // open locked FX trades, by trade ID
-    std::map<std::uint64_t, std::vector<Amount>> fx_prices;  // per currency, the latest priced trades (primes per whole coin)
-    std::set<std::pair<std::uint64_t, Hash256>> fx_due;      // (last block of its stage, trade ID); derived from fx_locks, not encoded
+    std::map<std::uint64_t, std::vector<FxSample>> fx_prices;  // per currency, the latest settled trades, oldest first
+    // Derived from fx_locks (not encoded): (last block of its stage, trade ID) of the undisputed ones, and
+    // the open locks per bank and per (bank, customer).
+    std::set<std::pair<std::uint64_t, Hash256>> fx_due;
+    std::map<Hash256, std::size_t> fx_open;
+    std::map<std::pair<Hash256, Address>, std::size_t> fx_open_by;
     bool empty() const {
         return banks.empty() && redemptions.empty() && loans.empty() && interbank.empty() && fx_locks.empty() && fx_prices.empty();
     }
@@ -137,6 +151,9 @@ std::uint64_t discountRate(const BankTable& t, std::uint64_t spread, std::uint64
 bool sharesOwner(const Bank& x, const Bank& y);  // a founder of both
 std::optional<Amount> fxPrice(const BankTable& t, std::uint64_t currency);  // the median sample; none without trades
 Amount bankCapital(const Bank& b);  // the founders' contributions together
+void addFxLock(BankTable& t, const Hash256& id, FxLock lock);  // with the derived indexes
+void eraseFxLock(BankTable& t, const Hash256& id);
+void setFxDue(BankTable& t, const Hash256& id, std::uint64_t due, bool disputed);
 bool notePledged(const BankTable& t, const Hash256& note);
 Amount bankDeposits(const Bank& b);  // its customers' sight deposits together
 // Who co-signs a BANK_FOUND besides its signer: every founder and role address, once, in address order.

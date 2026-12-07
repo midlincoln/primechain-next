@@ -2088,6 +2088,10 @@ void banksTests() {
         require(e.submitBank(fill(t1, 7), error), "fill: " + error);
         mineOne(e, miners);
         require(pos().sold == Amount(300) && e.banks().fx_locks.at(t1).filled_at == e.height(), "filled: short 300 sat against the long");
+        require(e.banks().fx_prices.at(kFxBtc).size() == 2, "a fill is not a price sample until it settles");
+        require(e.submitBank(pay(300, 120, 13), error), "back to the limit: " + error);
+        mineOne(e, miners);
+        refused(fill(t1, 0), O.address, "undoing an undisputed fill past the limit is refused");
         const Amount o_before = heldBy(O.address);
         const std::uint64_t release_at = e.banks().fx_locks.at(t1).due;
         while (e.height() <= release_at) mineOne(e, miners);
@@ -2095,14 +2099,15 @@ void banksTests() {
                 "undisputed: the primes went to the bank");
         // Not filled by the deadline: the primes go back.
         const Amount c1_mid = heldBy(C1.address);
-        const BankTx b2 = buy(100, 40, 8);
+        refused(buy(100, 99, 14), C1.address, "a locked trade is at least parameter 74");
+        const BankTx b2 = buy(100, 100, 8);
         require(e.submitBank(b2, error), "buy: " + error);
         mineOne(e, miners);
         const std::uint64_t deadline = e.banks().fx_locks.at(fxTradeId(b2)).deadline;
         while (e.height() <= deadline) mineOne(e, miners);
         require(!e.banks().fx_locks.count(fxTradeId(b2)) && heldBy(C1.address) == *c1_mid.sub(Amount(1)), "unfilled: back to the customer (less the fee)");
         // Disputed: held past the window, until the bank refunds; the fill is undone in the position.
-        const BankTx b3 = buy(100, 40, 9);
+        const BankTx b3 = buy(100, 100, 9);
         require(e.submitBank(b3, error), "buy: " + error);
         mineOne(e, miners);
         const Hash256 t3 = fxTradeId(b3);
@@ -2123,7 +2128,7 @@ void banksTests() {
         const Amount c1_late = heldBy(C1.address);
         require(e.submitBank(fill(t3, 0), error), "refund: " + error);
         mineOne(e, miners);
-        require(!e.banks().fx_locks.count(t3) && heldBy(C1.address) == *c1_late.add(Amount(40)) && pos().sold == Amount(300),
+        require(!e.banks().fx_locks.count(t3) && heldBy(C1.address) == *c1_late.add(Amount(100)) && pos().sold == Amount(300),
                 "refunded: the primes went back and the fill is undone");
         // A dispute with no locked trade (the bank took the customer's bitcoin and did not pay) is recorded.
         BankTx open_dispute = makeBank(e, C1, BankKind::FxDispute, cNext(), big);
@@ -2135,15 +2140,18 @@ void banksTests() {
         signBank(e, open_dispute, C1, everyone);
         require(e.submitBank(open_dispute, error), "dispute: " + error);
         mineOne(e, miners);
-        require(e.banks().banks.at(id).fx_disputes == 2, "recorded against the bank");
+        require(e.banks().banks.at(id).fx_disputes == 1 && e.banks().banks.at(id).fx_claims == 1, "recorded as an unverified claim");
         {
             BankTx back;
             require(decode(encode(open_dispute), back, policy.limits, error) && back == open_dispute, "FX dispute round trip: " + error);
         }
-        // One trade stays open, so replay and reopening cover the locks.
-        require(e.submitBank(buy(100, 40, 12), error), "buy: " + error);
-        mineOne(e, miners);
-        require(e.banks().fx_locks.size() == 1, "one open FX trade");
+        // At most 4 open trades per customer at a bank; they stay open, so replay and reopening cover the locks.
+        for (std::uint8_t tag = 20; tag < 24; ++tag) {
+            require(e.submitBank(buy(100, 100, tag), error), "buy: " + error);
+            mineOne(e, miners);
+        }
+        refused(buy(100, 100, 24), C1.address, "a fifth open trade of one customer is refused");
+        require(e.banks().fx_locks.size() == 4 && e.banks().fx_open.at(id) == 4, "four open FX trades");
     }
 
 

@@ -360,9 +360,15 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
             payments.push_back({b.signer, b.payee, b.money});
         } else {
             if (banks_.fx_locks.count(fxTradeId(b))) { error = "trade already made"; return false; }
-            std::size_t open = 0;
-            for (const auto& [lid, l] : banks_.fx_locks) open += l.bank == b.bank;
-            if (open >= kMaxFxLocks) { error = "the bank has the most open FX trades allowed (256)"; return false; }
+            if (*moneySum(b.money) < Amount::fromRaw(parameter(Param::FxMinSample))) { error = "a locked FX trade is at least parameter 74"; return false; }
+            if (const auto o = banks_.fx_open.find(b.bank); o != banks_.fx_open.end() && o->second >= kMaxFxLocks) {
+                error = "the bank has the most open FX trades allowed (256)";
+                return false;
+            }
+            if (const auto o = banks_.fx_open_by.find({b.bank, b.signer}); o != banks_.fx_open_by.end() && o->second >= kMaxFxLocksPerCustomer) {
+                error = "a customer has at most 4 open FX trades at a bank";
+                return false;
+            }
             payments.push_back({b.signer, fxEscrowAddress(), b.money});
         }
         break;
@@ -372,7 +378,10 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         if (it == banks_.fx_locks.end() || it->second.bank != b.bank) { error = "unknown or closed FX trade"; return false; }
         if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank fills an FX trade"; return false; }
         const FxLock& l = it->second;
-        if (b.other_tx == Hash256{}) {  // a refund: the customer's primes go back (any time, disputed or not)
+        if (b.other_tx == Hash256{}) {  // a refund: the customer's primes go back (any time)
+            // Undoing a fill raises the position again: checked against the limit unless the customer
+            // disputed it (review 2026-12-07; a disputed trade can always be refunded).
+            if (l.filled_at != 0 && !l.disputed && !fxWithinLimit(b.bank, l.currency, true, l.other_amount, error)) return false;
             payments.push_back({fxEscrowAddress(), l.customer, l.money});
             break;
         }
@@ -536,39 +545,37 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
             FxLock l{b.bank, b.signer, b.currency, b.other_amount, b.money, b.quote, h + static_cast<std::uint64_t>(parameter(Param::FxDeadline)),
                      0, Hash256{}, false, 0};
             l.due = l.deadline;
-            banks_.fx_due.emplace(l.due, id);
-            banks_.fx_locks.emplace(id, std::move(l));
+            addFxLock(banks_, id, std::move(l));
         }
         break;
     }
     case BankKind::FxFill: {
         FxLock& l = banks_.fx_locks.at(b.trade);
         Bank& bank = banks_.banks.at(b.bank);
-        banks_.fx_due.erase({l.due, b.trade});
         if (b.other_tx == Hash256{}) {  // refunded: a fill already counted is undone
             if (l.filled_at != 0) {
                 FxPosition& p = bank.fx[l.currency];
                 p.sold = *p.sold.sub(l.other_amount);
             }
-            banks_.fx_locks.erase(b.trade);
+            eraseFxLock(banks_, b.trade);
             break;
         }
         FxPosition& p = bank.fx[l.currency];
         p.sold = *p.sold.add(l.other_amount);  // checked in fxWithinLimit
         l.filled_at = h;
         l.other_tx = b.other_tx;
-        l.due = h + static_cast<std::uint64_t>(parameter(Param::FxDisputeWindow));
-        banks_.fx_due.emplace(l.due, b.trade);
-        fxSample(b.bank, l.customer, l.currency, *moneySum(l.money), l.other_amount);
-        break;
+        setFxDue(banks_, b.trade, h + static_cast<std::uint64_t>(parameter(Param::FxDisputeWindow)), false);
+        break;  // its price counts once it settles (fxStep), not now (review 2026-12-07)
     }
     case BankKind::FxDispute: {
-        ++banks_.banks.at(b.bank).fx_disputes;
-        if (b.trade != Hash256{}) {
-            FxLock& l = banks_.fx_locks.at(b.trade);
-            banks_.fx_due.erase({l.due, b.trade});
-            l.disputed = true;  // held until the bank refunds; who settles disputes is decided later
+        Bank& bank = banks_.banks.at(b.bank);
+        if (b.trade == Hash256{}) {
+            ++bank.fx_claims;  // unverified: anyone can post one
+            break;
         }
+        ++bank.fx_disputes;
+        const FxLock& l = banks_.fx_locks.at(b.trade);
+        setFxDue(banks_, b.trade, l.due, true);  // held until the bank refunds; who settles disputes is decided later
         break;
     }
     case BankKind::Rate: {
@@ -932,8 +939,10 @@ bool Engine::fxWithinLimit(const Hash256& id, std::uint64_t currency, bool bank_
     return true;
 }
 
-// A trade of at least parameter 74 between a bank and a customer who is not a bank of the same owners is
-// a price sample: primes per whole coin. The valuation price is the median of the latest 16.
+// A settled trade of at least parameter 74 between a bank and a customer who is not a bank of the same
+// owners is a price sample: primes per whole coin. The valuation price is the median of the latest 16.
+// Against manipulation (the founder, 2026-12-07, after review): a bank holds at most 2 of the 16 (its
+// newest replaces its oldest), and once there is a price a sample must be within half to double it.
 void Engine::fxSample(const Hash256& bank, const Address& customer, std::uint64_t currency, const Amount& primes, const Amount& other) {
     if (primes < Amount::fromRaw(parameter(Param::FxMinSample)) || other == Amount{}) return;
     if (const auto at = bankRoleOf(banks_, customer); at && sharesOwner(banks_.banks.at(at->first), banks_.banks.at(bank))) return;
@@ -941,8 +950,20 @@ void Engine::fxSample(const Hash256& bank, const Address& customer, std::uint64_
     for (std::uint64_t i = 0; i < fxDecimals(currency); ++i) scale *= 10;
     const u128 price = primes.raw() * scale / other.raw();  // primes below 2^101, scale below 2^27
     if (price == 0 || (price >> 100)) return;
+    if (const auto median = fxPrice(banks_, currency)) {
+        const u128 m = median->raw();
+        if (price < m / 2 || price > 2 * m) return;
+    }
     auto& v = banks_.fx_prices[currency];
-    v.push_back(Amount::fromRaw(price));
+    std::size_t mine = 0;
+    for (const auto& x : v) mine += x.bank == bank;
+    if (mine >= kFxSamplesPerBank)
+        for (auto it = v.begin(); it != v.end(); ++it)
+            if (it->bank == bank) {
+                v.erase(it);
+                break;
+            }
+    v.push_back(FxSample{bank, Amount::fromRaw(price)});
     if (v.size() > kFxPriceSamples) v.erase(v.begin());
     finance_root_cache_.reset();
 }
@@ -953,14 +974,15 @@ void Engine::fxStep() {
     const std::uint64_t h = height_ + 1;
     while (!banks_.fx_due.empty() && banks_.fx_due.begin()->first < h) {
         const Hash256 id = banks_.fx_due.begin()->second;
-        banks_.fx_due.erase(banks_.fx_due.begin());
         const FxLock l = banks_.fx_locks.at(id);
-        banks_.fx_locks.erase(id);
+        eraseFxLock(banks_, id);
         finance_root_cache_.reset();
         Address to = l.customer;
-        if (l.filled_at != 0)
+        if (l.filled_at != 0) {  // settled: the primes go to the bank and the price counts
             for (const auto& r : banks_.banks.at(l.bank).roles)
                 if (r.role == BankRole::Operations) { to = r.address; break; }
+            fxSample(l.bank, l.customer, l.currency, *moneySum(l.money), l.other_amount);
+        }
         const Address from = fxEscrowAddress();
         std::vector<std::pair<AssetId, Amount>> debits;
         std::vector<AssetLedger::Credit> credits;

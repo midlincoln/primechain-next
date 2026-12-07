@@ -535,6 +535,7 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
         e.reserve_short = b.reserve_short;
         e.fx.assign(b.fx.begin(), b.fx.end());
         e.fx_disputes = b.fx_disputes;
+        e.fx_claims = b.fx_claims;
         if (!q.address.empty())
             if (const auto d = b.deposits.find(q.address); d != b.deposits.end()) e.deposit = d->second;
         return e;

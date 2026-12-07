@@ -71,11 +71,38 @@ Amount bankInterest(const Amount& balance, std::uint64_t rate) {
 std::optional<Amount> fxPrice(const BankTable& t, std::uint64_t currency) {
     const auto it = t.fx_prices.find(currency);
     if (it == t.fx_prices.end() || it->second.empty()) return std::nullopt;
-    std::vector<Amount> v = it->second;
+    std::vector<Amount> v;
+    for (const auto& x : it->second) v.push_back(x.price);
     std::sort(v.begin(), v.end());
     const std::size_t m = v.size() / 2;
     if (v.size() % 2) return v[m];
     return Amount::fromRaw((v[m - 1].raw() + v[m].raw()) / 2);  // each below 2^100
+}
+
+void addFxLock(BankTable& t, const Hash256& id, FxLock lock) {
+    if (!lock.disputed) t.fx_due.emplace(lock.due, id);
+    ++t.fx_open[lock.bank];
+    ++t.fx_open_by[{lock.bank, lock.customer}];
+    t.fx_locks.emplace(id, std::move(lock));
+}
+
+void eraseFxLock(BankTable& t, const Hash256& id) {
+    const auto it = t.fx_locks.find(id);
+    if (it == t.fx_locks.end()) return;
+    const FxLock& l = it->second;
+    t.fx_due.erase({l.due, id});
+    if (--t.fx_open[l.bank] == 0) t.fx_open.erase(l.bank);
+    const std::pair<Hash256, Address> key{l.bank, l.customer};
+    if (--t.fx_open_by[key] == 0) t.fx_open_by.erase(key);
+    t.fx_locks.erase(it);
+}
+
+void setFxDue(BankTable& t, const Hash256& id, std::uint64_t due, bool disputed) {
+    FxLock& l = t.fx_locks.at(id);
+    t.fx_due.erase({l.due, id});
+    l.due = due;
+    l.disputed = disputed;
+    if (!disputed) t.fx_due.emplace(due, id);
 }
 
 Amount bankCapital(const Bank& b) {
@@ -136,6 +163,7 @@ void encode(Writer& w, const BankTable& t) {
             w.amount(p.sold);
         }
         w.varint(b.fx_disputes);
+        w.varint(b.fx_claims);
     }
     w.varint(t.redemptions.size());
     for (const auto& [id, r] : t.redemptions) {
@@ -181,7 +209,10 @@ void encode(Writer& w, const BankTable& t) {
     for (const auto& [c, v] : t.fx_prices) {
         w.varint(c);
         w.varint(v.size());
-        for (const auto& x : v) w.amount(x);
+        for (const auto& x : v) {
+            w.hash(x.bank);
+            w.amount(x.price);
+        }
     }
 }
 
@@ -242,7 +273,7 @@ bool decode(Reader& r, BankTable& t, std::size_t max_text) {
             FxPosition p;
             if (!r.varint(c) || !r.amount(p.bought) || !r.amount(p.sold) || !b.fx.emplace(c, p).second) return false;
         }
-        if (!r.varint(b.fx_disputes)) return false;
+        if (!r.varint(b.fx_disputes) || !r.varint(b.fx_claims)) return false;
         if (!t.banks.emplace(id, std::move(b)).second) return false;
     }
     if (!r.varint(n) || n > r.remaining()) return false;
@@ -286,16 +317,16 @@ bool decode(Reader& r, BankTable& t, std::size_t max_text) {
         if (!r.hash(l.quote) || !r.varint(l.deadline) || !r.varint(l.filled_at) || !r.hash(l.other_tx) || !flag(r, l.disputed) ||
             !r.varint(l.due))
             return false;
-        if (!l.disputed) t.fx_due.emplace(l.due, id);
-        if (!t.fx_locks.emplace(id, std::move(l)).second) return false;
+        if (t.fx_locks.count(id)) return false;
+        addFxLock(t, id, std::move(l));
     }
     if (!r.varint(n) || n > r.remaining()) return false;
     for (std::uint64_t i = 0; i < n; ++i) {
         std::uint64_t c = 0, count = 0;
         if (!r.varint(c) || !r.varint(count) || count > kFxPriceSamples) return false;
-        std::vector<Amount> v(count);
+        std::vector<FxSample> v(count);
         for (auto& x : v)
-            if (!r.amount(x)) return false;
+            if (!r.hash(x.bank) || !r.amount(x.price)) return false;
         if (!t.fx_prices.emplace(c, std::move(v)).second) return false;
     }
     return true;
