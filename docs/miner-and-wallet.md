@@ -116,6 +116,12 @@ The explorer shows one note with `note ID` and lists notes in `block H --full`.
 | `bank-release --bank ID --amount X` | (operations key) take primes out of the reserve account, while not frozen and down to parameter 62 of the deposits |
 | `fed-borrow --bank ID --notes ID[,ID] --amount X` | (operations key) borrow from the Fed fund against notes the address holds (the discount window) |
 | `fed-repay --bank ID --loan ID --query PATH` | (operations key) repay a Fed loan, exactly what is owed |
+| `fx-quote --bank ID --currency BTC\|USDT --side buy\|sell --primes X --amount N --until HEIGHT --out FILE` | (operations key) sign a quote for a customer; no connection needed |
+| `fx-buy --quote FILE` | (customer) lock the quoted primes; the bank pays the currency and fills |
+| `fx-pay --quote FILE --to ADDR --other-tx TXID` | (operations key) pay primes for currency the customer sent |
+| `fx-fill --bank ID --trade ID --other-tx TXID`, `fx-refund --bank ID --trade ID` | (operations key) fill or refund a locked trade |
+| `fx-dispute --quote FILE [--trade ID \| --other-tx TXID]` | (customer) dispute a filled trade, or a payment the bank never answered |
+| `fx-orders --query PATH --bank ID` | a bank's open FX trades, its positions and the valuation prices |
 | `bank-rate --bank ID --rate PCT` | (operations key) set the yearly deposit rate; a rise applies at once, a cut after parameter 61 blocks |
 | `banks [--bank ID] [--key K \| --address A] --query PATH` | banks, your deposits, pending redemptions |
 

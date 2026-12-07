@@ -117,6 +117,12 @@ const std::vector<ParamSpec> kSpecs = {
     {Param::DiscountTerm, "longest Fed loan (blocks)", 1, 10000000, 345600},
     {Param::DiscountLimit, "Fed loans per bank, multiple of paid-in Fed shares", 0, 1000, 10},
     {Param::MinFedLoan, "smallest Fed loan (micro-units)", 1, u128(1) << 100, 1000000},
+    {Param::FxPositionLimit, "net open FX position, basis points of capital", 0, 10000, 2000},
+    {Param::FxDeadline, "FX fill deadline (blocks)", 1, 100000, 240},
+    {Param::FxDisputeWindow, "FX dispute window (blocks)", 1, 1000000, 2880},
+    {Param::FxMinSample, "smallest FX trade for the valuation price (micro-units)", 1, u128(1) << 100, 10000000},
+    {Param::FxCapBtc, "open BTC position before any price (satoshi)", 0, u128(1) << 63, 100000000},
+    {Param::FxCapUsdt, "open USDT position before any price (micro-USDT)", 0, u128(1) << 63, 100000000000ULL},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }

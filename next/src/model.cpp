@@ -173,6 +173,13 @@ void writeBankFields(Writer& w, const BankTx& b) {
     w.varint(b.notes.size());
     for (const auto& n : b.notes) w.hash(n);
     w.hash(b.loan);
+    w.varint(b.currency);
+    w.varint(b.side);
+    w.amount(b.other_amount);
+    w.hash(b.quote);
+    w.hash(b.other_tx);
+    w.hash(b.trade);
+    w.bytes(b.evidence);
     w.integer(b.fee_asset);
     w.amount(b.fee);
     w.varint(b.nonce);
@@ -391,7 +398,7 @@ bool readHashes(Reader& r, std::vector<Hash256>& out, std::size_t max) {
 bool readBank(Reader& r, BankTx& b, const Limits& l) {
     std::uint8_t kind = 0;
     std::uint64_t count = 0;
-    if (!expectTag(r, kBankTag, b.version) || !r.text(b.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 8 ||
+    if (!expectTag(r, kBankTag, b.version) || !r.text(b.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 11 ||
         !r.text(b.signer, l.max_text) || !r.hash(b.bank) || !r.text(b.name, kMaxBankName) || !r.varint(count) ||
         count > kMaxBankFounders || count > r.remaining())
         return false;
@@ -412,6 +419,8 @@ bool readBank(Reader& r, BankTx& b, const Limits& l) {
         b.roles.push_back(std::move(a));
     }
     if (!r.amount(b.amount) || !r.text(b.payee, l.max_text) || !r.hash(b.redemption) || !readMoney(r, b.money) || !r.varint(b.rate) || !readHashes(r, b.notes, kMaxPledgedNotes) || !r.hash(b.loan) ||
+        !r.varint(b.currency) || !r.varint(b.side) || !r.amount(b.other_amount) || !r.hash(b.quote) || !r.hash(b.other_tx) ||
+        !r.hash(b.trade) || !r.bytes(b.evidence, kMaxFxEvidence) ||
         !r.integer(b.fee_asset) || !r.amount(b.fee) || !r.varint(b.nonce) || !r.bytes(b.public_key, l.max_key_bytes) ||
         !r.bytes(b.signature, l.max_signature_bytes) || !r.varint(count) || count > kMaxBankFounders + kMaxBankRoles ||
         count > r.remaining())
@@ -854,6 +863,23 @@ Address keylessAddress(const char* prefix, const Hash256& d) {
     return out;
 }
 }  // namespace
+
+Hash256 fxTradeId(const BankTx& trade) {
+    Writer w;
+    w.text("primechain-next/fx-trade-id");
+    w.bytes(bankSigningPayload(trade));
+    return sha3(w.data());
+}
+
+Address fxEscrowAddress() {
+    Writer w;
+    w.text("primechain-next/fx-escrow");
+    return keylessAddress("pcfx1_", sha3(w.data()));
+}
+
+bool fxCurrencyKnown(std::uint64_t c) { return c == kFxBtc || c == kFxUsdtTron; }
+std::uint64_t fxDecimals(std::uint64_t c) { return c == kFxBtc ? 8 : 6; }
+const char* fxCurrencyName(std::uint64_t c) { return c == kFxBtc ? "BTC" : c == kFxUsdtTron ? "USDT-TRON" : "?"; }
 
 Address fedFundAddress() {
     Writer w;

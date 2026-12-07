@@ -274,6 +274,13 @@ struct AnswerWriter {
             w.varint(b.next_rate_at);
             w.amount(b.fed_shares);
             w.u8(b.reserve_short ? 1 : 0);
+            w.varint(b.fx.size());
+            for (const auto& [c, p] : b.fx) {
+                w.varint(c);
+                w.amount(p.bought);
+                w.amount(p.sold);
+            }
+            w.varint(b.fx_disputes);
         }
         w.varint(a.redemptions.size());
         for (const auto& e : a.redemptions) {
@@ -296,6 +303,31 @@ struct AnswerWriter {
             w.varint(e.loan.due);
             w.varint(e.loan.notes.size());
             for (const auto& n : e.loan.notes) w.hash(n);
+        }
+        w.varint(a.fx_prices.size());
+        for (const auto& [c, p] : a.fx_prices) {
+            w.varint(c);
+            w.amount(p);
+        }
+        w.varint(a.fx_locks.size());
+        for (const auto& e : a.fx_locks) {
+            const FxLock& l = e.lock;
+            w.hash(e.id);
+            w.hash(l.bank);
+            w.text(l.customer);
+            w.varint(l.currency);
+            w.amount(l.other_amount);
+            w.varint(l.money.size());
+            for (const auto& m : l.money) {
+                w.integer(m.asset);
+                w.amount(m.amount);
+            }
+            w.hash(l.quote);
+            w.varint(l.deadline);
+            w.varint(l.filled_at);
+            w.hash(l.other_tx);
+            w.u8(l.disputed ? 1 : 0);
+            w.varint(l.due);
         }
     }
 };
@@ -465,8 +497,15 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
             }
             if (!r.text(b.reserve, kMaxText) || !r.amount(b.deposits) || !r.varint(b.customers) || !r.amount(b.deposit) ||
                 !r.varint(b.rate) || !r.varint(b.next_rate) || !r.varint(b.next_rate_at) || !r.amount(b.fed_shares) ||
-                !readFlag(r, b.reserve_short))
+                !readFlag(r, b.reserve_short) || !readCount(r, count) || count > 16)
                 return false;
+            for (std::uint64_t j = 0; j < count; ++j) {
+                std::uint64_t c = 0;
+                FxPosition p;
+                if (!r.varint(c) || !r.amount(p.bought) || !r.amount(p.sold)) return false;
+                b.fx.emplace_back(c, p);
+            }
+            if (!r.varint(b.fx_disputes)) return false;
             a.banks.push_back(std::move(b));
         }
         if (!readCount(r, n) || n > kMaxPage) return false;
@@ -490,6 +529,31 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
             for (auto& h : e.loan.notes)
                 if (!r.hash(h)) return false;
             a.loans.push_back(std::move(e));
+        }
+        if (!readCount(r, n) || n > 16) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            std::uint64_t c = 0;
+            Amount p;
+            if (!r.varint(c) || !r.amount(p)) return false;
+            a.fx_prices.emplace_back(c, p);
+        }
+        if (!readCount(r, n) || n > kMaxPage) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            FxLockEntry e;
+            FxLock& l = e.lock;
+            std::uint64_t count = 0;
+            if (!r.hash(e.id) || !r.hash(l.bank) || !r.text(l.customer, kMaxText) || !r.varint(l.currency) || !r.amount(l.other_amount) ||
+                !readCount(r, count) || count > kMaxPage)
+                return false;
+            for (std::uint64_t j = 0; j < count; ++j) {
+                NoteMoney m;
+                if (!r.integer(m.asset) || !r.amount(m.amount)) return false;
+                l.money.push_back(std::move(m));
+            }
+            if (!r.hash(l.quote) || !r.varint(l.deadline) || !r.varint(l.filled_at) || !r.hash(l.other_tx) || !readFlag(r, l.disputed) ||
+                !r.varint(l.due))
+                return false;
+            a.fx_locks.push_back(std::move(e));
         }
         out = std::move(a);
         return true;

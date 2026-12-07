@@ -240,7 +240,8 @@ std::string transferJson(const Transfer& t) {
 const char* noteKindText(NoteKind k) { return k == NoteKind::Issue ? "issue" : k == NoteKind::Endorse ? "endorse" : "pay"; }
 const char* bankKindText(BankKind k) {
     return k == BankKind::Found ? "found" : k == BankKind::Redeem ? "redeem" : k == BankKind::Settle ? "settle" : k == BankKind::Reserve ? "reserve"
-         : k == BankKind::Release ? "release" : k == BankKind::Rate ? "rate" : k == BankKind::Borrow ? "fed-borrow" : "fed-repay";
+         : k == BankKind::Release ? "release" : k == BankKind::Rate ? "rate" : k == BankKind::Borrow ? "fed-borrow" : k == BankKind::Repay ? "fed-repay"
+         : k == BankKind::FxTrade ? "fx-trade" : k == BankKind::FxFill ? "fx-fill" : "fx-dispute";
 }
 
 std::string blockJson(const query::BlockAnswer& a, const Block& b) {
@@ -457,6 +458,16 @@ int block() {
         if (t.kind == BankKind::Rate) std::cout << ": deposit rate " << t.rate << " basis points a year";
         if (t.kind == BankKind::Borrow) std::cout << ": borrow " << primeText(t.amount) << " P from the Fed against " << t.notes.size() << " note(s)";
         if (t.kind == BankKind::Repay) std::cout << ": repay " << primeText(money) << " P to the Fed";
+        if (t.kind == BankKind::FxTrade) {  // the public price history: real trades, with the price they imply
+            u128 scale = 1;
+            for (std::uint64_t i = 0; i < fxDecimals(t.currency); ++i) scale *= 10;
+            const Amount per_coin = t.other_amount == Amount(0) ? Amount(0) : Amount::fromRaw(money.raw() * scale / t.other_amount.raw());
+            std::cout << ": customer " << (t.side == kFxCustomerBuys ? "buys " : "sells ") << t.other_amount.str() << " smallest units of "
+                      << fxCurrencyName(t.currency) << " for " << primeText(money) << " P (" << primeText(per_coin) << " P per coin)"
+                      << (t.side == kFxCustomerBuys ? ", locked" : "");
+        }
+        if (t.kind == BankKind::FxFill) std::cout << (t.other_tx == Hash256{} ? ": refund of FX trade " : ": filled FX trade ") << hex(t.trade);
+        if (t.kind == BankKind::FxDispute) std::cout << ": FX dispute" << (t.trade == Hash256{} ? "" : " of trade " + hex(t.trade));
         std::cout << "\n";
     }
     for (const auto& k : b.new_keys) std::cout << "  new key  " << k.address << "\n";

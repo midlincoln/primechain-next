@@ -388,6 +388,11 @@ private:
     Amount reserveRequired(const Hash256& bank, const Amount& owed_redemptions) const;  // rho of deposits plus unpaid redemptions
     void defaultFedLoans();           // part 2, in bankStep: Fed loans past their deadline
     void bankStep();                  // part 2, after settleOverdueRedemptions: activation, rates, interest
+    // The FX desk: would the bank's net open position stay within parameter 71 (or the caps 75/76 before a
+    // currency has a price) after it buys (or sells) `amount` of the currency? Reducing it is always allowed.
+    bool fxWithinLimit(const Hash256& bank, std::uint64_t currency, bool bank_buys, const Amount& amount, std::string& error) const;
+    void fxSample(const Hash256& bank, const Address& customer, std::uint64_t currency, const Amount& primes, const Amount& other);
+    void fxStep();                    // after bankStep: locked FX trades past their deadline or dispute window
     bool checkGovernanceForm(const GovernanceTx& tx, std::string& error) const;
     bool applyGovernance(const GovernanceTx& tx, std::string& error);
     bool isScheduled(const Hash256& proposal_id) const;

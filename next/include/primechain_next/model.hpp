@@ -300,7 +300,8 @@ constexpr std::size_t kMaxNoteMoney = 64;      // assets in one payment or price
 //             `amount` from the Fed fund; loan ID = fedLoanId(this transaction).
 //   Repay   - (part 2) an operations address repays `loan` (exactly what is owed); the pledges end.
 // Depositing is a transfer of main-chain primes to an active bank's deposit address (engine.cpp).
-enum class BankKind : std::uint8_t { Found = 1, Redeem = 2, Settle = 3, Reserve = 4, Release = 5, Rate = 6, Borrow = 7, Repay = 8 };
+enum class BankKind : std::uint8_t { Found = 1, Redeem = 2, Settle = 3, Reserve = 4, Release = 5, Rate = 6, Borrow = 7, Repay = 8,
+                                     FxTrade = 9, FxFill = 10, FxDispute = 11 };
 enum class BankRole : std::uint8_t { Deposit = 1, Operations = 2 };
 
 struct BankFounder {
@@ -338,6 +339,14 @@ struct BankTx {
     std::uint64_t rate{0};                // rate: yearly, in basis points (at most kMaxBankRate)
     std::vector<Hash256> notes;           // borrow: the notes pledged, distinct
     Hash256 loan{};                       // repay
+    // The FX desk (monetary-layer.md, "FX details"; built 2026-12-07).
+    std::uint64_t currency{0};            // fx trade, dispute: kFxBtc or kFxUsdtTron
+    std::uint64_t side{0};                // fx trade: kFxCustomerBuys (primes locked) or kFxCustomerSells (the bank pays)
+    Amount other_amount;                  // fx trade: the other leg, in the currency's smallest unit (satoshi, micro-USDT)
+    Hash256 quote{};                      // fx trade, dispute: the hash of the bank's signed quote
+    Hash256 other_tx{};                   // fx trade (customer sells), fill, dispute: the other chain's transaction ID
+    Hash256 trade{};                      // fx fill, dispute: the locked trade (fill with no other_tx: a refund)
+    Bytes evidence;                       // fx dispute: the signed quote and anything else, at most kMaxFxEvidence bytes
     Integer fee_asset;
     Amount fee;
     std::uint64_t nonce{0};
@@ -356,6 +365,15 @@ Address reserveAddress(const Hash256& bank); // the keyless reserve account: "pc
 Hash256 fedLoanId(const BankTx& borrow);      // sha3 over the borrow's signing payload
 Address fedFundAddress();                     // the keyless Fed fund: "pcfd1_" + 40 hex
 constexpr std::size_t kMaxPledgedNotes = 64;
+Hash256 fxTradeId(const BankTx& trade);       // sha3 over the trade's signing payload
+Address fxEscrowAddress();                    // the keyless account holding locked FX primes: "pcfx1_" + 40 hex
+constexpr std::uint64_t kFxBtc = 1, kFxUsdtTron = 2;                 // the currencies (fixed until governance, T2)
+constexpr std::uint64_t kFxCustomerBuys = 1, kFxCustomerSells = 2;  // the side, seen from the customer
+constexpr std::size_t kMaxFxEvidence = 8192;
+bool fxCurrencyKnown(std::uint64_t c);
+std::uint64_t fxDecimals(std::uint64_t c);    // 8 for BTC, 6 for USDT
+const char* fxCurrencyName(std::uint64_t c);  // "BTC", "USDT-TRON"
+
 constexpr std::size_t kMaxBankFounders = 64, kMaxBankRoles = 64, kMaxBankName = 64;
 constexpr std::uint64_t kMaxBankRate = 10000;  // 100% a year
 

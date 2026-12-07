@@ -1465,6 +1465,10 @@ void banksTests() {
     policy.parameters[pid(Param::RateNotice)] = 150;
     policy.parameters[pid(Param::DiscountTerm)] = 30;
     policy.parameters[pid(Param::MinFedLoan)] = 100;
+    policy.parameters[pid(Param::FxDeadline)] = 4;
+    policy.parameters[pid(Param::FxDisputeWindow)] = 4;
+    policy.parameters[pid(Param::FxMinSample)] = 100;
+    policy.parameters[pid(Param::FxCapBtc)] = 1000;  // satoshi
     // Founders F1, F2 (miners, so they hold primes); the bank's deposit and operations keys; customers C1, C2.
     const std::vector<Miner> miners{newMiner(), newMiner(), newMiner()};
     const Miner &F1 = miners[0], &F2 = miners[1], &C1 = miners[2];
@@ -1991,6 +1995,158 @@ void banksTests() {
         require(heldBy(fedFundAddress()) == *fund_before.add(Amount(1000)), "the issuer now pays the fund");
     }
 
+    // 9c. The FX desk (built 2026-12-07). Bank 1's capital is 3,000u, so its net open position is at most
+    // 600u of value (parameter 71, 20%). C1 is the customer; O the bank's desk.
+    {
+        auto oNext = [&] { return e.nonce(O.address) + 1; };
+        auto cNext = [&] { return e.nonce(C1.address) + 1; };
+        require(e.submitTransfer(makeTransfer(e, C1, {{big, Amount(3001)}}, {{big, Amount(3000), O.address}}, big, 1, cNext()), error),
+                "fund the desk: " + error);
+        mineOne(e, miners);
+        auto pay = [&](std::uint64_t sat, std::uint64_t primes, std::uint8_t tag) {  // the customer sold BTC: the bank pays primes
+            BankTx t = makeBank(e, O, BankKind::FxTrade, oNext(), big);
+            t.bank = id;
+            t.currency = kFxBtc;
+            t.side = kFxCustomerSells;
+            t.other_amount = Amount(sat);
+            t.quote[0] = tag;
+            t.other_tx[0] = tag;
+            t.payee = C1.address;
+            t.money = {{big, Amount(primes)}};
+            signBank(e, t, O, everyone);
+            return t;
+        };
+        auto buy = [&](std::uint64_t sat, std::uint64_t primes, std::uint8_t tag) {  // the customer buys BTC: primes locked
+            BankTx t = makeBank(e, C1, BankKind::FxTrade, cNext(), big);
+            t.bank = id;
+            t.currency = kFxBtc;
+            t.side = kFxCustomerBuys;
+            t.other_amount = Amount(sat);
+            t.quote[0] = tag;
+            t.money = {{big, Amount(primes)}};
+            signBank(e, t, C1, everyone);
+            return t;
+        };
+        auto fill = [&](const Hash256& trade, std::uint8_t tag) {  // tag 0: a refund
+            BankTx t = makeBank(e, O, BankKind::FxFill, oNext(), big);
+            t.bank = id;
+            t.trade = trade;
+            t.other_tx[0] = tag;
+            signBank(e, t, O, everyone);
+            return t;
+        };
+        auto refused = [&](const BankTx& t, const Address& who, const std::string& what) {
+            const std::uint64_t n = e.nonce(who);
+            require(e.submitBank(t, error), "form ok: " + error);
+            mineOne(e, miners);
+            require(e.nonce(who) == n, what);
+        };
+        auto pos = [&] { return e.banks().banks.at(id).fx.count(kFxBtc) ? e.banks().banks.at(id).fx.at(kFxBtc) : FxPosition{}; };
+        {
+            BankTx bad = buy(100, 40, 1);
+            bad.payee = C2.address;
+            signBank(e, bad, C1, everyone);
+            require(!e.submitBank(bad, error), "a buy names no payee");
+            BankTx self = pay(100, 40, 1);
+            self.payee = D.address;
+            signBank(e, self, O, everyone);
+            refused(self, O.address, "a bank does not trade with itself");
+        }
+        // Before any priced trade the open BTC position is limited by amount (parameter 75: 1,000 sat here).
+        refused(pay(1001, 400, 2), O.address, "above the cap before a price");
+        const Amount c1_before = heldBy(C1.address);
+        BankTx p1 = pay(500, 200, 3);
+        require(e.submitBank(p1, error), "pay: " + error);
+        mineOne(e, miners);
+        require(heldBy(C1.address) == *c1_before.add(Amount(200)) && pos().bought == Amount(500), "the bank paid 200u for 500 sat: long");
+        require(fxPrice(e.banks(), kFxBtc) == Amount(40000000), "a price sample: 200u for 500 sat is 40,000,000u per coin");
+        // Priced now: 1,500 sat at that price is 600u, the limit; 10 sat more is refused.
+        require(e.submitBank(pay(1000, 400, 4), error), "pay to the limit: " + error);
+        mineOne(e, miners);
+        require(pos().bought == Amount(1500), "long 1,500 sat = 600u: at the limit");
+        refused(pay(10, 4, 5), O.address, "beyond 20% of capital is refused");
+        {
+            BankTx t = pay(10, 4, 5);
+            BankTx back;
+            require(decode(encode(t), back, policy.limits, error) && back == t, "FX trade round trip: " + error);
+        }
+        // The customer buys 300 sat for 120u: locked, filled (reducing the position: always allowed), then the
+        // dispute window passes and the primes go to the bank.
+        const BankTx b1 = buy(300, 120, 6);
+        require(e.submitBank(b1, error), "buy: " + error);
+        mineOne(e, miners);
+        const Hash256 t1 = fxTradeId(b1);
+        require(e.banks().fx_locks.count(t1) && heldBy(fxEscrowAddress()) == Amount(120), "120u locked");
+        {
+            BankTx stranger = makeBank(e, C2, BankKind::FxFill, e.nonce(C2.address) + 1, big);
+            stranger.bank = id;
+            stranger.trade = t1;
+            stranger.other_tx[0] = 7;
+            signBank(e, stranger, C2, everyone);
+            refused(stranger, C2.address, "only an operations address fills");
+        }
+        require(e.submitBank(fill(t1, 7), error), "fill: " + error);
+        mineOne(e, miners);
+        require(pos().sold == Amount(300) && e.banks().fx_locks.at(t1).filled_at == e.height(), "filled: short 300 sat against the long");
+        const Amount o_before = heldBy(O.address);
+        const std::uint64_t release_at = e.banks().fx_locks.at(t1).due;
+        while (e.height() <= release_at) mineOne(e, miners);
+        require(!e.banks().fx_locks.count(t1) && heldBy(O.address) == *o_before.add(Amount(120)) && heldBy(fxEscrowAddress()) == Amount{},
+                "undisputed: the primes went to the bank");
+        // Not filled by the deadline: the primes go back.
+        const Amount c1_mid = heldBy(C1.address);
+        const BankTx b2 = buy(100, 40, 8);
+        require(e.submitBank(b2, error), "buy: " + error);
+        mineOne(e, miners);
+        const std::uint64_t deadline = e.banks().fx_locks.at(fxTradeId(b2)).deadline;
+        while (e.height() <= deadline) mineOne(e, miners);
+        require(!e.banks().fx_locks.count(fxTradeId(b2)) && heldBy(C1.address) == *c1_mid.sub(Amount(1)), "unfilled: back to the customer (less the fee)");
+        // Disputed: held past the window, until the bank refunds; the fill is undone in the position.
+        const BankTx b3 = buy(100, 40, 9);
+        require(e.submitBank(b3, error), "buy: " + error);
+        mineOne(e, miners);
+        const Hash256 t3 = fxTradeId(b3);
+        require(e.submitBank(fill(t3, 10), error), "fill: " + error);
+        mineOne(e, miners);
+        require(pos().sold == Amount(400), "filled");
+        BankTx dispute = makeBank(e, C1, BankKind::FxDispute, cNext(), big);
+        dispute.bank = id;
+        dispute.trade = t3;
+        dispute.evidence = {1, 2, 3};
+        signBank(e, dispute, C1, everyone);
+        require(e.submitBank(dispute, error), "dispute: " + error);
+        mineOne(e, miners);
+        const std::uint64_t window = e.height() + 6;
+        while (e.height() <= window) mineOne(e, miners);
+        require(e.banks().fx_locks.count(t3) && e.banks().fx_locks.at(t3).disputed && e.banks().banks.at(id).fx_disputes == 1,
+                "disputed: still locked after the window");
+        const Amount c1_late = heldBy(C1.address);
+        require(e.submitBank(fill(t3, 0), error), "refund: " + error);
+        mineOne(e, miners);
+        require(!e.banks().fx_locks.count(t3) && heldBy(C1.address) == *c1_late.add(Amount(40)) && pos().sold == Amount(300),
+                "refunded: the primes went back and the fill is undone");
+        // A dispute with no locked trade (the bank took the customer's bitcoin and did not pay) is recorded.
+        BankTx open_dispute = makeBank(e, C1, BankKind::FxDispute, cNext(), big);
+        open_dispute.bank = id;
+        open_dispute.currency = kFxBtc;
+        open_dispute.quote[0] = 11;
+        open_dispute.other_tx[0] = 11;
+        open_dispute.evidence = {4, 5, 6};
+        signBank(e, open_dispute, C1, everyone);
+        require(e.submitBank(open_dispute, error), "dispute: " + error);
+        mineOne(e, miners);
+        require(e.banks().banks.at(id).fx_disputes == 2, "recorded against the bank");
+        {
+            BankTx back;
+            require(decode(encode(open_dispute), back, policy.limits, error) && back == open_dispute, "FX dispute round trip: " + error);
+        }
+        // One trade stays open, so replay and reopening cover the locks.
+        require(e.submitBank(buy(100, 40, 12), error), "buy: " + error);
+        mineOne(e, miners);
+        require(e.banks().fx_locks.size() == 1, "one open FX trade");
+    }
+
+
 
     // 10. Encodings, replay and reopening.
     {
@@ -2022,7 +2178,7 @@ void banksTests() {
     fs::remove_all(tmpl);
     std::cout << "banks: founding, waiting period, deposits, redemption and settlement, reserve, releases above rho, deadline "
                  "freeze paid from the reserve then the operations address, unfreezing, deposit rates and interest, activation "
-                 "checks, automatic reserves, Fed shares, the discount window and the interbank rate, encodings, replay and reopening ok\n";
+                 "checks, automatic reserves, Fed shares, the discount window and the interbank rate, the FX desk, encodings, replay and reopening ok\n";
 }
 
 void notesTests() {

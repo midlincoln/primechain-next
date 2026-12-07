@@ -533,6 +533,8 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
         e.next_rate_at = b.next_rate_at;
         e.fed_shares = b.fed_shares;
         e.reserve_short = b.reserve_short;
+        e.fx.assign(b.fx.begin(), b.fx.end());
+        e.fx_disputes = b.fx_disputes;
         if (!q.address.empty())
             if (const auto d = b.deposits.find(q.address); d != b.deposits.end()) e.deposit = d->second;
         return e;
@@ -558,6 +560,10 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
     }
     for (const auto& [id, l] : t.loans)  // the listed banks' Fed loans (few: each needs Fed shares)
         if (listed.count(l.bank) && a.loans.size() < query::kDefaultPage) a.loans.push_back(query::LoanEntry{id, l});
+    for (const auto& [id, l] : t.fx_locks)  // the listed banks' open FX trades (at most 256 per bank)
+        if (listed.count(l.bank) && a.fx_locks.size() < query::kMaxPage) a.fx_locks.push_back(query::FxLockEntry{id, l});
+    for (const std::uint64_t c : {kFxBtc, kFxUsdtTron})
+        if (const auto p = fxPrice(t, c)) a.fx_prices.emplace_back(c, *p);
     if (q.redemption != Hash256{}) {
         const auto it = t.redemptions.find(q.redemption);
         if (it != t.redemptions.end() && listed.count(it->second.bank)) a.redemptions.push_back(query::RedemptionEntry{it->first, it->second});

@@ -18,6 +18,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,13 @@ struct Charter {
     bool leaving{true};            // with notice, if minimum capital and ratios still hold
     bool transferable{false};      // shares change hands only by joining and leaving
     bool operator==(const Charter&) const = default;
+};
+
+// A currency position, in the currency's smallest unit: net = bought - sold (long if positive).
+struct FxPosition {
+    Amount bought;
+    Amount sold;
+    bool operator==(const FxPosition&) const = default;
 };
 
 struct Bank {
@@ -50,6 +58,8 @@ struct Bank {
     std::map<Address, Amount> fresh;                   // deposits added since the last interest credit (earn from the next)
     bool reserve_short{false};                         // the reserve is below rho and the operations addresses could not fill it
     Amount fed_shares;                                 // paid in to the Fed fund at founding (half the subscription)
+    std::map<std::uint64_t, FxPosition> fx;            // the FX desk: per currency, what it bought and sold
+    std::uint64_t fx_disputes{0};                      // FX disputes customers posted against it (public; recorded only)
     bool operator==(const Bank&) const = default;
 };
 
@@ -63,6 +73,22 @@ struct Redemption {
 };
 
 // A discount-window loan from the Fed fund (monetary-layer.md, "The discount window").
+// A customer's primes locked by an FX trade in which they buy the currency (monetary-layer.md, "FX details").
+struct FxLock {
+    Hash256 bank{};
+    Address customer;
+    std::uint64_t currency{0};
+    Amount other_amount;            // what the bank owes on the other chain
+    std::vector<NoteMoney> money;   // the primes locked (at fxEscrowAddress())
+    Hash256 quote{};
+    std::uint64_t deadline{0};      // the last block for the bank's fill (parameter 72)
+    std::uint64_t filled_at{0};     // the fill's block; 0: not filled
+    Hash256 other_tx{};             // the bank's payment, from the fill
+    bool disputed{false};           // held until the bank refunds (who settles disputes is decided later)
+    std::uint64_t due{0};           // the last block of its stage: the fill deadline, or the end of the dispute window
+    bool operator==(const FxLock&) const = default;
+};
+
 struct FedLoan {
     Hash256 bank{};
     Address borrower;               // the operations address that borrowed (and repays)
@@ -73,14 +99,21 @@ struct FedLoan {
 };
 
 constexpr std::size_t kInterbankSamples = 16;
-constexpr std::size_t kMaxFedLoans = 16;                       // open Fed loans per bank, at most (bounds the per-block work)  // the interbank rate: the mean of the last 16 bank-to-bank notes
+constexpr std::size_t kMaxFedLoans = 16;                       // open Fed loans per bank, at most (bounds the per-block work)
+constexpr std::size_t kFxPriceSamples = 16;                    // the FX valuation price: the median of the latest 16 trades
+constexpr std::size_t kMaxFxLocks = 256;                       // open locked FX trades per bank, at most
 
 struct BankTable {
     std::map<Hash256, Bank> banks;
     std::map<Hash256, Redemption> redemptions;  // pending, by redemption ID
     std::map<Hash256, FedLoan> loans;           // open Fed loans, by loan ID
     std::vector<std::uint64_t> interbank;       // yearly rates (basis points) of the latest priced bank-to-bank notes
-    bool empty() const { return banks.empty() && redemptions.empty() && loans.empty() && interbank.empty(); }
+    std::map<Hash256, FxLock> fx_locks;         // open locked FX trades, by trade ID
+    std::map<std::uint64_t, std::vector<Amount>> fx_prices;  // per currency, the latest priced trades (primes per whole coin)
+    std::set<std::pair<std::uint64_t, Hash256>> fx_due;      // (last block of its stage, trade ID); derived from fx_locks, not encoded
+    bool empty() const {
+        return banks.empty() && redemptions.empty() && loans.empty() && interbank.empty() && fx_locks.empty() && fx_prices.empty();
+    }
     bool operator==(const BankTable&) const = default;
 };
 
@@ -102,6 +135,8 @@ Amount termInterest(const Amount& amount, std::uint64_t rate, std::uint64_t bloc
 std::uint64_t interbankRate(const BankTable& t);
 std::uint64_t discountRate(const BankTable& t, std::uint64_t spread, std::uint64_t floor);
 bool sharesOwner(const Bank& x, const Bank& y);  // a founder of both
+std::optional<Amount> fxPrice(const BankTable& t, std::uint64_t currency);  // the median sample; none without trades
+Amount bankCapital(const Bank& b);  // the founders' contributions together
 bool notePledged(const BankTable& t, const Hash256& note);
 Amount bankDeposits(const Bank& b);  // its customers' sight deposits together
 // Who co-signs a BANK_FOUND besides its signer: every founder and role address, once, in address order.

@@ -1059,7 +1059,7 @@ test `next_banks`. Built from the founder's answers of 2026-12-07 above ("please
 - **Open, for later batches:** the Fed deposit fund, the discount window, notes signed as the bank
   (interbank borrowing) and the interbank rate; a board vote to unfreeze; owner votes.
 
-### Banks, part 2, second batch: as built (2026-12-07, in progress)
+### Banks, part 2, second batch: as built (2026-12-07)
 
 Scope agreed 2026-12-07: automatic reserves, the Fed fund with Fed shares, notes signed as the bank, the
 discount window; deposit insurance stays after the testnet.
@@ -1104,6 +1104,46 @@ discount window; deposit insurance stays after the testnet.
   must not set the Fed's rate). `banks` shows both rates and the open Fed loans.
 - **Wallet:** `fed-borrow --bank ID --notes ID[,ID] --amount X`, `fed-repay --bank ID --loan ID --query
   PATH`. Explorer: the new kinds in `block --full`.
+
+### The FX desk: as built (2026-12-07)
+
+Scope agreed 2026-12-07 (cash stays after the launch): `FX_TRADE` and `FX_FILL` with locks, the position
+limit, disputes recorded only, a simple desk tool. Three new kinds of `BANK`:
+- **fx-trade (9):** pair (currency: BTC or USDT on Tron, fixed until governance, T2), side (seen from
+  the customer), the other leg's amount (in satoshi or micro-USDT), the quote's hash, and the primes.
+  The bank must be active and not frozen; a bank does not trade with its own role addresses.
+  - **The customer sells** the currency: an operations address pays the primes to the customer's
+    address at once, naming the customer's Bitcoin or Tron transaction. The bank goes long.
+  - **The customer buys:** the customer signs; the primes are **locked** at the keyless FX account
+    (`pcfx1_...`). At most 256 open locked trades per bank.
+- **fx-fill (10):** an operations address names the bank's payment on the other chain within parameter 72
+  (240 blocks, about 30 minutes); the bank goes short. The primes go to the bank's first operations
+  address when the dispute window, parameter 73 (2,880 blocks, about 6 hours), ends undisputed. With no
+  fill by the deadline the primes go back to the customer. **A fill with no transaction is a refund:**
+  the primes go back at once (any time, disputed or not), and a counted fill is undone.
+- **fx-dispute (11):** the customer disputes a filled trade within the window, with evidence (the signed
+  quote, at most 8 KB): the primes stay locked until the bank refunds; who settles a dispute is decided
+  later, when observers can check other chains. A customer can also dispute **without a locked trade**
+  (they paid the currency and the bank never paid primes), naming the currency, the quote and their
+  payment. Both are public: each bank shows its number of disputes. Nothing freezes automatically yet.
+- **The position limit:** per bank and currency, net = bought − sold. Valued in primes, the larger of
+  all net longs and all net shorts (Basel's shorthand) must stay within parameter 71 (20%) of the
+  bank's capital (the founders' contributions). A trade or fill that would breach it is refused; one
+  that reduces the currency's net position is always allowed.
+- **The valuation price (the founder, 2026-12-07):** per currency, the median of the latest 16 trades of
+  at least parameter 74 (10 P), across all banks, in primes per whole coin; a trade with a customer who
+  is a role address of a bank sharing an owner is not counted. **Before a currency has any priced
+  trade,** a bank's open position in it is limited by amount: parameter 75 (1 BTC) and 76 (100,000
+  USDT). Parameter 89 (a day's window) is not used.
+- **The desk tool (wallet):** `fx-quote` (the bank signs a quote with an operations key: bank, currency,
+  side, primes, amount, valid to a height; its hash is the quote ID), `fx-buy` (the customer locks the
+  quoted primes), `fx-pay` (the bank pays a selling customer), `fx-fill`, `fx-refund`, `fx-dispute`
+  (the quote is the evidence) and `fx-orders` (open trades with their stage, positions, valuation
+  prices). Someone at the bank checks Bitcoin and Tron by hand. `banks` shows each bank's positions and
+  disputes; the explorer shows each trade with the price it implies (the public price history).
+- **Later:** the bank's own network service (`QUOTE_REQUEST`, `FX_ORDER`, `PRICES`), observers checking
+  the bank's holdings, settling disputes and freezing the bank's FX, new currencies by validator vote,
+  hash-lock swaps.
 
 ### Public debt: note series (2026-11-27)
 

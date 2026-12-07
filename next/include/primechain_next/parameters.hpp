@@ -91,6 +91,13 @@ enum class Param : std::uint32_t {
     DiscountTerm = 68,             // [49] longest Fed loan, in blocks; pledged notes end within it too
     DiscountLimit = 69,            // [49] a bank's Fed loans together, at most, as a multiple of its paid-in Fed shares
     MinFedLoan = 70,               // [49] the smallest Fed loan, in micro-units (bounds the number of loans)
+    // The FX desk (monetary-layer.md, "FX details"; built 2026-12-07).
+    FxPositionLimit = 71,          // [85] a bank's net open currency position, at most, basis points of its capital
+    FxDeadline = 72,               // [86] blocks a bank has to fill a customer's locked FX trade
+    FxDisputeWindow = 73,          // [87] blocks after a fill in which the customer may dispute; then the primes go to the bank
+    FxMinSample = 74,              // [88] smallest FX trade counted for the valuation price, in micro-units
+    FxCapBtc = 75,                 // a bank's open BTC position before any priced BTC trade, at most, in satoshi
+    FxCapUsdt = 76,                // a bank's open USDT position before any priced USDT trade, at most, in micro-USDT
 };
 
 // A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around

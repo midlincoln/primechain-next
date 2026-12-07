@@ -9,6 +9,7 @@
 #include "client.hpp"
 
 #include "primechain/crypto/signature.hpp"
+#include "primechain_next/codec.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/merkle.hpp"
@@ -96,6 +97,18 @@ int usage() {
                  "  fed-borrow --network ID --connect HOST:PORT --key OPS --bank ID --notes ID[,ID] --amount X [--yes]\n"
                  "                                        borrow from the Fed fund against notes you hold (the discount window)\n"
                  "  fed-repay --network ID --connect HOST:PORT --query PATH --key OPS --bank ID --loan ID [--yes]\n"
+                 "  FX desk (BTC, USDT on Tron; --side is the customer's: buy or sell the currency):\n"
+                 "  fx-quote --network ID --key OPS --bank ID --currency BTC|USDT --side buy|sell --primes X --amount N\n"
+                 "           --until HEIGHT --out FILE        (the bank) sign a quote for a customer\n"
+                 "  fx-buy --network ID --connect HOST:PORT --key FILE --quote FILE [--yes]\n"
+                 "                                        (customer) lock the quoted primes; the bank pays the currency\n"
+                 "  fx-pay --network ID --connect HOST:PORT --key OPS --quote FILE --to ADDR --other-tx TXID [--yes]\n"
+                 "                                        (the bank) pay primes for currency the customer sent (TXID)\n"
+                 "  fx-fill --network ID --connect HOST:PORT --key OPS --bank ID --trade ID --other-tx TXID [--yes]\n"
+                 "  fx-refund --network ID --connect HOST:PORT --key OPS --bank ID --trade ID [--yes]\n"
+                 "  fx-dispute --network ID --connect HOST:PORT --key FILE --quote FILE [--trade ID | --other-tx TXID] [--yes]\n"
+                 "  fx-orders --query PATH --network ID --bank ID [--json]\n"
+                 "                                        a bank's open FX trades, its positions and the valuation prices\n"
                  "  banks --query PATH --network ID [--bank ID] [--key FILE | --address A] [--after ID] [--json]\n"
                  "                                        banks, your deposits, pending redemptions\n"
                  "  options: --passphrase-file FILE (mode 0600), else PRIMECHAIN_NEXT_WALLET_PASSPHRASE, else a\n"
@@ -1321,9 +1334,105 @@ const char* bankKindName(BankKind k) {
     case BankKind::Rate: return "rate";
     case BankKind::Borrow: return "fed-borrow";
     case BankKind::Repay: return "fed-repay";
+    case BankKind::FxTrade: return "fx-trade";
+    case BankKind::FxFill: return "fx-fill";
+    case BankKind::FxDispute: return "fx-dispute";
     }
     return "?";
 }
+
+// ---------------------------------------------------------------- the FX desk
+
+// An amount of a currency in its smallest unit, as a decimal: 150000000 -> "1.5" (BTC).
+std::string coinText(const Amount& x, std::uint64_t currency) {
+    const std::uint64_t dec = fxDecimals(currency);
+    u128 scale = 1;
+    for (std::uint64_t i = 0; i < dec; ++i) scale *= 10;
+    std::string whole = Amount::fromRaw(x.raw() / scale).str(), part = Amount::fromRaw(x.raw() % scale + scale).str().substr(1);
+    while (!part.empty() && part.back() == '0') part.pop_back();
+    return part.empty() ? whole : whole + "." + part;
+}
+
+bool parseCoin(const std::string& text, std::uint64_t currency, Amount& out) {
+    const std::uint64_t dec = fxDecimals(currency);
+    const auto dot = text.find('.');
+    const std::string whole = text.substr(0, dot), part = dot == std::string::npos ? "" : text.substr(dot + 1);
+    if (whole.empty() || whole.size() > 12 || part.size() > dec) return false;
+    for (char c : whole + part)
+        if (c < '0' || c > '9') return false;
+    u128 v = 0;
+    for (char c : whole + part + std::string(dec - part.size(), '0')) v = v * 10 + static_cast<unsigned>(c - '0');
+    out = Amount::fromRaw(v);
+    return v != 0;
+}
+
+bool parseCurrency(const std::string& text, std::uint64_t& c) {
+    if (text == "BTC" || text == "btc") c = kFxBtc;
+    else if (text == "USDT" || text == "usdt" || text == "USDT-TRON") c = kFxUsdtTron;
+    else return false;
+    return true;
+}
+
+// A bank's quote (off chain; the trade names its hash): signed with an operations key.
+struct FxQuote {
+    std::string network;
+    Hash256 bank{};
+    std::uint64_t currency{0};
+    std::uint64_t side{0};
+    Amount primes;
+    Amount other;
+    std::uint64_t until{0};
+    Address signer;
+    Bytes key;
+    Bytes signature;
+};
+
+Bytes quotePayload(const FxQuote& q) {
+    Writer w;
+    w.text("primechain-next/fx-quote");
+    w.text(q.network);
+    w.hash(q.bank);
+    w.varint(q.currency);
+    w.varint(q.side);
+    w.amount(q.primes);
+    w.amount(q.other);
+    w.varint(q.until);
+    w.text(q.signer);
+    return w.data();
+}
+
+Bytes encodeQuote(const FxQuote& q) {
+    Writer w;
+    w.raw(quotePayload(q));
+    w.bytes(q.key);
+    w.bytes(q.signature);
+    return w.data();
+}
+
+bool readQuote(const std::string& file, FxQuote& q, std::string& error) {
+    std::ifstream f(file);
+    std::string text;
+    std::getline(f, text);
+    Bytes raw;
+    if (!unhex(text, raw)) { error = file + ": not a quote file"; return false; }
+    Reader r(raw, 64);
+    std::string tag;
+    if (!r.text(tag, 64) || tag != "primechain-next/fx-quote" || !r.text(q.network, 256) || !r.hash(q.bank) || !r.varint(q.currency) ||
+        !r.varint(q.side) || !r.amount(q.primes) || !r.amount(q.other) || !r.varint(q.until) || !r.text(q.signer, 256) ||
+        !r.bytes(q.key, 1 << 14) || !r.bytes(q.signature, 1 << 14) || !r.done()) {
+        error = file + ": not a quote file";
+        return false;
+    }
+    if (!fxCurrencyKnown(q.currency) || (q.side != kFxCustomerBuys && q.side != kFxCustomerSells)) { error = file + ": unknown currency or side"; return false; }
+    if (addressOfKey(q.key) != q.signer || !verifyWithKey(q.key, quotePayload(q), q.signature)) {
+        error = file + ": the quote's signature does not verify";
+        return false;
+    }
+    if (q.network != opt("network")) { error = file + ": a quote for another network"; return false; }
+    return true;
+}
+
+Hash256 quoteId(const FxQuote& q) { return sha3(encodeQuote(q)); }
 
 // Basis points as a percentage: 250 -> "2.50%".
 std::string rateText(std::uint64_t bp) {
@@ -1368,6 +1477,24 @@ void printBankTx(const BankTx& b, std::ostream& os) {
         os << "  loan ID will be " << hex(fedLoanId(b)) << "\n";
     }
     if (b.kind == BankKind::Repay) os << "  repay Fed loan " << hex(b.loan) << ": " << primeText(moneyTotal(b.money)) << " P\n";
+    if (b.kind == BankKind::FxTrade) {
+        if (b.side == kFxCustomerBuys)
+            os << "  buy " << coinText(b.other_amount, b.currency) << " " << fxCurrencyName(b.currency) << " for "
+               << primeText(moneyTotal(b.money)) << " P, locked until the bank pays (trade ID " << hex(fxTradeId(b)) << ")\n";
+        else
+            os << "  pay " << primeText(moneyTotal(b.money)) << " P to " << b.payee << " for " << coinText(b.other_amount, b.currency) << " "
+               << fxCurrencyName(b.currency) << " received in " << hex(b.other_tx) << "\n";
+        os << "  quote " << hex(b.quote) << "\n";
+    }
+    if (b.kind == BankKind::FxFill) {
+        if (b.other_tx == Hash256{}) os << "  refund FX trade " << hex(b.trade) << ": the customer's primes go back\n";
+        else os << "  fill FX trade " << hex(b.trade) << ": paid in " << hex(b.other_tx) << "\n";
+    }
+    if (b.kind == BankKind::FxDispute) {
+        if (b.trade != Hash256{}) os << "  dispute FX trade " << hex(b.trade) << " (its primes stay locked)\n";
+        else os << "  dispute quote " << hex(b.quote) << ": paid " << fxCurrencyName(b.currency) << " in " << hex(b.other_tx) << ", not honoured\n";
+        os << "  evidence: " << b.evidence.size() << " bytes\n";
+    }
 }
 
 std::optional<query::BanksAnswer> askBanks(const query::BanksRequest& q, std::string& error) {
@@ -1422,6 +1549,7 @@ int finishBank(BankTx& b, const KeyPair& k, bool key_registered, Connection& con
     if (b.kind == BankKind::Found) std::cout << "\nbank ID " << hex(bankId(b));
     if (b.kind == BankKind::Redeem) std::cout << "\nredemption ID " << hex(redemptionId(b));
     if (b.kind == BankKind::Borrow) std::cout << "\nloan ID " << hex(fedLoanId(b));
+    if (b.kind == BankKind::FxTrade && b.side == kFxCustomerBuys) std::cout << "\ntrade ID " << hex(fxTradeId(b));
     std::cout << std::endl;
     if (r->code != wire::ResultCode::Accepted) {
         appendSentLog("forget " + hash + "\n", error);
@@ -1624,6 +1752,150 @@ int bankCosign() {
     return r->code == wire::ResultCode::Accepted ? 0 : 1;
 }
 
+// fx-quote: the bank signs a quote (no connection needed; the customer checks the signer is an operations address).
+int fxQuote() {
+    std::string error;
+    KeyPair k;
+    if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << "fx-quote: " << error << "\n"; return 1; }
+    FxQuote q;
+    q.network = opt("network");
+    q.signer = addressOfKey(k.public_key);
+    q.key = k.public_key;
+    const std::string side = opt("side");
+    q.side = side == "buy" ? kFxCustomerBuys : side == "sell" ? kFxCustomerSells : 0;
+    if (!hashArg("bank", q.bank, error) || !parseCurrency(opt("currency"), q.currency) || q.side == 0 ||
+        !parseAmount(opt("primes"), q.primes, error) || q.primes == Amount(0) || !parseCoin(opt("amount"), q.currency, q.other) ||
+        opt("until").empty() || opt("out").empty()) {
+        std::cerr << "fx-quote: needs --bank ID --currency BTC|USDT --side buy|sell --primes X --amount N --until HEIGHT --out FILE\n";
+        return 64;
+    }
+    q.until = std::stoull(opt("until"));
+    auto sig = signWithKey(k.secret_key, quotePayload(q), error);
+    if (!sig) { std::cerr << "fx-quote: " << error << "\n"; return 1; }
+    q.signature = *sig;
+    std::ofstream f(opt("out"), std::ios::trunc);
+    f << hex(encodeQuote(q)) << "\n";
+    if (!f.flush()) { std::cerr << "fx-quote: cannot write " << opt("out") << "\n"; return 1; }
+    std::cout << "quote " << hex(quoteId(q)) << ": the customer " << (q.side == kFxCustomerBuys ? "buys " : "sells ") << coinText(q.other, q.currency)
+              << " " << fxCurrencyName(q.currency) << " for " << primeText(q.primes) << " P, valid to height " << q.until << "\n";
+    return 0;
+}
+
+// fx-buy, fx-pay, fx-fill, fx-refund, fx-dispute: FX transactions.
+int fxCommand(const std::string& what) {
+    std::string error;
+    KeyPair k;
+    if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+    const Address me = addressOfKey(k.public_key);
+    Amount fee;
+    if (!feeArg(fee, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
+    FxQuote q;
+    const bool with_quote = what == "fx-buy" || what == "fx-pay" || what == "fx-dispute";
+    if (with_quote && !readQuote(opt("quote"), q, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
+    Connection conn(opt("network"));
+    if (!connect(conn, error)) { std::cerr << what << ": " << error << "\n"; return 2; }
+    const auto a = conn.account(me, 10, error);
+    if (!a) { std::cerr << what << ": " << error << "\n"; return 2; }
+    BankTx b;
+    b.network_id = opt("network");
+    b.signer = me;
+    b.fee = fee;
+    b.nonce = freeNonces(*a, readSentLog(), 1).at(0);
+    std::vector<NoteMoney> none;
+    if (what == "fx-buy" || what == "fx-pay") {
+        if (what == "fx-buy" && q.side != kFxCustomerBuys) { std::cerr << what << ": this quote is for the customer selling\n"; return 64; }
+        if (what == "fx-pay" && q.side != kFxCustomerSells) { std::cerr << what << ": this quote is for the customer buying\n"; return 64; }
+        if (what == "fx-buy" && a->height > q.until) { std::cerr << what << ": the quote expired at height " << q.until << "\n"; return 1; }
+        b.kind = BankKind::FxTrade;
+        b.bank = q.bank;
+        b.currency = q.currency;
+        b.side = q.side;
+        b.other_amount = q.other;
+        b.quote = quoteId(q);
+        if (what == "fx-pay") {
+            b.payee = opt("to");
+            if (b.payee.empty() || !hashArg("other-tx", b.other_tx, error)) { std::cerr << what << ": needs --to ADDR --other-tx TXID\n"; return 64; }
+        }
+        if (!planMoney(*a, q.primes, fee, b.money, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+    } else if (what == "fx-fill" || what == "fx-refund") {
+        b.kind = BankKind::FxFill;
+        if (!hashArg("bank", b.bank, error) || !hashArg("trade", b.trade, error)) { std::cerr << what << ": needs --bank ID --trade ID\n"; return 64; }
+        if (what == "fx-fill" && !hashArg("other-tx", b.other_tx, error)) { std::cerr << what << ": needs --other-tx TXID\n"; return 64; }
+        if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+    } else {  // fx-dispute: the quote is the evidence
+        b.kind = BankKind::FxDispute;
+        b.bank = q.bank;
+        b.evidence = encodeQuote(q);
+        if (!opt("trade").empty()) {
+            if (!hashArg("trade", b.trade, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
+        } else {
+            b.currency = q.currency;
+            b.quote = quoteId(q);
+            if (!hashArg("other-tx", b.other_tx, error)) { std::cerr << what << ": needs --trade ID, or --other-tx TXID (your payment)\n"; return 64; }
+        }
+        if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+    }
+    std::cout << what << ":\n";
+    printBankTx(b, std::cout);
+    if (!confirm(what)) return 1;
+    return finishBank(b, k, a->key_registered, conn, what);
+}
+
+// fx-orders: a bank's open FX trades, its positions and the valuation prices (the desk's order list).
+int fxOrders() {
+    std::string error;
+    query::BanksRequest q;
+    if (!hashArg("bank", q.bank, error)) { std::cerr << "fx-orders: " << error << "\n"; return 64; }
+    const auto a = askBanks(q, error);
+    if (!a) { std::cerr << "fx-orders: " << error << "\n"; return 2; }
+    if (a->banks.empty()) { std::cerr << "fx-orders: no such bank\n"; return 1; }
+    const auto& b = a->banks.front();
+    auto stage = [&](const FxLock& l) -> std::string {
+        if (l.disputed) return "disputed";
+        if (l.filled_at == 0) return "to fill";
+        return "filled";
+    };
+    if (flag("json")) {
+        std::cout << "{\"height\":" << a->height << ",\"bank\":\"" << hex(b.id) << "\",\"disputes\":" << b.fx_disputes << ",\"positions\":[";
+        for (std::size_t i = 0; i < b.fx.size(); ++i) {
+            const auto& [c, p] = b.fx[i];
+            std::cout << (i ? "," : "") << "{\"currency\":\"" << fxCurrencyName(c) << "\",\"bought\":\"" << coinText(p.bought, c)
+                      << "\",\"sold\":\"" << coinText(p.sold, c) << "\"}";
+        }
+        std::cout << "],\"prices\":[";
+        for (std::size_t i = 0; i < a->fx_prices.size(); ++i)
+            std::cout << (i ? "," : "") << "{\"currency\":\"" << fxCurrencyName(a->fx_prices[i].first) << "\",\"primes_per_coin\":\""
+                      << primeText(a->fx_prices[i].second) << "\"}";
+        std::cout << "],\"trades\":[";
+        for (std::size_t i = 0; i < a->fx_locks.size(); ++i) {
+            const auto& [id, l] = a->fx_locks[i];
+            std::cout << (i ? "," : "") << "{\"id\":\"" << hex(id) << "\",\"customer\":\"" << l.customer << "\",\"currency\":\""
+                      << fxCurrencyName(l.currency) << "\",\"amount\":\"" << coinText(l.other_amount, l.currency) << "\",\"primes\":\""
+                      << primeText(moneyTotal(l.money)) << "\",\"stage\":\"" << stage(l) << "\",\"due\":" << l.due << "}";
+        }
+        std::cout << "]}\n";
+        return 0;
+    }
+    std::cout << "height " << a->height << ": bank " << hex(b.id) << ", " << b.fx_disputes << " FX dispute(s) posted against it\n";
+    for (const auto& [c, p] : b.fx) {
+        const bool lg = !(p.bought < p.sold);
+        const Amount net = lg ? *p.bought.sub(p.sold) : *p.sold.sub(p.bought);
+        std::cout << "  " << fxCurrencyName(c) << ": bought " << coinText(p.bought, c) << ", sold " << coinText(p.sold, c) << ", "
+                  << (net == Amount(0) ? std::string("flat") : (lg ? "long " : "short ") + coinText(net, c)) << "\n";
+    }
+    for (const auto& [c, price] : a->fx_prices)
+        std::cout << "  valuation price " << fxCurrencyName(c) << ": " << primeText(price) << " P per coin (median of recent trades)\n";
+    for (const auto& [id, l] : a->fx_locks) {
+        std::cout << "trade " << hex(id) << ": " << l.customer << " buys " << coinText(l.other_amount, l.currency) << " "
+                  << fxCurrencyName(l.currency) << " for " << primeText(moneyTotal(l.money)) << " P; " << stage(l);
+        if (l.disputed) std::cout << " (held until the bank refunds)";
+        else if (l.filled_at == 0) std::cout << " by height " << l.due << ", else the primes go back";
+        else std::cout << " in " << hex(l.other_tx) << "; the primes go to the bank after height " << l.due;
+        std::cout << "\n";
+    }
+    return 0;
+}
+
 int banksList() {
     std::string error;
     query::BanksRequest q;
@@ -1669,6 +1941,9 @@ int banksList() {
             if (b.next_rate_at != 0) std::cout << ", lowered to " << rateText(b.next_rate) << " at height " << b.next_rate_at;
             std::cout << "\n";
             if (!q.address.empty()) std::cout << "  your deposits: " << primeText(b.deposit) << " P\n";
+            for (const auto& [c, p] : b.fx)
+                std::cout << "  FX " << fxCurrencyName(c) << ": bought " << coinText(p.bought, c) << ", sold " << coinText(p.sold, c) << "\n";
+            if (b.fx_disputes != 0) std::cout << "  FX disputes posted against it: " << b.fx_disputes << "\n";
             // The notice before a cut is the customer's time to leave (the founder, 2026-12-07).
             if (b.next_rate_at != 0 && b.deposit != Amount(0))
                 std::cout << "  NOTE: this bank lowers its rate from " << rateText(b.rate) << " to " << rateText(b.next_rate) << " at height "
@@ -1789,6 +2064,10 @@ int main(int argc, char** argv) {
         if (command == "bank-rate") return bankCommand(BankKind::Rate);
         if (command == "fed-borrow") return bankCommand(BankKind::Borrow);
         if (command == "fed-repay") return bankCommand(BankKind::Repay);
+        if (command == "fx-quote") return fxQuote();
+        if (command == "fx-buy" || command == "fx-pay" || command == "fx-fill" || command == "fx-refund" || command == "fx-dispute")
+            return fxCommand(command);
+        if (command == "fx-orders") return fxOrders();
         if (command == "bank-cosign") return bankCosign();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";

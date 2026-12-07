@@ -65,11 +65,11 @@ so far. The rest is designed or planned.
 | 82 | **largest step of a reward vote**: one vote moves 1 or 17 by at most this share of its current value; one waiting change each | 25% (proposed 2026-11-30) | T2 |
 | 83 | **minimum capital of a new bank** (the founders' contributions together, checked at `BANK_FOUND`); applies to new registrations only | 1,000 P (agreed 2026-12-06, testnet; built, id 58) | monetary-layer, "Onboarding a bank" |
 | 84 | **waiting period of a registered bank** before it may take deposits, in blocks | 1,000 (agreed 2026-12-06; built, id 59) | monetary-layer, "Onboarding a bank" |
-| 85 | **net open currency position of a bank, at most**, as a share of its capital (FX desk) | 20% (agreed 2026-12-03) | monetary-layer, "The FX desk" |
-| 86 | **FX delivery deadline** (blocks): a bank fills a customer's locked `FX_TRADE` (`FX_FILL`), or settles a late or wrong payment, within this | 240 (about 30 minutes; proposed 2026-12-05) | monetary-layer, "FX details" |
-| 87 | **FX dispute window** (blocks): a customer's locked primes go to the bank this long after `FX_FILL`, unless disputed | 2,880 (about 6 hours; proposed 2026-12-05) | monetary-layer, "FX details" |
-| 88 | **smallest FX trade counted for valuation** | 10 P (proposed 2026-12-05) | monetary-layer, "The FX desk" |
-| 89 | **FX valuation window** (blocks): banks' currency holdings are valued at the volume-weighted median price of trades in this window | 11,520 (about a day; proposed 2026-12-05) | monetary-layer, "The FX desk" |
+| 85 | (built 2026-12-07 as id 71) **net open currency position of a bank, at most**, as a share of its capital (FX desk) | 20% (agreed 2026-12-03) | monetary-layer, "The FX desk" |
+| 86 | (built 2026-12-07 as id 72) **FX delivery deadline** (blocks): a bank fills a customer's locked `FX_TRADE` (`FX_FILL`), or settles a late or wrong payment, within this | 240 (about 30 minutes; proposed 2026-12-05) | monetary-layer, "FX details" |
+| 87 | (built 2026-12-07 as id 73) **FX dispute window** (blocks): a customer's locked primes go to the bank this long after `FX_FILL`, unless disputed | 2,880 (about 6 hours; proposed 2026-12-05) | monetary-layer, "FX details" |
+| 88 | (built 2026-12-07 as id 74) **smallest FX trade counted for valuation** | 10 P (proposed 2026-12-05) | monetary-layer, "The FX desk" |
+| 89 | (not used: the valuation price is the median of the latest 16 trades, 2026-12-07) **FX valuation window** (blocks): banks' currency holdings are valued at the volume-weighted median price of trades in this window | 11,520 (about a day; proposed 2026-12-05) | monetary-layer, "The FX desk" |
 | 90 | **large exposure to one bank, at most**, as a share of the lending bank's capital (its loans to and notes of that bank, secured or not) | 25% (proposed 2026-12-05; Basel's large-exposure limit) | monetary-layer, "Interbank lending" |
 | 91 | **notice before a bank's deposit rate cut** (blocks): a cut applies at the first 100-block boundary this far away; a rise applies at once | 1,000 (agreed 2026-12-07; built, id 61) | monetary-layer, "Banks, part 2, first batch" |
 | | **Validators and consensus** | | |
