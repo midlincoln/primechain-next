@@ -1474,6 +1474,17 @@ void banksTests() {
     Engine& e = *opened;
     mineTo(e, 200, miners);
     const Integer a = assetWith(e, F1, 10000), b = assetWith(e, F2, 10000), c = assetWith(e, C1, 10000);
+    std::set<Integer> seen_assets{a, b, c};  // a, b and c may be the same prime: totals count each once
+    auto heldBy = [&](const Address& who) {
+        Amount t;
+        for (const auto& x : seen_assets) t = *t.add(e.balance(who, x));
+        return t;
+    };
+    // Mine until the next n blocks hold no period boundary (interest, top-ups, retries), so a sequence's
+    // amounts do not depend on where the test's heights fall.
+    auto clearOfBoundary = [&](std::uint64_t n) {
+        while (e.height() % kBankPeriod + n >= kBankPeriod) mineOne(e, miners);
+    };
     require(e.banks().empty() && e.blocks().back().header.finance_root == Hash256{}, "no banks: finance_root is zero");
 
     // 1. Founding: F1 puts in 2,000u, F2 1,000u (capital 3,000u = parameter 83); D takes deposits, O operates.
@@ -1560,8 +1571,9 @@ void banksTests() {
     require(e.submitTransfer(makeTransfer(e, C1, {{c, Amount(501)}}, {{c, Amount(500), D.address}}, c, 1, ++c1_nonce), error), "deposit: " + error);
     mineOne(e, miners);
     require(e.nonce(C1.address) == c1_nonce, "the deposit is included");
-    require(e.banks().banks.at(id).deposits.at(C1.address) == Amount(500) && e.balance(D.address, c) == *d_before.add(Amount(500)),
-            "500u of deposits; the primes are the bank's");
+    require(e.banks().banks.at(id).deposits.at(C1.address) == Amount(500) && e.balance(D.address, c) == *d_before.add(Amount(450)) &&
+                heldBy(reserveAddress(id)) == Amount(50),
+            "500u of deposits; the primes are the bank's, 10% (parameter 62) in its reserve at once");
 
     // 4. Redeem and settle: C1 redeems 200u to C2; the bank pays from O.
     BankTx redeem = makeBank(e, C1, BankKind::Redeem, ++c1_nonce, c);
@@ -1604,22 +1616,33 @@ void banksTests() {
     signBank(e, reserve, O, everyone);
     require(e.submitBank(reserve, error), "reserve: " + error);
     mineOne(e, miners);
-    require(e.balance(reserveAddress(id), a) == Amount(150), "150u in the reserve account");
+    require(heldBy(reserveAddress(id)) == Amount(200), "150u more in the reserve account: 200u");
 
-    // 6. Part 2. Releases: with 300u of deposits and rho 10%, 30u must stay in the reserve.
+    // 6. Part 2. Releases: with 300u of deposits and rho 10%, 30u must stay in the reserve (200u: 150u in a,
+    // 50u in c).
     std::uint64_t o_nonce = 2;
+    auto money = [](std::map<Integer, Amount> m) {
+        std::vector<NoteMoney> out;
+        for (const auto& [x, amount] : m) out.push_back({x, amount});
+        return out;
+    };
+    auto twoAssets = [&](std::uint64_t in_c) {  // 150u of a and in_c of c, merged if a == c
+        std::map<Integer, Amount> m{{a, Amount(150)}};
+        m[c] = *m[c].add(Amount(in_c));
+        return money(m);
+    };
     BankTx release = makeBank(e, O, BankKind::Release, o_nonce + 1, a);
     release.bank = id;
-    release.money = {{a, Amount(121)}};
+    release.money = twoAssets(21);
     signBank(e, release, O, everyone);
     require(e.submitBank(release, error), "form ok: " + error);
     mineOne(e, miners);
     require(e.nonce(O.address) == o_nonce, "a release below parameter 62 of the deposits is refused");
-    release.money = {{a, Amount(120)}};
+    release.money = twoAssets(20);
     signBank(e, release, O, everyone);
     require(e.submitBank(release, error), "release: " + error);
     mineOne(e, miners);
-    require(e.nonce(O.address) == ++o_nonce && e.balance(reserveAddress(id), a) == Amount(30), "120u released; 30u stay");
+    require(e.nonce(O.address) == ++o_nonce && heldBy(reserveAddress(id)) == Amount(30), "170u released; 30u stay");
     {
         BankTx stranger = makeBank(e, C1, BankKind::Release, c1_nonce + 1, c);
         stranger.bank = id;
@@ -1637,11 +1660,12 @@ void banksTests() {
     // 7. Overdue: O keeps only 50u; C1 redeems 300u to C2 and the bank does not pay. After parameter 50 blocks
     // the bank is frozen; the reserve pays its 30u, then the operations address its 50u (owners before
     // customers); 220u stays owed.
+    clearOfBoundary(15);
     {
         std::vector<TransferInput> in;
         std::vector<TransferOutput> out;
-        std::map<Integer, Amount> held{{a, e.balance(O.address, a)}};
-        held[b] = e.balance(O.address, b);
+        std::map<Integer, Amount> held;
+        for (const auto& x : seen_assets) held[x] = e.balance(O.address, x);
         for (const auto& [x, amount] : held) {
             if (amount == Amount{}) continue;
             const Amount spent = x == a ? *amount.sub(Amount(50)) : amount;  // 50u stay
@@ -1663,13 +1687,12 @@ void banksTests() {
     const Hash256 lid = redemptionId(late);
     const std::uint64_t due = e.banks().redemptions.at(lid).due;
     require(due == e.height() + 2 && !e.banks().banks.at(id).deposits.count(C1.address), "due in parameter 50 blocks; no deposits left");
-    const Amount c2_mid = e.balance(C2.address, a);
+    const Amount c2_mid = heldBy(C2.address);
     while (e.height() < due) mineOne(e, miners);
     require(!e.banks().banks.at(id).frozen, "not frozen within the deadline");
     mineOne(e, miners);
     require(e.banks().banks.at(id).frozen && e.banks().banks.at(id).frozen_at == e.height(), "frozen after the deadline");
-    require(e.balance(C2.address, a) == *c2_mid.add(Amount(80)) && e.balance(reserveAddress(id), a) == Amount{} &&
-                e.balance(O.address, a) == Amount{},
+    require(heldBy(C2.address) == *c2_mid.add(Amount(80)) && heldBy(reserveAddress(id)) == Amount{} && heldBy(O.address) == Amount{},
             "the reserve, then the operations address, paid what they held");
     require(e.banks().redemptions.at(lid).amount == Amount(220), "220u stays owed");
     std::uint64_t f1_nonce = e.nonce(F1.address);
@@ -1698,11 +1721,12 @@ void banksTests() {
     signBank(e, settle, O, everyone);
     require(e.submitBank(settle, error), "settle: " + error);
     mineOne(e, miners);
-    require(e.banks().redemptions.empty() && e.balance(C2.address, a) == *c2_mid.add(Amount(300)), "a frozen bank settles the rest");
+    require(e.banks().redemptions.empty() && heldBy(C2.address) == *c2_mid.add(Amount(300)), "a frozen bank settles the rest");
     require(!e.banks().banks.at(id).frozen && e.banks().banks.at(id).frozen_at == 0, "paid: the bank unfreezes");
 
     // 8. Deposit rates: a rise applies at once; deposits earn from the first full period after they arrive.
     const Integer big = assetWith(e, C1, 200000);
+    seen_assets.insert(big);
     BankTx rate = makeBank(e, O, BankKind::Rate, ++o_nonce, a);
     rate.bank = id;
     rate.rate = kMaxBankRate + 1;
@@ -1762,6 +1786,84 @@ void banksTests() {
     require(e.submitBank(rate, error), "rise: " + error);
     mineOne(e, miners);
     require(e.banks().banks.at(id).rate == 800 && e.banks().banks.at(id).next_rate_at == 0, "a rise applies and drops the cut");
+
+    // 8b. The automatic reserve and its top-up (the founder, 2026-12-07). 10% of every deposit went to the
+    // reserve at once, and the top-ups at the boundaries kept it at rho through the interest.
+    {
+        Amount d;
+        for (const auto& [who, x] : e.banks().banks.at(id).deposits) d = *d.add(x);
+        require(!e.banks().banks.at(id).reserve_short && !(heldBy(reserveAddress(id)) < reserveShare(d, 1000)), "the reserve is at rho");
+    }
+    // Run it down: O gives all its primes away; C1 redeems 60,000u and the bank does not pay, so the
+    // reserve pays at the deadline. C1 then lends O exactly what is left and O settles, keeping nothing;
+    // at the next boundary the reserve is below rho of the remaining deposits and O cannot fill it.
+    clearOfBoundary(12);
+    {
+        std::vector<TransferInput> in;
+        std::vector<TransferOutput> out;
+        for (const auto& x : seen_assets) {
+            const Amount have = e.balance(O.address, x);
+            if (have == Amount{}) continue;
+            in.push_back({x, have});
+            const Amount give = x == a ? *have.sub(Amount(1)) : have;  // 1u of a is the fee
+            if (give != Amount{}) out.push_back({x, give, F1.address});
+        }
+        const bool queued = e.submitTransfer(makeTransfer(e, O, in, out, a, 1, ++o_nonce), error);
+        require(queued, "O gives its primes away: " + error);
+        mineOne(e, miners);
+        require(e.nonce(O.address) == o_nonce && heldBy(O.address) == Amount{}, "O holds nothing");
+    }
+    BankTx run = makeBank(e, C1, BankKind::Redeem, ++c1_nonce, big);
+    run.bank = id;
+    run.amount = Amount(60000);
+    run.payee = C2.address;
+    signBank(e, run, C1, everyone);
+    require(e.submitBank(run, error), "redeem: " + error);
+    mineOne(e, miners);
+    const Hash256 run_id = redemptionId(run);
+    const Amount reserve_before = heldBy(reserveAddress(id));
+    while (e.height() <= e.banks().redemptions.at(run_id).due) mineOne(e, miners);
+    const Amount rest = e.banks().redemptions.at(run_id).amount;
+    require(e.banks().banks.at(id).frozen && heldBy(reserveAddress(id)) == Amount{} && rest == *Amount(60000).sub(reserve_before),
+            "overdue: the reserve paid all it held");
+    {
+        const Amount lend = *rest.add(Amount(1));  // the settlement and O's fee
+        const bool queued = e.submitTransfer(makeTransfer(e, C1, {{big, *lend.add(Amount(1))}}, {{big, lend, O.address}}, big, 1, ++c1_nonce), error);
+        require(queued, "C1 lends O: " + error);
+        BankTx pay = makeBank(e, O, BankKind::Settle, ++o_nonce, big);
+        pay.bank = id;
+        pay.redemption = run_id;
+        pay.money = {{big, rest}};
+        signBank(e, pay, O, everyone);
+        require(e.submitBank(pay, error), "settle: " + error);
+        mineOne(e, miners);  // the transfer applies before the bank transactions of the same block
+        require(e.banks().redemptions.empty() && !e.banks().banks.at(id).frozen && heldBy(O.address) == Amount{},
+                "settled with nothing to spare: unfrozen");
+    }
+    toBoundary();
+    require(e.banks().banks.at(id).reserve_short && !e.banks().banks.at(id).frozen, "below rho and nothing to fill it: short, not frozen");
+    {
+        const bool queued = e.submitTransfer(makeTransfer(e, C1, {{big, Amount(101)}}, {{big, Amount(100), D.address}}, big, 1, c1_nonce + 1), error);
+        require(queued, "queued: " + error);
+        mineOne(e, miners);
+        require(e.nonce(C1.address) == c1_nonce, "a bank short of its reserve takes no deposits");
+    }
+    // O fills the reserve by hand: deposits are taken again at once.
+    {
+        const bool queued = e.submitTransfer(makeTransfer(e, C1, {{big, Amount(10001)}}, {{big, Amount(10000), O.address}}, big, 1, ++c1_nonce), error);
+        require(queued, "C1 lends O again: " + error);
+        BankTx fill = makeBank(e, O, BankKind::Reserve, ++o_nonce, big);
+        fill.bank = id;
+        fill.money = {{big, Amount(9000)}};
+        signBank(e, fill, O, everyone);
+        require(e.submitBank(fill, error), "fill: " + error);
+        mineOne(e, miners);
+        require(!e.banks().banks.at(id).reserve_short, "filled: no longer short");
+        const bool again = e.submitTransfer(makeTransfer(e, C1, {{big, Amount(101)}}, {{big, Amount(100), D.address}}, big, 1, ++c1_nonce), error);
+        require(again, "queued: " + error);
+        mineOne(e, miners);
+        require(e.nonce(C1.address) == c1_nonce, "deposits are taken again");
+    }
 
     // 9. Activation checks: a second bank whose operations address gives away its capital in the waiting
     // period is not activated; once refilled, it is, at the next retry (kBankPeriod blocks later).

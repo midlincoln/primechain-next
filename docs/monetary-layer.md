@@ -1059,6 +1059,20 @@ test `next_banks`. Built from the founder's answers of 2026-12-07 above ("please
 - **Open, for later batches:** the Fed deposit fund, the discount window, notes signed as the bank
   (interbank borrowing) and the interbank rate; a board vote to unfreeze; owner votes.
 
+### Banks, part 2, second batch: as built (2026-12-07, in progress)
+
+Scope agreed 2026-12-07: automatic reserves, the Fed fund with Fed shares, notes signed as the bank, the
+discount window; deposit insurance stays after the testnet.
+
+- **Automatic reserves (the founder, 2026-12-07: "deposit reserve is made automatically with the
+  reserve ratio"):** when a deposit arrives, the chain moves ρ of it (parameter 62, at the value in
+  force at that block, rounded up) from the deposit address to the reserve account in the same
+  transaction. At every 100-block boundary, after interest, the chain tops the reserve up to ρ of the
+  deposits plus unpaid redemptions from the operations addresses; if they cannot fill it the bank is
+  **short**: it takes no deposits until the reserve is back at ρ (a reserve move by the bank clears it
+  at once, or the next top-up). Short is not frozen. The grace period (parameter 46) is no longer
+  needed.
+
 ### Public debt: note series (2026-11-27)
 
 **The founder's idea: an issuer writes a note to itself and investors buy in.** For a

@@ -48,6 +48,7 @@ struct Bank {
     std::uint64_t next_rate{0};                        // an announced cut ...
     std::uint64_t next_rate_at{0};                     // ... applying at this block (a multiple of kBankPeriod); 0: none
     std::map<Address, Amount> fresh;                   // deposits added since the last interest credit (earn from the next)
+    bool reserve_short{false};                         // the reserve is below rho and the operations addresses could not fill it
     bool operator==(const Bank&) const = default;
 };
 
@@ -73,7 +74,9 @@ constexpr std::uint64_t kBankPeriod = 100;          // blocks between interest c
 constexpr std::uint64_t kBlocksPerYear = 4204800;   // a block every ~7.5 s
 constexpr std::uint64_t kActivationTries = 10;      // activation checks, at most (then the founders found again)
 inline const Amount kMaxDeposit = Amount::fromRaw(u128(1) << 100);  // interest stops crediting a customer above this
-bool bankActive(const Bank& b);                     // may take deposits
+bool bankActive(const Bank& b);                     // may take deposits (also needs !reserve_short)
+// rho (basis points) of `amount`, rounded up, without wrapping.
+Amount reserveShare(const Amount& amount, std::uint64_t rho);
 // Interest for one period on `balance` at `rate` basis points a year, rounded down.
 Amount bankInterest(const Amount& balance, std::uint64_t rate);
 Amount bankDeposits(const Bank& b);  // its customers' sight deposits together

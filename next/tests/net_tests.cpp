@@ -3092,8 +3092,8 @@ void indexTest(const std::string& binary, std::uint16_t base) {
                     shown2.find("name       Test Bank") != std::string::npos,
                 "the explorer shows the bank:\n" + shown2);
         // Part 2: Erin sets a 2.5% deposit rate (applies at once), then announces a cut to 1% (after
-        // parameter 61); Carol, who holds deposits, sees the notice. Erin moves 100u into the reserve and
-        // releases 50u (300u of deposits: 30u must stay).
+        // parameter 61); Carol, who holds deposits, sees the notice. 10% of Carol's 500u went to the reserve
+        // at once; Erin moves 100u more into it and releases 50u (300u of deposits: 30u must stay).
         const auto [rrate, set_rate] = send({"bank-rate", "--key", erin_key, "--bank", bank, "--rate", "2.5"}, "bank-rate");
         require(rrate == 0 && set_rate.find(": accepted") != std::string::npos, "Erin sets 2.5%:\n" + set_rate);
         require(waitFor([&] { bl = banksOf("", "banks-rate").second; return bl.find("\"rate_bp\":250") != std::string::npos; }),
@@ -3121,10 +3121,10 @@ void indexTest(const std::string& binary, std::uint16_t base) {
             }
             return held;
         };
-        require(waitFor([&] { return reserveHeld("reserve-in") == 100; }), "100u in the reserve");
+        require(waitFor([&] { return reserveHeld("reserve-in") == 150; }), "50u from the deposit and 100u moved: 150u in the reserve");
         const auto [rl, rel] = send({"bank-release", "--key", erin_key, "--bank", bank, "--amount", "50u"}, "bank-release");
         require(rl == 0 && rel.find(": accepted") != std::string::npos, "Erin releases 50u:\n" + rel);
-        require(waitFor([&] { return reserveHeld("reserve-out") == 50; }), "50u stay in the reserve");
+        require(waitFor([&] { return reserveHeld("reserve-out") == 100; }), "100u stay in the reserve");
         std::cout << "  banks: a founding co-signed by its role addresses, waiting, a deposit, a redemption settled by the bank, "
                      "a deposit rate and an announced cut with the customer's notice, a reserve move and release, via the wallet "
                      "and the explorer\n";

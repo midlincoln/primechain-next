@@ -382,6 +382,9 @@ private:
     void unfreezeIfClear(const Hash256& bank);       // part 2: unfreeze a frozen bank with nothing overdue
     Amount reserveHeld(const Hash256& bank) const;  // main-chain primes in its reserve account, together
     Amount mainHeld(const Address& a) const;        // main-chain primes an address holds, together
+    // Moves up to `amount` of main-chain primes from `from` to `to`, asset by asset; returns what moved.
+    Amount moveMain(const Address& from, const Address& to, const Amount& amount, const std::vector<AssetId>& assets, const Hash256& item);
+    Amount reserveRequired(const Hash256& bank, const Amount& owed_redemptions) const;  // rho of deposits plus unpaid redemptions
     void bankStep();                  // part 2, after settleOverdueRedemptions: activation, rates, interest
     bool checkGovernanceForm(const GovernanceTx& tx, std::string& error) const;
     bool applyGovernance(const GovernanceTx& tx, std::string& error);

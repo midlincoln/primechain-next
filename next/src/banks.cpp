@@ -22,6 +22,11 @@ std::vector<Address> bankFoundCosigners(const BankTx& b) {
 
 bool bankActive(const Bank& b) { return b.active && !b.frozen; }
 
+Amount reserveShare(const Amount& amount, std::uint64_t rho) {
+    const u128 x = amount.raw();
+    return Amount::fromRaw(x / 10000 * rho + (x % 10000 * rho + 9999) / 10000);
+}
+
 Amount bankInterest(const Amount& balance, std::uint64_t rate) {
     // Split so nothing wraps for any balance (rate <= 10,000 and the period 100: factors below 2^21).
     const u128 d = u128(10000) * kBlocksPerYear, n = u128(rate) * kBankPeriod, x = balance.raw();
@@ -63,6 +68,7 @@ void encode(Writer& w, const BankTable& t) {
             w.amount(x);
         }
         w.u8(b.active ? 1 : 0);
+        w.u8(b.reserve_short ? 1 : 0);
         w.varint(b.rate);
         w.varint(b.next_rate);
         w.varint(b.next_rate_at);
@@ -126,7 +132,7 @@ bool decode(Reader& r, BankTable& t, std::size_t max_text) {
             Amount x;
             if (!r.text(a, max_text) || !r.amount(x) || !b.deposits.emplace(std::move(a), x).second) return false;
         }
-        if (!flag(r, b.active) || !r.varint(b.rate) || !r.varint(b.next_rate) || !r.varint(b.next_rate_at) ||
+        if (!flag(r, b.active) || !flag(r, b.reserve_short) || !r.varint(b.rate) || !r.varint(b.next_rate) || !r.varint(b.next_rate_at) ||
             b.rate > kMaxBankRate || b.next_rate > kMaxBankRate || !r.varint(count) || count > r.remaining())
             return false;
         for (std::uint64_t j = 0; j < count; ++j) {

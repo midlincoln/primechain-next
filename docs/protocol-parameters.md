@@ -130,7 +130,7 @@ so far. The rest is designed or planned.
 | | **Banks and the Fed (2026-11-27)** | | |
 | 44 | **reserve ratio on demand deposits (ρ), a policy tool** | 10% (agreed 2026-12-01; was the US rule for decades; 100%, the Chicago Plan of 1933, dropped; built 2026-12-07, id 62, in basis points: a bank's reserve release must leave this share of its sight deposits) | monetary-layer |
 | 45 | reserve ratio on term deposits (lendable until their date) | 0% (agreed 2026-12-01) | monetary-layer |
-| 46 | grace period to move a deposit's reserve to the Fed | to be set | monetary-layer |
+| 46 | grace period to move a deposit's reserve to the Fed | not needed (2026-12-07: the chain moves ρ of each deposit to the reserve itself) | monetary-layer |
 | 47 | share of ring income on reserves paid to the bank (interest on reserves); the rest goes to the Fed fund | 90% (agreed 2026-12-01; the Fed keeps 10%) | monetary-layer |
 | 48 | proof interval for banks (fingerprint and total of customer balances), in blocks | 10,000 (to tune on the testnet) | monetary-layer |
 | 49 | Fed lending (the discount window): penalty rate (per 1,000 blocks), haircuts by kind of note, eligible notes, longest term, limit per bank in proportion to its Fed shares; lends only from the Fed fund | to be set (sketch agreed 2026-12-05) | monetary-layer, "The discount window" |
