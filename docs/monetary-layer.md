@@ -988,6 +988,18 @@ Code: `BankTx` in `next/include/primechain_next/model.hpp`, the table in `banks.
 - **Fed questions found while building (2026-12-06), for the founder:** who unfreezes a frozen bank;
   who covers what the reserve does not reach; when a bank may draw on its reserve account; whether the
   Fed board may object to a bank during its waiting period.
+- **Answered (the founder, 2026-12-07):**
+  - **Unfreezing:** a frozen bank unfreezes automatically once everything it owes is paid; the Fed
+    board may also unfreeze it by vote (once the board exists).
+  - **The discount window stays open to a frozen bank,** and to a bank before its deadline: it may
+    borrow (`FED_BORROW`, "The discount window" above) to pay its redemptions, avoid the freeze, or
+    unfreeze.
+  - **Who covers a shortfall, in order:** (1) the bank's own borrowing at the discount window, if it
+    has eligible notes; (2) its reserve account; (3) its own capital: the chain takes the rest from its
+    operations account, so owners lose before customers; (4) a Fed deposit fund that every bank pays
+    into, covering each customer up to a limit (starting value 10,000 P per customer per bank);
+    (5) anything beyond that stays owed by the bank. Steps 2 and 3 come with banks part 2; step 4
+    needs the Fed fund.
 
 ### Public debt: note series (2026-11-27)
 
