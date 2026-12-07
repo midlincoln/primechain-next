@@ -1011,6 +1011,15 @@ Code: `BankTx` in `next/include/primechain_next/model.hpp`, the table in `banks.
     public notice, plus the chain's own checks before activation: the bank still holds its minimum
     capital, and no founder is a role address of a frozen bank. The board acts on banks only through
     rules that apply to all (reserve ratio, haircuts, minimum capital), never case by case.
+  - **Interest on sight deposits:** each bank sets its own yearly rate (a transaction signed by its
+    operations address; 0% for a new bank); the Fed steers it only through interest on reserves
+    (parameter 47). A rise applies at once; a cut is announced and applies only 1,000 blocks later
+    (a new parameter), and a newer announcement replaces a waiting one. The bank's entry shows the
+    current and announced rate, and the wallet warns a customer whose bank has a cut coming, so they
+    can redeem in time (the deadline, parameter 50, is well inside the notice). Every 100 blocks the
+    chain credits interest to each customer's deposit balance: what the bank owes grows, no primes
+    move, and the reserve requirement applies to the larger total. Term deposits are notes the bank
+    issues, with the rate in the note.
 
 ### Public debt: note series (2026-11-27)
 
