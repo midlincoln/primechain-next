@@ -986,8 +986,8 @@ Code: `BankTx` in `next/include/primechain_next/model.hpp`, the table in `banks.
   reserve ratio, owner votes and the charter's choices, the Fed fund and Fed shares, the prudential
   ratios, the discount window, the FX desk.
 - **Fed questions found while building (2026-12-06), for the founder:** who unfreezes a frozen bank;
-  who covers what the reserve does not reach; when a bank may draw on its reserve account (these three
-  answered below); whether the Fed board may object to a bank during its waiting period (open).
+  who covers what the reserve does not reach; when a bank may draw on its reserve account (all four
+  answered below); whether the Fed board may object to a bank during its waiting period.
 - **Answered (the founder, 2026-12-07):**
   - **Unfreezing:** a frozen bank unfreezes automatically once everything it owes is paid; the Fed
     board may also unfreeze it by vote (once the board exists).
@@ -1006,6 +1006,11 @@ Code: `BankTx` in `next/include/primechain_next/model.hpp`, the table in `banks.
   - **Drawing on the reserve account:** a bank may withdraw freely as long as the reserve stays at or
     above its required level (parameter 44, ρ = 10% of its customers' demand deposits, set by the
     board's vote); a frozen bank cannot withdraw at all: its reserve is kept for its customers.
+  - **No veto on new banks:** the Fed board cannot object to a bank during its waiting period
+    (parameter 84). Becoming a bank stays automatic ("nobody approves it"). The waiting period is
+    public notice, plus the chain's own checks before activation: the bank still holds its minimum
+    capital, and no founder is a role address of a frozen bank. The board acts on banks only through
+    rules that apply to all (reserve ratio, haircuts, minimum capital), never case by case.
 
 ### Public debt: note series (2026-11-27)
 
