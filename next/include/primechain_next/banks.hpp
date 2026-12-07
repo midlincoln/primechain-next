@@ -49,6 +49,7 @@ struct Bank {
     std::uint64_t next_rate_at{0};                     // ... applying at this block (a multiple of kBankPeriod); 0: none
     std::map<Address, Amount> fresh;                   // deposits added since the last interest credit (earn from the next)
     bool reserve_short{false};                         // the reserve is below rho and the operations addresses could not fill it
+    Amount fed_shares;                                 // paid in to the Fed fund at founding (half the subscription)
     bool operator==(const Bank&) const = default;
 };
 
@@ -61,10 +62,24 @@ struct Redemption {
     bool operator==(const Redemption&) const = default;
 };
 
+// A discount-window loan from the Fed fund (monetary-layer.md, "The discount window").
+struct FedLoan {
+    Hash256 bank{};
+    Address borrower;               // the operations address that borrowed (and repays)
+    Amount owed;                    // principal and interest for the whole term
+    std::uint64_t due{0};           // the last block in which it may be repaid
+    std::vector<Hash256> notes;     // pledged: they pass to the Fed fund if the loan is not repaid
+    bool operator==(const FedLoan&) const = default;
+};
+
+constexpr std::size_t kInterbankSamples = 16;  // the interbank rate: the mean of the last 16 bank-to-bank notes
+
 struct BankTable {
     std::map<Hash256, Bank> banks;
     std::map<Hash256, Redemption> redemptions;  // pending, by redemption ID
-    bool empty() const { return banks.empty() && redemptions.empty(); }
+    std::map<Hash256, FedLoan> loans;           // open Fed loans, by loan ID
+    std::vector<std::uint64_t> interbank;       // yearly rates (basis points) of the latest priced bank-to-bank notes
+    bool empty() const { return banks.empty() && redemptions.empty() && loans.empty() && interbank.empty(); }
     bool operator==(const BankTable&) const = default;
 };
 
@@ -79,6 +94,11 @@ bool bankActive(const Bank& b);                     // may take deposits (also n
 Amount reserveShare(const Amount& amount, std::uint64_t rho);
 // Interest for one period on `balance` at `rate` basis points a year, rounded down.
 Amount bankInterest(const Amount& balance, std::uint64_t rate);
+// Simple interest on `amount` at `rate` basis points a year for `blocks` blocks, rounded down, without wrapping.
+Amount termInterest(const Amount& amount, std::uint64_t rate, std::uint64_t blocks);
+// The discount rate: the interbank mean plus the spread, at least the floor (basis points a year).
+std::uint64_t discountRate(const BankTable& t, std::uint64_t spread, std::uint64_t floor);
+bool notePledged(const BankTable& t, const Hash256& note);
 Amount bankDeposits(const Bank& b);  // its customers' sight deposits together
 // Who co-signs a BANK_FOUND besides its signer: every founder and role address, once, in address order.
 std::vector<Address> bankFoundCosigners(const BankTx& found);

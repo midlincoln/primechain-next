@@ -1463,6 +1463,7 @@ void banksTests() {
     policy.parameters[pid(Param::BankWaiting)] = 3;
     policy.parameters[pid(Param::RedeemDeadline)] = 2;
     policy.parameters[pid(Param::RateNotice)] = 150;
+    policy.parameters[pid(Param::DiscountTerm)] = 30;
     // Founders F1, F2 (miners, so they hold primes); the bank's deposit and operations keys; customers C1, C2.
     const std::vector<Miner> miners{newMiner(), newMiner(), newMiner()};
     const Miner &F1 = miners[0], &F2 = miners[1], &C1 = miners[2];
@@ -1521,12 +1522,12 @@ void banksTests() {
                 bank.owners[1].second == Amount(1000) && !bank.frozen && bank.name == "First Test Bank",
             "owners hold shares by contribution");
     {
-        std::map<Integer, Amount> want{{a, o_a}, {b, o_b}};  // a and b may be the same prime
-        want[a] = *want[a].add(Amount(2000));
-        want[b] = *want[b].add(Amount(1000));
-        for (const auto& [x, amount] : want)
-            require(e.balance(O.address, x) == amount, "the contributions went to the operations address: p" + x.get_str() + " " +
-                                                           e.balance(O.address, x).str() + ", want " + amount.str());
+        // The contributions went to the operations address, less the paid-in Fed shares: 3% of 3,000u = 90u
+        // (parameter 63: 6% subscribed, half paid in), now in the Fed fund.
+        Amount before = o_a;
+        if (!(a == b)) before = *before.add(o_b);
+        require(heldBy(O.address) == *before.add(Amount(2910)) && bank.fed_shares == Amount(90) && heldBy(fedFundAddress()) == Amount(90),
+                "contributions less 90u of Fed shares: " + heldBy(O.address).str());
     }
     require(e.blocks().back().header.finance_root == financeRoot(e.notes(), e.banks()) &&
                 e.blocks().back().header.finance_root != Hash256{},
@@ -1865,6 +1866,72 @@ void banksTests() {
         require(e.nonce(C1.address) == c1_nonce, "deposits are taken again");
     }
 
+    // 8c. The discount window. Someone gives the Fed fund 1,000u (it lends only what it holds); C1 owes O
+    // 1,000u on a note due in 20 blocks. Pledged at a 30% haircut it lends at most 700u; the bank's limit
+    // is 10 x 90u of Fed shares = 900u.
+    clearOfBoundary(5);
+    std::uint64_t f1_n = e.nonce(F1.address);
+    {
+        const bool queued = e.submitTransfer(makeTransfer(e, F1, {{a, Amount(1001)}}, {{a, Amount(1000), fedFundAddress()}}, a, 1, ++f1_n), error);
+        require(queued, "gift to the fund: " + error);
+    }
+    const NoteTx owe = makeNote(e, C1, NoteKind::Issue, ++c1_nonce, c, {}, {{e.height() + 20, Amount(1000)}}, O.address);
+    require(e.submitNote(owe, error), "note: " + error);
+    mineOne(e, miners);
+    const Hash256 nid = noteId(owe);
+    require(e.notes().count(nid) && heldBy(fedFundAddress()) == Amount(90 + 1000), "the note is O's; the fund holds 1,090u");
+    BankTx borrow = makeBank(e, O, BankKind::Borrow, o_nonce + 1, big);
+    borrow.bank = id;
+    borrow.notes = {nid};
+    borrow.amount = Amount(701);
+    signBank(e, borrow, O, everyone);
+    require(e.submitBank(borrow, error), "form ok: " + error);
+    mineOne(e, miners);
+    require(e.nonce(O.address) == o_nonce && e.banks().loans.empty(), "more than the note less its haircut is refused");
+    borrow.amount = Amount(600);
+    signBank(e, borrow, O, everyone);
+    const Amount o_before = heldBy(O.address);
+    require(e.submitBank(borrow, error), "borrow: " + error);
+    mineOne(e, miners);
+    ++o_nonce;
+    const Hash256 lid1 = fedLoanId(borrow);
+    const Amount owed1 = *Amount(600).add(termInterest(Amount(600), 500, 30));  // the 5% floor: no interbank rate yet
+    require(e.banks().loans.count(lid1) && e.banks().loans.at(lid1).owed == owed1 && heldBy(O.address) == *o_before.add(Amount(599)),
+            "600u lent (less O's fee), owed with interest for the term");
+    {
+        NoteTx pass = makeNote(e, O, NoteKind::Endorse, o_nonce + 1, big, nid, {}, F1.address);
+        require(e.submitNote(pass, error), "form ok: " + error);
+        mineOne(e, miners);
+        require(e.nonce(O.address) == o_nonce && e.notes().at(nid).holder == O.address, "a pledged note cannot be endorsed");
+    }
+    BankTx repay = makeBank(e, O, BankKind::Repay, ++o_nonce, big);
+    repay.bank = id;
+    repay.loan = lid1;
+    repay.money = {{big, owed1}};
+    signBank(e, repay, O, everyone);
+    require(e.submitBank(repay, error), "repay: " + error);
+    mineOne(e, miners);
+    require(e.banks().loans.empty(), "repaid: the pledge ends");
+    // Default: borrow again against the same note and do not repay; the note passes to the fund.
+    BankTx borrow2 = makeBank(e, O, BankKind::Borrow, ++o_nonce, big);
+    borrow2.bank = id;
+    borrow2.notes = {nid};
+    borrow2.amount = Amount(600);
+    signBank(e, borrow2, O, everyone);
+    require(e.submitBank(borrow2, error), "borrow again: " + error);
+    mineOne(e, miners);
+    const std::uint64_t loan_due = e.banks().loans.at(fedLoanId(borrow2)).due;
+    while (e.height() <= loan_due) mineOne(e, miners);
+    require(e.banks().loans.empty() && e.notes().at(nid).holder == fedFundAddress() && !e.banks().banks.at(id).frozen,
+            "not repaid: the note passes to the fund, which it covers; nothing stays owed");
+    const Amount fund_before = heldBy(fedFundAddress());
+    {
+        NoteTx pay = makeNote(e, C1, NoteKind::Pay, ++c1_nonce, c, nid, {}, {}, {{c, Amount(1000)}});
+        require(e.submitNote(pay, error), "pay: " + error);
+        mineOne(e, miners);
+        require(heldBy(fedFundAddress()) == *fund_before.add(Amount(1000)), "the issuer now pays the fund");
+    }
+
     // 9. Activation checks: a second bank whose operations address gives away its capital in the waiting
     // period is not activated; once refilled, it is, at the next retry (kBankPeriod blocks later).
     const Miner D2 = newMiner(), O2 = newMiner();
@@ -1878,7 +1945,7 @@ void banksTests() {
     const Hash256 id2 = bankId(found2);
     require(e.banks().banks.count(id2) == 1, "the second bank is registered");
     const std::uint64_t start = e.banks().banks.at(id2).registered + 3;
-    require(e.submitTransfer(makeTransfer(e, O2, {{b, Amount(3000)}}, {{b, Amount(2999), F2.address}}, b, 1, 1), error), "drain O2: " + error);
+    require(e.submitTransfer(makeTransfer(e, O2, {{b, Amount(2910)}}, {{b, Amount(2909), F2.address}}, b, 1, 1), error), "drain O2: " + error);
     mineOne(e, miners);
     require(e.height() < start - 1 && e.balance(O2.address, b) == Amount{}, "O2 gave its capital away in the waiting period");
     while (e.height() < start) mineOne(e, miners);
@@ -1890,10 +1957,24 @@ void banksTests() {
     mineOne(e, miners);
     require(e.banks().banks.at(id2).active, "refilled: activated at the retry");
     require(e.banks().banks.at(id).active, "the first bank was activated at the end of its wait");
+    // The interbank rate: O2 (bank 2) sells O (bank 1) a note: 550u in a tenth of a year for 500u now, so
+    // 10% over the term, 100% a year; the discount rate is that plus 2%.
+    {
+        const std::uint64_t end = e.height() + 1 + kBlocksPerYear / 10;
+        Integer pay_in = a;  // O holds what the fund lent it, in whichever asset the fund paid
+        for (const auto& x : seen_assets)
+            if (!(e.balance(O.address, x) < Amount(500))) pay_in = x;
+        const NoteTx ib = makeNote(e, O2, NoteKind::Issue, 2, b, {}, {{end, Amount(550)}}, O.address, {{pay_in, Amount(500)}}, &O);
+        require(e.submitNote(ib, error), "interbank note: " + error);
+        mineOne(e, miners);
+        require(e.notes().count(noteId(ib)) && e.banks().interbank == std::vector<std::uint64_t>{10000} &&
+                    discountRate(e.banks(), 200, 500) == 10200,
+                "one interbank sample at 100% a year; discount rate 102%");
+    }
 
     // 10. Encodings, replay and reopening.
     {
-        for (const BankTx* t : {&found, &redeem, &settle, &reserve, &release, &rate}) {
+        for (const BankTx* t : {&found, &redeem, &settle, &reserve, &release, &rate, &borrow, &repay}) {
             BankTx back;
             require(decode(encode(*t), back, policy.limits, error) && back == *t, "bank transaction round trip: " + error);
             Bytes longer = encode(*t);
@@ -1921,7 +2002,7 @@ void banksTests() {
     fs::remove_all(tmpl);
     std::cout << "banks: founding, waiting period, deposits, redemption and settlement, reserve, releases above rho, deadline "
                  "freeze paid from the reserve then the operations address, unfreezing, deposit rates and interest, activation "
-                 "checks, encodings, replay and reopening ok\n";
+                 "checks, automatic reserves, Fed shares, the discount window and the interbank rate, encodings, replay and reopening ok\n";
 }
 
 void notesTests() {

@@ -4,6 +4,7 @@
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace primechain::next {
@@ -103,6 +104,7 @@ bool Engine::applyNote(const NoteTx& n, std::string& error) {
         if (it == notes_.end()) { error = "unknown or paid note"; return false; }
         if (it->second.holder != n.signer) { error = "only the holder endorses a note"; return false; }
         if (it->second.paid != n.paid) { error = "the note was paid since the endorsement was signed"; return false; }
+        if (notePledged(banks_, id)) { error = "the note is pledged to the Fed fund"; return false; }
         break;
     case NoteKind::Pay:
         if (it == notes_.end()) { error = "unknown or paid note"; return false; }
@@ -165,9 +167,22 @@ bool Engine::applyNote(const NoteTx& n, std::string& error) {
     // The note.
     finance_root_cache_.reset();
     switch (n.kind) {
-    case NoteKind::Issue:
+    case NoteKind::Issue: {
         notes_.emplace(id, Note{n.signer, n.holder, n.schedule, Amount{}, h, {}});
+        // The interbank rate (the founder, 2026-12-07): a priced note from one bank's address to another's
+        // is a sample of the yearly rate it implies; the chain keeps the latest kInterbankSamples.
+        const auto from = bankRoleOf(banks_, n.signer), to = bankRoleOf(banks_, n.holder);
+        if (!n.money.empty() && from && to && from->first != to->first) {
+            const Amount total = *noteTotal(n.schedule);
+            const u128 price = money.raw(), end = n.schedule.back().height;
+            u128 gain_bp = total.raw() > price ? (total.raw() - price) * 10000 / price : 0;  // both below 2^101
+            gain_bp = std::min<u128>(gain_bp, 1000000);
+            const u128 yearly = std::min<u128>(gain_bp * kBlocksPerYear / (end - h), 100000);  // end > h: checked
+            banks_.interbank.push_back(static_cast<std::uint64_t>(yearly));
+            if (banks_.interbank.size() > kInterbankSamples) banks_.interbank.erase(banks_.interbank.begin());
+        }
         break;
+    }
     case NoteKind::Endorse:
         it->second.holder = n.holder;
         if (n.recourse) it->second.recourse.push_back(n.signer);

@@ -1072,6 +1072,33 @@ discount window; deposit insurance stays after the testnet.
   **short**: it takes no deposits until the reserve is back at ρ (a reserve move by the bank clears it
   at once, or the next top-up). Short is not frozen. The grace period (parameter 46) is no longer
   needed.
+- **The Fed fund:** the keyless address `pcfd1_...` (`fedFundAddress()`); only the chain pays out of it;
+  anyone may send primes to it.
+- **Fed shares:** at `BANK_FOUND` the chain moves the paid-in half of the subscription (parameter 63, 6%
+  of the capital, so 3%, rounded up) from the first operations address to the Fed fund; the bank record
+  keeps it as `fed_shares`. The activation check counts it as capital. Refund on leaving and the
+  dividend come with closing and the Fed's income.
+- **The discount window (numbers agreed 2026-12-07), two new kinds of `BANK`:**
+  - **borrow (7):** an operations address pledges 1 to 64 notes it holds and borrows an amount. Each
+    note must be open, not overdue, not already pledged, end within parameter 68 blocks (30 days), and
+    not be issued by the borrowing bank; it counts at what it still owes less a haircut: 20%
+    (parameter 66) if another bank answers for it (its issuer, or an endorser with recourse, has a role
+    at another bank), else 30% (parameter 67). The amount must fit the pledged value, the bank's limit
+    (parameter 69: 10 x its paid-in Fed shares, open loans included) and what the fund holds. Rate:
+    the interbank mean plus parameter 64 (2%), at least parameter 65 (5%) a year, fixed for the whole
+    term at borrowing (owed = amount plus simple interest for the term). Open to a frozen bank. Loan ID
+    = SHA3 over the signed borrow.
+  - **repay (8):** an operations address pays exactly what is owed to the fund; the pledges end.
+  - **Pledged notes** cannot be endorsed; payments on them still go to the holder (the bank).
+  - **Not repaid:** in the first block after the deadline the open pledged notes pass to the fund (their
+    payments flow to it), what they still owe counts against the loan, and the bank is frozen while
+    anything stays owed (then by our rule it unfreezes once repaid).
+- **The interbank rate:** every priced note issued by one bank's role address to another bank's is a
+  sample: the yearly rate it implies (price to total over the time to its last payment, capped at
+  1,000%). The chain keeps the latest 16; the rate is their mean (0 while there are none, so the
+  discount rate starts at the 5% floor). `banks` shows both rates and the open Fed loans.
+- **Wallet:** `fed-borrow --bank ID --notes ID[,ID] --amount X`, `fed-repay --bank ID --loan ID --query
+  PATH`. Explorer: the new kinds in `block --full`.
 
 ### Public debt: note series (2026-11-27)
 

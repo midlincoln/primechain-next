@@ -324,6 +324,8 @@ struct BankEntry {
     std::uint64_t rate{0};                           // yearly deposit rate, basis points
     std::uint64_t next_rate{0};                      // an announced cut ...
     std::uint64_t next_rate_at{0};                   // ... from this block (0: none)
+    Amount fed_shares;                               // paid in to the Fed fund
+    bool reserve_short{false};                       // below rho with nothing to fill it: no deposits
     bool operator==(const BankEntry&) const = default;
 };
 struct RedemptionEntry {
@@ -331,8 +333,16 @@ struct RedemptionEntry {
     Redemption redemption;
     bool operator==(const RedemptionEntry&) const = default;
 };
+struct LoanEntry {
+    Hash256 id{};
+    FedLoan loan;
+    bool operator==(const LoanEntry&) const = default;
+};
 struct BanksAnswer {
     std::uint64_t height{0};
+    std::uint64_t discount_rate{0};             // basis points a year, for a loan made in the next block
+    std::uint64_t interbank_rate{0};            // the mean of the latest bank-to-bank notes (0: none yet)
+    std::vector<LoanEntry> loans;               // open Fed loans of the banks listed (at most a page)
     std::vector<BankEntry> banks;               // in ID order
     std::vector<RedemptionEntry> redemptions;   // pending, of the banks listed (the address's, if one was asked)
     bool more{false};                           // more: ask again with after = the last bank (or, for one bank, redemption) ID

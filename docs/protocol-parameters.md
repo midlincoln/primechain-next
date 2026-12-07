@@ -133,7 +133,7 @@ so far. The rest is designed or planned.
 | 46 | grace period to move a deposit's reserve to the Fed | not needed (2026-12-07: the chain moves ρ of each deposit to the reserve itself) | monetary-layer |
 | 47 | share of ring income on reserves paid to the bank (interest on reserves); the rest goes to the Fed fund | 90% (agreed 2026-12-01; the Fed keeps 10%) | monetary-layer |
 | 48 | proof interval for banks (fingerprint and total of customer balances), in blocks | 10,000 (to tune on the testnet) | monetary-layer |
-| 49 | Fed lending (the discount window): penalty rate (per 1,000 blocks), haircuts by kind of note, eligible notes, longest term, limit per bank in proportion to its Fed shares; lends only from the Fed fund | to be set (sketch agreed 2026-12-05) | monetary-layer, "The discount window" |
+| 49 | (built 2026-12-07 as ids 64-69: spread 2%, floor 5%, haircuts 20% / 30%, term 345,600 blocks, limit 10 x paid-in Fed shares) Fed lending (the discount window): penalty rate (per 1,000 blocks), haircuts by kind of note, eligible notes, longest term, limit per bank in proportion to its Fed shares; lends only from the Fed fund | to be set (sketch agreed 2026-12-05) | monetary-layer, "The discount window" |
 | 50 | blocks a bank has to pay a redemption before its reserve account pays and the bank is frozen | 100 (agreed 2026-12-06; built, id 60) | monetary-layer, "Banks, part 1: as built" |
 | 51 | blocks a frozen bank has to fix the cause before wind-down | to be set | monetary-layer |
 | 52 | withdrawal claim deposit | to be set | monetary-layer |

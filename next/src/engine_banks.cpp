@@ -48,6 +48,8 @@ bool Engine::checkBankForm(const BankTx& b, std::string& error) const {
     if (b.name.size() > kMaxBankName) { error = "bank name too long"; return false; }
     if (!checkMoneyForm(b.money, error)) return false;
     if (b.kind != BankKind::Rate && b.rate != 0) { error = "only a rate change names a rate"; return false; }
+    if (b.kind != BankKind::Borrow && !b.notes.empty()) { error = "only a Fed loan pledges notes"; return false; }
+    if (b.kind != BankKind::Repay && b.loan != Hash256{}) { error = "only a repayment names a loan"; return false; }
     const bool found = b.kind == BankKind::Found;
     if (!found && (!b.name.empty() || !b.founders.empty() || !b.roles.empty() || !b.cosigners.empty())) {
         error = "only a founding names founders, roles and co-signers";
@@ -124,6 +126,20 @@ bool Engine::checkBankForm(const BankTx& b, std::string& error) const {
             return false;
         }
         if (b.rate > kMaxBankRate) { error = "a deposit rate is at most 100% a year"; return false; }
+        break;
+    case BankKind::Borrow: {
+        if (b.bank == Hash256{} || b.amount == Amount{} || (b.amount.raw() >> 100) || b.notes.empty() || b.notes.size() > kMaxPledgedNotes) {
+            error = "a Fed loan names the bank, an amount and 1 to 64 notes";
+            return false;
+        }
+        if (!b.payee.empty() || b.redemption != Hash256{} || !b.money.empty()) { error = "a Fed loan names only the amount and the notes"; return false; }
+        std::set<Hash256> seen(b.notes.begin(), b.notes.end());
+        if (seen.size() != b.notes.size()) { error = "pledged notes must be distinct"; return false; }
+        break;
+    }
+    case BankKind::Repay:
+        if (b.bank == Hash256{} || b.loan == Hash256{} || b.money.empty()) { error = "a repayment names the bank, the loan and the money"; return false; }
+        if (b.amount != Amount{} || !b.payee.empty() || b.redemption != Hash256{}) { error = "a repayment names only the loan and the money"; return false; }
         break;
     default:
         error = "unknown bank transaction kind";
@@ -217,6 +233,52 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
     case BankKind::Rate:
         if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank sets its rate"; return false; }
         break;
+    case BankKind::Borrow: {
+        // The discount window (monetary-layer.md, sketch of 2026-12-05; numbers agreed 2026-12-07). Open to a
+        // frozen bank too (the founder, 2026-12-07).
+        if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank borrows from the Fed"; return false; }
+        if (banks_.loans.count(fedLoanId(b))) { error = "loan already made"; return false; }
+        const std::uint64_t term = parameter(Param::DiscountTerm);
+        Amount lendable;
+        for (const auto& id : b.notes) {
+            const auto it = notes_.find(id);
+            if (it == notes_.end()) { error = "unknown or paid note"; return false; }
+            const Note& n = it->second;
+            if (n.holder != b.signer) { error = "a pledged note must be held by the borrowing address"; return false; }
+            if (notePledged(banks_, id)) { error = "note already pledged"; return false; }
+            if (noteOverdue(n, h)) { error = "an overdue note is not eligible"; return false; }
+            if (n.schedule.back().height > h + term) { error = "a pledged note must end within parameter 68 blocks"; return false; }
+            const auto own = bankRoleOf(banks_, n.issuer);
+            if (own && own->first == b.bank) { error = "a bank does not pledge its own notes"; return false; }
+            // 20% off if another bank answers for it (its issuer or an endorser with recourse), else 30%.
+            bool bank_backed = own.has_value();
+            for (const auto& r : n.recourse) {
+                const auto at = bankRoleOf(banks_, r);
+                bank_backed |= at && at->first != b.bank;
+            }
+            const std::uint64_t cut = parameter(bank_backed ? Param::HaircutBank : Param::HaircutOther);
+            const Amount owed = noteOutstanding(n);
+            lendable = *lendable.add(*owed.sub(reserveShare(owed, cut)));  // what it owes, less the haircut (rounded up)
+        }
+        if (lendable < b.amount) { error = "the pledged notes, less their haircuts, do not cover the amount"; return false; }
+        Amount open;
+        for (const auto& [lid, l] : banks_.loans)
+            if (l.bank == b.bank) open = *open.add(l.owed);
+        const Bank& bank = banks_.banks.at(b.bank);
+        const auto limit = bank.fed_shares.mul(parameter(Param::DiscountLimit));
+        const auto after = open.add(b.amount);
+        if (!limit || !after || *limit < *after) { error = "above the bank's Fed loan limit (parameter 69)"; return false; }
+        if (mainHeld(fedFundAddress()) < b.amount) { error = "the Fed fund does not hold that much"; return false; }
+        break;
+    }
+    case BankKind::Repay: {
+        if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank repays the Fed"; return false; }
+        const auto it = banks_.loans.find(b.loan);
+        if (it == banks_.loans.end() || it->second.bank != b.bank) { error = "unknown or repaid loan"; return false; }
+        if (*moneySum(b.money) != it->second.owed) { error = "a repayment pays exactly what is owed"; return false; }
+        payments.push_back({b.signer, fedFundAddress(), b.money});
+        break;
+    }
     }
     // Balances: per payer, per asset (the signer's fee included).
     std::map<Address, std::map<AssetId, Amount>> need;
@@ -286,9 +348,36 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         bank.registered = h;
         for (const auto& f : b.founders) bank.owners.emplace_back(f.address, *moneySum(f.contribution));
         bank.roles = b.roles;
+        // Fed shares (parameter 63, agreed 2026-12-01: 6% subscribed, half paid in): the paid-in half moves
+        // from the first operations address to the Fed fund now.
+        Amount capital;
+        for (const auto& [o, x] : bank.owners) capital = *capital.add(x);
+        const Amount paid_in = reserveShare(capital, parameter(Param::FedSubscription) / 2);
+        Address operations;
+        for (const auto& r : b.roles)
+            if (r.role == BankRole::Operations) { operations = r.address; break; }
+        std::vector<AssetId> main_assets;
+        for (const auto& x : ledger_.movedAssets())
+            if (x.isMain()) main_assets.push_back(x);
+        bank.fed_shares = moveMain(operations, fedFundAddress(), paid_in, main_assets, item);  // it holds the capital
         banks_.banks.emplace(bank_id, std::move(bank));
         break;
     }
+    case BankKind::Borrow: {
+        const std::uint64_t term = parameter(Param::DiscountTerm);
+        const std::uint64_t rate = discountRate(banks_, parameter(Param::DiscountSpread), parameter(Param::DiscountFloor));
+        const auto owed = b.amount.add(termInterest(b.amount, rate, term));
+        banks_.loans.emplace(fedLoanId(b), FedLoan{b.bank, b.signer, owed ? *owed : Amount::max(), h + term, b.notes});
+        std::vector<AssetId> main_assets;
+        for (const auto& x : ledger_.movedAssets())
+            if (x.isMain()) main_assets.push_back(x);
+        moveMain(fedFundAddress(), b.signer, b.amount, main_assets, item);  // checked: the fund holds it
+        break;
+    }
+    case BankKind::Repay:
+        banks_.loans.erase(b.loan);
+        unfreezeIfClear(b.bank);
+        break;
     case BankKind::Redeem: {
         Bank& bank = banks_.banks.at(b.bank);
         auto d = bank.deposits.find(b.signer);
@@ -435,6 +524,8 @@ void Engine::unfreezeIfClear(const Hash256& id) {
     const std::uint64_t h = height_ + 1;
     for (const auto& [rid, r] : banks_.redemptions)
         if (r.bank == id && r.due < h) return;
+    for (const auto& [lid, l] : banks_.loans)
+        if (l.bank == id && l.due < h) return;
     bank.frozen = false;
     bank.frozen_at = 0;
     finance_root_cache_.reset();
@@ -487,6 +578,39 @@ void Engine::settleOverdueRedemptions() {
     for (const auto& id : touched_banks) unfreezeIfClear(id);
 }
 
+// A Fed loan not repaid by its deadline: in the first block after it, the pledged notes still open pass
+// to the Fed fund (their payments flow to it), what they still owe counts against the loan, and the bank
+// is frozen while anything stays owed (monetary-layer.md, "The discount window", step 4).
+void Engine::defaultFedLoans() {
+    const std::uint64_t h = height_ + 1;
+    std::vector<Hash256> due_now;
+    for (const auto& [id, l] : banks_.loans)
+        if (l.due + 1 == h) due_now.push_back(id);
+    if (due_now.empty()) return;
+    finance_root_cache_.reset();
+    const Address fund = fedFundAddress();
+    for (const auto& id : due_now) {
+        FedLoan& l = banks_.loans.at(id);
+        Amount covered;
+        for (const auto& nid : l.notes) {
+            const auto it = notes_.find(nid);
+            if (it == notes_.end()) continue;  // paid off meanwhile: its payments went to the bank
+            it->second.holder = fund;
+            covered = *covered.add(noteOutstanding(it->second));
+        }
+        l.notes.clear();
+        Bank& bank = banks_.banks.at(l.bank);
+        if (!bank.frozen) {
+            bank.frozen = true;
+            bank.frozen_at = h;
+        }
+        const Hash256 bank_id = l.bank;
+        if (!(covered < l.owed)) banks_.loans.erase(id);
+        else l.owed = *l.owed.sub(covered);
+        unfreezeIfClear(bank_id);
+    }
+}
+
 // Part 2, once per main block after the deadline step:
 // - activation: at registered + parameter 84 (then every kBankPeriod blocks until they pass) the chain
 //   checks that the bank's operations addresses still hold parameter 83 and that no founder has a role at
@@ -498,6 +622,7 @@ void Engine::settleOverdueRedemptions() {
 void Engine::bankStep() {
     if (banks_.banks.empty()) return;
     const std::uint64_t h = height_ + 1;
+    defaultFedLoans();
     const std::uint64_t waiting = parameter(Param::BankWaiting);
     const Amount min_capital = Amount::fromRaw(parameter(Param::BankMinCapital));
     const bool boundary = h % kBankPeriod == 0;
@@ -524,6 +649,7 @@ void Engine::bankStep() {
             Amount capital;
             for (const auto& role : bank.roles)
                 if (role.role == BankRole::Operations) capital = *capital.add(mainHeld(role.address));
+            capital = *capital.add(bank.fed_shares);  // paid in to the Fed at founding
             bool clean = !(capital < min_capital);
             for (const auto& [owner, share] : bank.owners)
                 if (frozen_roles->count(owner)) clean = false;

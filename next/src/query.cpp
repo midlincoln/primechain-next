@@ -272,6 +272,8 @@ struct AnswerWriter {
             w.varint(b.rate);
             w.varint(b.next_rate);
             w.varint(b.next_rate_at);
+            w.amount(b.fed_shares);
+            w.u8(b.reserve_short ? 1 : 0);
         }
         w.varint(a.redemptions.size());
         for (const auto& e : a.redemptions) {
@@ -283,6 +285,18 @@ struct AnswerWriter {
             w.varint(e.redemption.due);
         }
         w.u8(a.more ? 1 : 0);
+        w.varint(a.discount_rate);
+        w.varint(a.interbank_rate);
+        w.varint(a.loans.size());
+        for (const auto& e : a.loans) {
+            w.hash(e.id);
+            w.hash(e.loan.bank);
+            w.text(e.loan.borrower);
+            w.amount(e.loan.owed);
+            w.varint(e.loan.due);
+            w.varint(e.loan.notes.size());
+            for (const auto& n : e.loan.notes) w.hash(n);
+        }
     }
 };
 
@@ -450,7 +464,8 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
                 b.roles.push_back(std::move(ra));
             }
             if (!r.text(b.reserve, kMaxText) || !r.amount(b.deposits) || !r.varint(b.customers) || !r.amount(b.deposit) ||
-                !r.varint(b.rate) || !r.varint(b.next_rate) || !r.varint(b.next_rate_at))
+                !r.varint(b.rate) || !r.varint(b.next_rate) || !r.varint(b.next_rate_at) || !r.amount(b.fed_shares) ||
+                !readFlag(r, b.reserve_short))
                 return false;
             a.banks.push_back(std::move(b));
         }
@@ -463,7 +478,19 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
                 return false;
             a.redemptions.push_back(std::move(e));
         }
-        if (!readFlag(r, a.more)) return false;
+        if (!readFlag(r, a.more) || !r.varint(a.discount_rate) || !r.varint(a.interbank_rate) || !readCount(r, n) || n > kMaxPage)
+            return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            LoanEntry e;
+            std::uint64_t count = 0;
+            if (!r.hash(e.id) || !r.hash(e.loan.bank) || !r.text(e.loan.borrower, kMaxText) || !r.amount(e.loan.owed) ||
+                !r.varint(e.loan.due) || !readCount(r, count) || count > kMaxPledgedNotes)
+                return false;
+            e.loan.notes.assign(count, Hash256{});
+            for (auto& h : e.loan.notes)
+                if (!r.hash(h)) return false;
+            a.loans.push_back(std::move(e));
+        }
         out = std::move(a);
         return true;
     }

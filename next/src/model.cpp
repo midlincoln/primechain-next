@@ -170,6 +170,9 @@ void writeBankFields(Writer& w, const BankTx& b) {
     w.hash(b.redemption);
     writeMoney(w, b.money);
     w.varint(b.rate);
+    w.varint(b.notes.size());
+    for (const auto& n : b.notes) w.hash(n);
+    w.hash(b.loan);
     w.integer(b.fee_asset);
     w.amount(b.fee);
     w.varint(b.nonce);
@@ -376,10 +379,19 @@ bool readNote(Reader& r, NoteTx& n, const Limits& l) {
            r.bytes(n.holder_signature, l.max_signature_bytes);
 }
 
+bool readHashes(Reader& r, std::vector<Hash256>& out, std::size_t max) {
+    std::uint64_t count = 0;
+    if (!r.varint(count) || count > max || count > r.remaining()) return false;
+    out.assign(count, Hash256{});
+    for (auto& h : out)
+        if (!r.hash(h)) return false;
+    return true;
+}
+
 bool readBank(Reader& r, BankTx& b, const Limits& l) {
     std::uint8_t kind = 0;
     std::uint64_t count = 0;
-    if (!expectTag(r, kBankTag, b.version) || !r.text(b.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 6 ||
+    if (!expectTag(r, kBankTag, b.version) || !r.text(b.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 8 ||
         !r.text(b.signer, l.max_text) || !r.hash(b.bank) || !r.text(b.name, kMaxBankName) || !r.varint(count) ||
         count > kMaxBankFounders || count > r.remaining())
         return false;
@@ -399,7 +411,7 @@ bool readBank(Reader& r, BankTx& b, const Limits& l) {
         a.role = static_cast<BankRole>(role);
         b.roles.push_back(std::move(a));
     }
-    if (!r.amount(b.amount) || !r.text(b.payee, l.max_text) || !r.hash(b.redemption) || !readMoney(r, b.money) || !r.varint(b.rate) ||
+    if (!r.amount(b.amount) || !r.text(b.payee, l.max_text) || !r.hash(b.redemption) || !readMoney(r, b.money) || !r.varint(b.rate) || !readHashes(r, b.notes, kMaxPledgedNotes) || !r.hash(b.loan) ||
         !r.integer(b.fee_asset) || !r.amount(b.fee) || !r.varint(b.nonce) || !r.bytes(b.public_key, l.max_key_bytes) ||
         !r.bytes(b.signature, l.max_signature_bytes) || !r.varint(count) || count > kMaxBankFounders + kMaxBankRoles ||
         count > r.remaining())
@@ -822,6 +834,31 @@ Hash256 redemptionId(const BankTx& redeem) {
     w.text("primechain-next/redemption-id");
     w.bytes(bankSigningPayload(redeem));
     return sha3(w.data());
+}
+
+Hash256 fedLoanId(const BankTx& borrow) {
+    Writer w;
+    w.text("primechain-next/fed-loan-id");
+    w.bytes(bankSigningPayload(borrow));
+    return sha3(w.data());
+}
+
+namespace {
+Address keylessAddress(const char* prefix, const Hash256& d) {
+    static const char* digits = "0123456789abcdef";
+    std::string out = prefix;
+    for (std::size_t i = 0; i < 20; ++i) {
+        out += digits[d[i] >> 4];
+        out += digits[d[i] & 15];
+    }
+    return out;
+}
+}  // namespace
+
+Address fedFundAddress() {
+    Writer w;
+    w.text("primechain-next/fed-fund");
+    return keylessAddress("pcfd1_", sha3(w.data()));
 }
 
 Address reserveAddress(const Hash256& bank) {

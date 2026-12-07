@@ -1,6 +1,7 @@
 #include "primechain_next/banks.hpp"
 #include "primechain_next/merkle.hpp"
 
+#include <algorithm>
 #include <set>
 
 namespace primechain::next {
@@ -25,6 +26,29 @@ bool bankActive(const Bank& b) { return b.active && !b.frozen; }
 Amount reserveShare(const Amount& amount, std::uint64_t rho) {
     const u128 x = amount.raw();
     return Amount::fromRaw(x / 10000 * rho + (x % 10000 * rho + 9999) / 10000);
+}
+
+Amount termInterest(const Amount& amount, std::uint64_t rate, std::uint64_t blocks) {
+    // rate <= 10,000 and blocks <= 10^7: n < 2^37; d < 2^36. Split so nothing wraps.
+    const u128 d = u128(10000) * kBlocksPerYear, n = u128(rate) * blocks, x = amount.raw();
+    return Amount::fromRaw(x / d * n + x % d * n / d);
+}
+
+std::uint64_t discountRate(const BankTable& t, std::uint64_t spread, std::uint64_t floor) {
+    std::uint64_t mean = 0;
+    if (!t.interbank.empty()) {
+        u128 sum = 0;
+        for (auto r : t.interbank) sum += r;
+        mean = static_cast<std::uint64_t>(sum / t.interbank.size());
+    }
+    return std::max(mean + spread, floor);
+}
+
+bool notePledged(const BankTable& t, const Hash256& note) {
+    for (const auto& [id, l] : t.loans)
+        for (const auto& n : l.notes)
+            if (n == note) return true;
+    return false;
 }
 
 Amount bankInterest(const Amount& balance, std::uint64_t rate) {
@@ -69,6 +93,7 @@ void encode(Writer& w, const BankTable& t) {
         }
         w.u8(b.active ? 1 : 0);
         w.u8(b.reserve_short ? 1 : 0);
+        w.amount(b.fed_shares);
         w.varint(b.rate);
         w.varint(b.next_rate);
         w.varint(b.next_rate_at);
@@ -87,6 +112,18 @@ void encode(Writer& w, const BankTable& t) {
         w.amount(r.amount);
         w.varint(r.due);
     }
+    w.varint(t.loans.size());
+    for (const auto& [id, l] : t.loans) {
+        w.hash(id);
+        w.hash(l.bank);
+        w.text(l.borrower);
+        w.amount(l.owed);
+        w.varint(l.due);
+        w.varint(l.notes.size());
+        for (const auto& n : l.notes) w.hash(n);
+    }
+    w.varint(t.interbank.size());
+    for (auto x : t.interbank) w.varint(x);
 }
 
 namespace {
@@ -132,7 +169,7 @@ bool decode(Reader& r, BankTable& t, std::size_t max_text) {
             Amount x;
             if (!r.text(a, max_text) || !r.amount(x) || !b.deposits.emplace(std::move(a), x).second) return false;
         }
-        if (!flag(r, b.active) || !flag(r, b.reserve_short) || !r.varint(b.rate) || !r.varint(b.next_rate) || !r.varint(b.next_rate_at) ||
+        if (!flag(r, b.active) || !flag(r, b.reserve_short) || !r.amount(b.fed_shares) || !r.varint(b.rate) || !r.varint(b.next_rate) || !r.varint(b.next_rate_at) ||
             b.rate > kMaxBankRate || b.next_rate > kMaxBankRate || !r.varint(count) || count > r.remaining())
             return false;
         for (std::uint64_t j = 0; j < count; ++j) {
@@ -150,6 +187,23 @@ bool decode(Reader& r, BankTable& t, std::size_t max_text) {
             !r.varint(x.due) || !t.redemptions.emplace(id, std::move(x)).second)
             return false;
     }
+    if (!r.varint(n) || n > r.remaining()) return false;
+    for (std::uint64_t i = 0; i < n; ++i) {
+        Hash256 id{};
+        FedLoan l;
+        std::uint64_t count = 0;
+        if (!r.hash(id) || !r.hash(l.bank) || !r.text(l.borrower, max_text) || !r.amount(l.owed) || !r.varint(l.due) ||
+            !r.varint(count) || count > kMaxPledgedNotes || count > r.remaining())
+            return false;
+        l.notes.assign(count, Hash256{});
+        for (auto& h : l.notes)
+            if (!r.hash(h)) return false;
+        if (!t.loans.emplace(id, std::move(l)).second) return false;
+    }
+    if (!r.varint(n) || n > kInterbankSamples) return false;
+    t.interbank.assign(n, 0);
+    for (auto& x : t.interbank)
+        if (!r.varint(x)) return false;
     return true;
 }
 

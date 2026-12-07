@@ -512,6 +512,9 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
     const BankTable& t = engine.banks();
     query::BanksAnswer a;
     a.height = engine.height();
+    a.discount_rate = discountRate(t, static_cast<std::uint64_t>(engine.parameter(Param::DiscountSpread)),
+                                   static_cast<std::uint64_t>(engine.parameter(Param::DiscountFloor)));
+    a.interbank_rate = t.interbank.empty() ? 0 : discountRate(t, 0, 0);
     auto entry = [&](const Hash256& id, const Bank& b) {
         query::BankEntry e;
         e.id = id;
@@ -528,6 +531,8 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
         e.rate = b.rate;
         e.next_rate = b.next_rate;
         e.next_rate_at = b.next_rate_at;
+        e.fed_shares = b.fed_shares;
+        e.reserve_short = b.reserve_short;
         if (!q.address.empty())
             if (const auto d = b.deposits.find(q.address); d != b.deposits.end()) e.deposit = d->second;
         return e;
@@ -551,6 +556,8 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
             listed.insert(it->first);
         }
     }
+    for (const auto& [id, l] : t.loans)  // the listed banks' Fed loans (few: each needs Fed shares)
+        if (listed.count(l.bank) && a.loans.size() < query::kDefaultPage) a.loans.push_back(query::LoanEntry{id, l});
     if (q.redemption != Hash256{}) {
         const auto it = t.redemptions.find(q.redemption);
         if (it != t.redemptions.end() && listed.count(it->second.bank)) a.redemptions.push_back(query::RedemptionEntry{it->first, it->second});

@@ -93,6 +93,9 @@ int usage() {
                  "                                        take primes out of the reserve, down to parameter 62 of deposits\n"
                  "  bank-rate --network ID --connect HOST:PORT --key OPS --bank ID --rate PCT [--yes]\n"
                  "                                        set the yearly deposit rate; a cut applies after parameter 61 blocks\n"
+                 "  fed-borrow --network ID --connect HOST:PORT --key OPS --bank ID --notes ID[,ID] --amount X [--yes]\n"
+                 "                                        borrow from the Fed fund against notes you hold (the discount window)\n"
+                 "  fed-repay --network ID --connect HOST:PORT --query PATH --key OPS --bank ID --loan ID [--yes]\n"
                  "  banks --query PATH --network ID [--bank ID] [--key FILE | --address A] [--after ID] [--json]\n"
                  "                                        banks, your deposits, pending redemptions\n"
                  "  options: --passphrase-file FILE (mode 0600), else PRIMECHAIN_NEXT_WALLET_PASSPHRASE, else a\n"
@@ -1316,6 +1319,8 @@ const char* bankKindName(BankKind k) {
     case BankKind::Reserve: return "reserve";
     case BankKind::Release: return "release";
     case BankKind::Rate: return "rate";
+    case BankKind::Borrow: return "fed-borrow";
+    case BankKind::Repay: return "fed-repay";
     }
     return "?";
 }
@@ -1357,6 +1362,12 @@ void printBankTx(const BankTx& b, std::ostream& os) {
     if (b.kind == BankKind::Reserve) os << "  move " << primeText(moneyTotal(b.money)) << " P into the reserve account\n";
     if (b.kind == BankKind::Release) os << "  take " << primeText(moneyTotal(b.money)) << " P out of the reserve account\n";
     if (b.kind == BankKind::Rate) os << "  set the deposit rate to " << rateText(b.rate) << " a year (a cut applies after parameter 61 blocks)\n";
+    if (b.kind == BankKind::Borrow) {
+        os << "  borrow " << primeText(b.amount) << " P from the Fed fund, pledging:\n";
+        for (const auto& n : b.notes) os << "    note " << hex(n) << "\n";
+        os << "  loan ID will be " << hex(fedLoanId(b)) << "\n";
+    }
+    if (b.kind == BankKind::Repay) os << "  repay Fed loan " << hex(b.loan) << ": " << primeText(moneyTotal(b.money)) << " P\n";
 }
 
 std::optional<query::BanksAnswer> askBanks(const query::BanksRequest& q, std::string& error) {
@@ -1410,6 +1421,7 @@ int finishBank(BankTx& b, const KeyPair& k, bool key_registered, Connection& con
     std::cout << "nonce " << b.nonce << " " << hash << ": " << resultName(r->code) << (r->reason.empty() ? "" : " (" + r->reason + ")");
     if (b.kind == BankKind::Found) std::cout << "\nbank ID " << hex(bankId(b));
     if (b.kind == BankKind::Redeem) std::cout << "\nredemption ID " << hex(redemptionId(b));
+    if (b.kind == BankKind::Borrow) std::cout << "\nloan ID " << hex(fedLoanId(b));
     std::cout << std::endl;
     if (r->code != wire::ResultCode::Accepted) {
         appendSentLog("forget " + hash + "\n", error);
@@ -1419,7 +1431,7 @@ int finishBank(BankTx& b, const KeyPair& k, bool key_registered, Connection& con
 }
 
 int bankCommand(BankKind kind) {
-    const std::string what = std::string("bank-") + bankKindName(kind);
+    const std::string what = (kind == BankKind::Borrow || kind == BankKind::Repay ? std::string() : std::string("bank-")) + bankKindName(kind);
     std::string error;
     KeyPair k;
     if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
@@ -1514,6 +1526,36 @@ int bankCommand(BankKind kind) {
         if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
         break;
     }
+    case BankKind::Borrow: {
+        if (!parseAmount(opt("amount"), b.amount, error) || b.amount == Amount(0)) { std::cerr << what << ": --amount X is needed\n"; return 64; }
+        std::stringstream in(opt("notes"));
+        std::string part;
+        while (std::getline(in, part, ',')) {
+            Bytes raw;
+            Hash256 id{};
+            if (!unhex(part, raw) || raw.size() != 32) { std::cerr << what << ": --notes ID[,ID...] (64 hex digits each)\n"; return 64; }
+            std::copy(raw.begin(), raw.end(), id.begin());
+            b.notes.push_back(id);
+        }
+        if (b.notes.empty()) { std::cerr << what << ": --notes ID[,ID...] is needed\n"; return 64; }
+        std::vector<NoteMoney> none;
+        if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        break;
+    }
+    case BankKind::Repay: {
+        if (!hashArg("loan", b.loan, error)) { std::cerr << what << ": " << error << "\n"; return 64; }
+        query::BanksRequest q;
+        q.bank = b.bank;
+        const auto ans = askBanks(q, error);
+        if (!ans) { std::cerr << what << ": " << error << "\n"; return 2; }
+        const query::LoanEntry* l = nullptr;
+        for (const auto& e : ans->loans)
+            if (e.id == b.loan) l = &e;
+        if (!l) { std::cerr << what << ": no open Fed loan " << hex(b.loan) << " of this bank\n"; return 1; }
+        std::cout << "  owed to the Fed: " << primeText(l->loan.owed) << " P, due by height " << l->loan.due << "\n";
+        if (!planMoney(*a, l->loan.owed, fee, b.money, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        break;
+    }
     case BankKind::Rate: {
         if (!parseRate(opt("rate"), b.rate)) { std::cerr << what << ": --rate PCT is needed (0 to 100, two decimals at most)\n"; return 64; }
         std::vector<NoteMoney> none;
@@ -1606,6 +1648,7 @@ int banksList() {
                       << ",\"capital\":\"" << primeText(capital) << "\",\"deposits\":\"" << primeText(b.deposits)
                       << "\",\"customers\":" << b.customers << ",\"reserve_account\":\"" << b.reserve << "\",\"rate_bp\":" << b.rate;
             if (b.next_rate_at != 0) std::cout << ",\"next_rate_bp\":" << b.next_rate << ",\"next_rate_at\":" << b.next_rate_at;
+            std::cout << ",\"fed_shares\":\"" << primeText(b.fed_shares) << "\",\"reserve_short\":" << (b.reserve_short ? "true" : "false");
             if (!q.address.empty()) std::cout << ",\"your_deposit\":\"" << primeText(b.deposit) << "\"";
             std::cout << ",\"roles\":[";
             for (std::size_t i = 0; i < b.roles.size(); ++i)
@@ -1621,6 +1664,7 @@ int banksList() {
             for (const auto& r : b.roles)
                 std::cout << "  " << (r.role == BankRole::Deposit ? "deposit to: " : "operations: ") << r.address << "\n";
             std::cout << "  reserve account: " << b.reserve << "\n";
+            std::cout << "  Fed shares paid in: " << primeText(b.fed_shares) << " P" << (b.reserve_short ? "; SHORT of its reserve: takes no deposits until filled" : "") << "\n";
             std::cout << "  deposit rate: " << rateText(b.rate) << " a year";
             if (b.next_rate_at != 0) std::cout << ", lowered to " << rateText(b.next_rate) << " at height " << b.next_rate_at;
             std::cout << "\n";
@@ -1642,9 +1686,21 @@ int banksList() {
                       << primeText(e.redemption.amount) << "\",\"due\":" << e.redemption.due
                       << ",\"overdue\":" << (e.redemption.due <= a->height ? "true" : "false") << "}";
         }
+        std::cout << "],\"discount_rate_bp\":" << a->discount_rate << ",\"interbank_rate_bp\":" << a->interbank_rate << ",\"loans\":[";
+        for (std::size_t i = 0; i < a->loans.size(); ++i) {
+            const auto& e = a->loans[i];
+            std::cout << (i ? "," : "") << "{\"id\":\"" << hex(e.id) << "\",\"bank\":\"" << hex(e.loan.bank) << "\",\"borrower\":\""
+                      << e.loan.borrower << "\",\"owed\":\"" << primeText(e.loan.owed) << "\",\"due\":" << e.loan.due
+                      << ",\"notes\":" << e.loan.notes.size() << "}";
+        }
         std::cout << "],\"more\":" << (a->more ? "true" : "false") << "}\n";
         return 0;
     }
+    std::cout << "discount rate (a Fed loan now): " << rateText(a->discount_rate) << " a year; interbank rate: "
+              << (a->interbank_rate ? rateText(a->interbank_rate) : std::string("none yet")) << "\n";
+    for (const auto& e : a->loans)
+        std::cout << "Fed loan " << hex(e.id) << ": " << primeText(e.loan.owed) << " P owed by " << e.loan.borrower << ", due by height "
+                  << e.loan.due << (e.loan.due < a->height ? " (OVERDUE)" : "") << ", " << e.loan.notes.size() << " note(s) pledged\n";
     for (const auto& e : a->redemptions)
         std::cout << "redemption " << hex(e.id) << ": " << primeText(e.redemption.amount) << " P to " << e.redemption.payee
                   << ", due by height " << e.redemption.due << (e.redemption.due <= a->height ? " (OVERDUE: paid from the reserve)" : "")
@@ -1731,6 +1787,8 @@ int main(int argc, char** argv) {
         if (command == "bank-reserve") return bankCommand(BankKind::Reserve);
         if (command == "bank-release") return bankCommand(BankKind::Release);
         if (command == "bank-rate") return bankCommand(BankKind::Rate);
+        if (command == "fed-borrow") return bankCommand(BankKind::Borrow);
+        if (command == "fed-repay") return bankCommand(BankKind::Repay);
         if (command == "bank-cosign") return bankCosign();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";

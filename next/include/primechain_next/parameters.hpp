@@ -83,6 +83,13 @@ enum class Param : std::uint32_t {
     // M3 banks, part 2.
     RateNotice = 61,               // [91] blocks between a bank announcing a cut of its deposit rate and the cut applying
     ReserveRatio = 62,             // [44] reserve a bank keeps, at least, in basis points of its sight deposits (rho)
+    FedSubscription = 63,          // [43] Fed shares subscribed at founding, basis points of capital; half is paid in
+    DiscountSpread = 64,           // [49] discount rate above the interbank average, basis points a year
+    DiscountFloor = 65,            // [49] discount rate, at least, basis points a year
+    HaircutBank = 66,              // [49] haircut on a pledged note another bank answers for, basis points
+    HaircutOther = 67,             // [49] haircut on any other pledged note, basis points
+    DiscountTerm = 68,             // [49] longest Fed loan, in blocks; pledged notes end within it too
+    DiscountLimit = 69,            // [49] a bank's Fed loans together, at most, as a multiple of its paid-in Fed shares
 };
 
 // A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around

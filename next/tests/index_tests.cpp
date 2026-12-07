@@ -428,8 +428,13 @@ void codecTest() {
     be.rate = 250;  // part 2
     be.next_rate = 100;
     be.next_rate_at = 1200;
+    be.fed_shares = Amount(90);
+    be.reserve_short = true;
     banks.banks.push_back(be);
     banks.redemptions.push_back(query::RedemptionEntry{sha3(Bytes{11}), Redemption{be.id, "pcx-c", "pcx-e", Amount(200), 95}});
+    banks.discount_rate = 700;
+    banks.interbank_rate = 500;
+    banks.loans.push_back(query::LoanEntry{sha3(Bytes{12}), FedLoan{be.id, "pcx-o", Amount(602), 120, {sha3(Bytes{13})}}});
     std::vector<query::Answer> answers = {query::Answer(pratt), query::Answer(query::LatestAnswer{}), query::Answer(query::StatusAnswer{}),
                                           query::Answer(notes), query::Answer(banks)};
     for (const auto& a : answers) {

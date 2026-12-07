@@ -109,6 +109,13 @@ const std::vector<ParamSpec> kSpecs = {
     {Param::RedeemDeadline, "redemption deadline", 1, 1000000, 100},
     {Param::RateNotice, "notice before a deposit rate cut", 0, 10000000, 1000},
     {Param::ReserveRatio, "reserve ratio on sight deposits (basis points)", 0, 10000, 1000},
+    {Param::FedSubscription, "Fed shares subscribed at founding (basis points of capital)", 0, 10000, 600},
+    {Param::DiscountSpread, "discount rate above the interbank average (basis points)", 0, 10000, 200},
+    {Param::DiscountFloor, "discount rate floor (basis points)", 0, 10000, 500},
+    {Param::HaircutBank, "haircut, notes another bank answers for (basis points)", 0, 10000, 2000},
+    {Param::HaircutOther, "haircut, other notes (basis points)", 0, 10000, 3000},
+    {Param::DiscountTerm, "longest Fed loan (blocks)", 1, 10000000, 345600},
+    {Param::DiscountLimit, "Fed loans per bank, multiple of paid-in Fed shares", 0, 1000, 10},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }

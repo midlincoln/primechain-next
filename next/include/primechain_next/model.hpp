@@ -296,8 +296,11 @@ constexpr std::size_t kMaxNoteMoney = 64;      // assets in one payment or price
 //             the bank is not frozen and the reserve stays at or above parameter 62 of its deposits.
 //   Rate    - (part 2) an operations address sets the yearly rate on its sight deposits (`rate`, basis
 //             points): a rise applies at once, a cut after parameter 61 blocks (engine_banks.cpp).
+//   Borrow  - (part 2) the discount window: an operations address pledges `notes` it holds and borrows
+//             `amount` from the Fed fund; loan ID = fedLoanId(this transaction).
+//   Repay   - (part 2) an operations address repays `loan` (exactly what is owed); the pledges end.
 // Depositing is a transfer of main-chain primes to an active bank's deposit address (engine.cpp).
-enum class BankKind : std::uint8_t { Found = 1, Redeem = 2, Settle = 3, Reserve = 4, Release = 5, Rate = 6 };
+enum class BankKind : std::uint8_t { Found = 1, Redeem = 2, Settle = 3, Reserve = 4, Release = 5, Rate = 6, Borrow = 7, Repay = 8 };
 enum class BankRole : std::uint8_t { Deposit = 1, Operations = 2 };
 
 struct BankFounder {
@@ -333,6 +336,8 @@ struct BankTx {
     Hash256 redemption{};                 // settle
     std::vector<NoteMoney> money;         // settle: the payment; reserve, release: what moves in or out
     std::uint64_t rate{0};                // rate: yearly, in basis points (at most kMaxBankRate)
+    std::vector<Hash256> notes;           // borrow: the notes pledged, distinct
+    Hash256 loan{};                       // repay
     Integer fee_asset;
     Amount fee;
     std::uint64_t nonce{0};
@@ -348,6 +353,9 @@ bool decode(const Bytes& data, BankTx& out, const Limits& limits, std::string& e
 Hash256 bankId(const BankTx& found);         // sha3 over the found's signing payload
 Hash256 redemptionId(const BankTx& redeem);  // sha3 over the redeem's signing payload
 Address reserveAddress(const Hash256& bank); // the keyless reserve account: "pcrs1_" + 40 hex
+Hash256 fedLoanId(const BankTx& borrow);      // sha3 over the borrow's signing payload
+Address fedFundAddress();                     // the keyless Fed fund: "pcfd1_" + 40 hex
+constexpr std::size_t kMaxPledgedNotes = 64;
 constexpr std::size_t kMaxBankFounders = 64, kMaxBankRoles = 64, kMaxBankName = 64;
 constexpr std::uint64_t kMaxBankRate = 10000;  // 100% a year
 
