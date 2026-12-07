@@ -169,6 +169,7 @@ void writeBankFields(Writer& w, const BankTx& b) {
     w.text(b.payee);
     w.hash(b.redemption);
     writeMoney(w, b.money);
+    w.varint(b.rate);
     w.integer(b.fee_asset);
     w.amount(b.fee);
     w.varint(b.nonce);
@@ -378,7 +379,7 @@ bool readNote(Reader& r, NoteTx& n, const Limits& l) {
 bool readBank(Reader& r, BankTx& b, const Limits& l) {
     std::uint8_t kind = 0;
     std::uint64_t count = 0;
-    if (!expectTag(r, kBankTag, b.version) || !r.text(b.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 4 ||
+    if (!expectTag(r, kBankTag, b.version) || !r.text(b.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 6 ||
         !r.text(b.signer, l.max_text) || !r.hash(b.bank) || !r.text(b.name, kMaxBankName) || !r.varint(count) ||
         count > kMaxBankFounders || count > r.remaining())
         return false;
@@ -398,7 +399,7 @@ bool readBank(Reader& r, BankTx& b, const Limits& l) {
         a.role = static_cast<BankRole>(role);
         b.roles.push_back(std::move(a));
     }
-    if (!r.amount(b.amount) || !r.text(b.payee, l.max_text) || !r.hash(b.redemption) || !readMoney(r, b.money) ||
+    if (!r.amount(b.amount) || !r.text(b.payee, l.max_text) || !r.hash(b.redemption) || !readMoney(r, b.money) || !r.varint(b.rate) ||
         !r.integer(b.fee_asset) || !r.amount(b.fee) || !r.varint(b.nonce) || !r.bytes(b.public_key, l.max_key_bytes) ||
         !r.bytes(b.signature, l.max_signature_bytes) || !r.varint(count) || count > kMaxBankFounders + kMaxBankRoles ||
         count > r.remaining())

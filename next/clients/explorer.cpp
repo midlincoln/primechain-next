@@ -239,7 +239,8 @@ std::string transferJson(const Transfer& t) {
 
 const char* noteKindText(NoteKind k) { return k == NoteKind::Issue ? "issue" : k == NoteKind::Endorse ? "endorse" : "pay"; }
 const char* bankKindText(BankKind k) {
-    return k == BankKind::Found ? "found" : k == BankKind::Redeem ? "redeem" : k == BankKind::Settle ? "settle" : "reserve";
+    return k == BankKind::Found ? "found" : k == BankKind::Redeem ? "redeem" : k == BankKind::Settle ? "settle" : k == BankKind::Reserve ? "reserve"
+         : k == BankKind::Release ? "release" : "rate";
 }
 
 std::string blockJson(const query::BlockAnswer& a, const Block& b) {
@@ -452,6 +453,8 @@ int block() {
         if (t.kind == BankKind::Redeem) std::cout << ": redeem " << primeText(t.amount) << " P to " << t.payee;
         if (t.kind == BankKind::Settle) std::cout << ": paid " << primeText(money) << " P";
         if (t.kind == BankKind::Reserve) std::cout << ": " << primeText(money) << " P to the reserve";
+        if (t.kind == BankKind::Release) std::cout << ": " << primeText(money) << " P out of the reserve";
+        if (t.kind == BankKind::Rate) std::cout << ": deposit rate " << t.rate << " basis points a year";
         std::cout << "\n";
     }
     for (const auto& k : b.new_keys) std::cout << "  new key  " << k.address << "\n";

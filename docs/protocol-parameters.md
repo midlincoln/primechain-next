@@ -71,6 +71,7 @@ so far. The rest is designed or planned.
 | 88 | **smallest FX trade counted for valuation** | 10 P (proposed 2026-12-05) | monetary-layer, "The FX desk" |
 | 89 | **FX valuation window** (blocks): banks' currency holdings are valued at the volume-weighted median price of trades in this window | 11,520 (about a day; proposed 2026-12-05) | monetary-layer, "The FX desk" |
 | 90 | **large exposure to one bank, at most**, as a share of the lending bank's capital (its loans to and notes of that bank, secured or not) | 25% (proposed 2026-12-05; Basel's large-exposure limit) | monetary-layer, "Interbank lending" |
+| 91 | **notice before a bank's deposit rate cut** (blocks): a cut applies at the first 100-block boundary this far away; a rise applies at once | 1,000 (agreed 2026-12-07; built, id 61) | monetary-layer, "Banks, part 2, first batch" |
 | | **Validators and consensus** | | |
 | 10 | epoch length (fee pool payout) | 100 blocks | D17, engine |
 | 11 | notice for voted changes | 100 blocks | A3-2, engine |
@@ -127,7 +128,7 @@ so far. The rest is designed or planned.
 | | **Later (banks, loans)** | | |
 | 43 | membership stock, part paid in, dividend cap, loan limits | 6%, half, to be set | monetary-layer |
 | | **Banks and the Fed (2026-11-27)** | | |
-| 44 | **reserve ratio on demand deposits (ρ), a policy tool** | 10% (agreed 2026-12-01; was the US rule for decades; 100%, the Chicago Plan of 1933, dropped) | monetary-layer |
+| 44 | **reserve ratio on demand deposits (ρ), a policy tool** | 10% (agreed 2026-12-01; was the US rule for decades; 100%, the Chicago Plan of 1933, dropped; built 2026-12-07, id 62, in basis points: a bank's reserve release must leave this share of its sight deposits) | monetary-layer |
 | 45 | reserve ratio on term deposits (lendable until their date) | 0% (agreed 2026-12-01) | monetary-layer |
 | 46 | grace period to move a deposit's reserve to the Fed | to be set | monetary-layer |
 | 47 | share of ring income on reserves paid to the bank (interest on reserves); the rest goes to the Fed fund | 90% (agreed 2026-12-01; the Fed keeps 10%) | monetary-layer |

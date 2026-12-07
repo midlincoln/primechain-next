@@ -292,8 +292,12 @@ constexpr std::size_t kMaxNoteMoney = 64;      // assets in one payment or price
 //             the bank within parameter 50 blocks.
 //   Settle  - an operations address of the bank pays `redemption` (exactly its amount) to its payee.
 //   Reserve - an operations address moves primes into the bank's reserve account (keyless).
+//   Release - (part 2) an operations address takes primes out of the reserve account back to itself, while
+//             the bank is not frozen and the reserve stays at or above parameter 62 of its deposits.
+//   Rate    - (part 2) an operations address sets the yearly rate on its sight deposits (`rate`, basis
+//             points): a rise applies at once, a cut after parameter 61 blocks (engine_banks.cpp).
 // Depositing is a transfer of main-chain primes to an active bank's deposit address (engine.cpp).
-enum class BankKind : std::uint8_t { Found = 1, Redeem = 2, Settle = 3, Reserve = 4 };
+enum class BankKind : std::uint8_t { Found = 1, Redeem = 2, Settle = 3, Reserve = 4, Release = 5, Rate = 6 };
 enum class BankRole : std::uint8_t { Deposit = 1, Operations = 2 };
 
 struct BankFounder {
@@ -327,7 +331,8 @@ struct BankTx {
     Amount amount;                        // redeem
     Address payee;                        // redeem
     Hash256 redemption{};                 // settle
-    std::vector<NoteMoney> money;         // settle: the payment; reserve: what moves into the reserve
+    std::vector<NoteMoney> money;         // settle: the payment; reserve, release: what moves in or out
+    std::uint64_t rate{0};                // rate: yearly, in basis points (at most kMaxBankRate)
     Integer fee_asset;
     Amount fee;
     std::uint64_t nonce{0};
@@ -344,6 +349,7 @@ Hash256 bankId(const BankTx& found);         // sha3 over the found's signing pa
 Hash256 redemptionId(const BankTx& redeem);  // sha3 over the redeem's signing payload
 Address reserveAddress(const Hash256& bank); // the keyless reserve account: "pcrs1_" + 40 hex
 constexpr std::size_t kMaxBankFounders = 64, kMaxBankRoles = 64, kMaxBankName = 64;
+constexpr std::uint64_t kMaxBankRate = 10000;  // 100% a year
 
 Hash256 certificateHash(std::uint64_t type, std::uint64_t version, const Bytes& certificate);
 Hash256 ringCommitment(const std::string& network_id, const Address& discoverer, const Bytes& salt,

@@ -425,6 +425,9 @@ void codecTest() {
     be.deposits = Amount(500);
     be.customers = 1;
     be.deposit = Amount(500);
+    be.rate = 250;  // part 2
+    be.next_rate = 100;
+    be.next_rate_at = 1200;
     banks.banks.push_back(be);
     banks.redemptions.push_back(query::RedemptionEntry{sha3(Bytes{11}), Redemption{be.id, "pcx-c", "pcx-e", Amount(200), 95}});
     std::vector<query::Answer> answers = {query::Answer(pratt), query::Answer(query::LatestAnswer{}), query::Answer(query::StatusAnswer{}),

@@ -80,6 +80,9 @@ enum class Param : std::uint32_t {
     BankMinCapital = 58,           // [83] the founders' contributions together, at least, in micro-units (new banks only)
     BankWaiting = 59,              // [84] blocks a registered bank waits before it may take deposits
     RedeemDeadline = 60,           // [50] blocks a bank has to pay a redemption before the reserve pays and it is frozen
+    // M3 banks, part 2.
+    RateNotice = 61,               // [91] blocks between a bank announcing a cut of its deposit rate and the cut applying
+    ReserveRatio = 62,             // [44] reserve a bank keeps, at least, in basis points of its sight deposits (rho)
 };
 
 // A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around

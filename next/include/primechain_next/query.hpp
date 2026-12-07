@@ -312,7 +312,7 @@ struct BankEntry {
     Hash256 id{};
     std::string name;
     std::uint64_t registered{0};
-    bool active{false};                              // at the answer's height: waited out parameter 84 and not frozen
+    bool active{false};                              // at the answer's height: passed its activation checks and not frozen
     bool frozen{false};
     std::uint64_t frozen_at{0};
     std::vector<std::pair<Address, Amount>> owners;  // shares
@@ -321,6 +321,9 @@ struct BankEntry {
     Amount deposits;                                 // every customer's sight deposits together
     std::uint64_t customers{0};
     Amount deposit;                                  // the asked address's deposits here (0 without an address)
+    std::uint64_t rate{0};                           // yearly deposit rate, basis points
+    std::uint64_t next_rate{0};                      // an announced cut ...
+    std::uint64_t next_rate_at{0};                   // ... from this block (0: none)
     bool operator==(const BankEntry&) const = default;
 };
 struct RedemptionEntry {

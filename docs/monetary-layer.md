@@ -1021,6 +1021,44 @@ Code: `BankTx` in `next/include/primechain_next/model.hpp`, the table in `banks.
     move, and the reserve requirement applies to the larger total. Term deposits are notes the bank
     issues, with the rate in the note.
 
+### Banks, part 2, first batch: as built (2026-12-07)
+
+Code: the same files (`BankKind::Release`, `BankKind::Rate`, `Engine::bankStep` in `engine_banks.cpp`);
+test `next_banks`. Built from the founder's answers of 2026-12-07 above ("please start").
+
+- **Two new kinds of `BANK`:** release (5) and rate (6), each signed by an operations address.
+- **Release:** primes move from the reserve account back to the signer, refused while the bank is
+  frozen or if what stays is below parameter 62 (ρ, 10%; the design's parameter 44) of the bank's sight
+  deposits, rounded up; redemptions not yet paid count as deposits here (review 2026-12-07).
+- **Rate:** a yearly rate in basis points, 0 to 100%; 0% for a new bank. A rise (or the same rate)
+  applies at once and drops an announced cut; a cut applies at the first 100-block boundary at least
+  parameter 61 blocks away (1,000; the design's parameter 91), and a newer cut replaces a waiting one.
+  `banks` shows the rate and an announced cut; a customer with deposits there sees a NOTE with the
+  height and the blocks left.
+- **Interest:** at every block divisible by 100 the chain credits each customer's deposits with one
+  period's interest at the bank's rate (a year is 4,204,800 blocks, one every ~7.5 s; rounded down),
+  then applies a cut that is due. Deposits made during a period earn from the next one (they are kept
+  as "fresh" until the boundary; a redemption takes fresh deposits first), so depositing just before
+  a boundary earns nothing. Interest stops crediting a customer above 2^100 micro-units (an overflow
+  guard, far beyond any real balance).
+- **Overdue redemptions:** paid from the reserve account, then from the bank's operations addresses in
+  founding order (its own capital); what both do not reach stays owed and is retried every 100 blocks or
+  when the bank moves primes into its reserve.
+- **Unfreezing:** a frozen bank unfreezes as soon as none of its redemptions is past its deadline (by
+  settling them, or by the deadline step paying them in full). If the reserve and capital pay in full
+  in the same block, the bank is frozen and unfrozen in that block. Redemptions not yet due do not keep
+  a bank frozen.
+- **Activation checks:** at the end of the waiting period (parameter 84) the chain checks that the
+  bank's operations addresses together still hold parameter 83 in main-chain primes and that no founder
+  has a role at a frozen bank; if not, it checks again every 100 blocks, at most 10 times in all
+  (review 2026-12-07: banks that never pass must not cost every block forever); after that the founders
+  found the bank again. Until it passes the bank takes no deposits. The bank record now carries `active`, the rate, an announced cut and the fresh deposits.
+- **Query and clients:** `BANKS_REQUEST` answers carry the rate and an announced cut. Wallet:
+  `bank-release --bank ID --amount X`, `bank-rate --bank ID --rate PCT`. Explorer: the new kinds in
+  `block --full`.
+- **Open, for later batches:** the Fed deposit fund, the discount window, notes signed as the bank
+  (interbank borrowing) and the interbank rate; a board vote to unfreeze; owner votes.
+
 ### Public debt: note series (2026-11-27)
 
 **The founder's idea: an issuer writes a note to itself and investors buy in.** For a

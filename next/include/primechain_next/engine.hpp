@@ -379,6 +379,10 @@ private:
     bool checkDeposits(const Transfer& t, std::string& error) const;  // a transfer's outputs to deposit addresses
     void creditDeposits(const Transfer& t);
     void settleOverdueRedemptions();  // once per main block, after its transactions
+    void unfreezeIfClear(const Hash256& bank);       // part 2: unfreeze a frozen bank with nothing overdue
+    Amount reserveHeld(const Hash256& bank) const;  // main-chain primes in its reserve account, together
+    Amount mainHeld(const Address& a) const;        // main-chain primes an address holds, together
+    void bankStep();                  // part 2, after settleOverdueRedemptions: activation, rates, interest
     bool checkGovernanceForm(const GovernanceTx& tx, std::string& error) const;
     bool applyGovernance(const GovernanceTx& tx, std::string& error);
     bool isScheduled(const Hash256& proposal_id) const;

@@ -269,6 +269,9 @@ struct AnswerWriter {
             w.amount(b.deposits);
             w.varint(b.customers);
             w.amount(b.deposit);
+            w.varint(b.rate);
+            w.varint(b.next_rate);
+            w.varint(b.next_rate_at);
         }
         w.varint(a.redemptions.size());
         for (const auto& e : a.redemptions) {
@@ -446,7 +449,8 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
                 ra.role = static_cast<BankRole>(role);
                 b.roles.push_back(std::move(ra));
             }
-            if (!r.text(b.reserve, kMaxText) || !r.amount(b.deposits) || !r.varint(b.customers) || !r.amount(b.deposit))
+            if (!r.text(b.reserve, kMaxText) || !r.amount(b.deposits) || !r.varint(b.customers) || !r.amount(b.deposit) ||
+                !r.varint(b.rate) || !r.varint(b.next_rate) || !r.varint(b.next_rate_at))
                 return false;
             a.banks.push_back(std::move(b));
         }

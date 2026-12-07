@@ -831,6 +831,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
         }
     }
     settleOverdueRedemptions();
+    bankStep();
     // 1c. Governance votes and ready messages (A3-2), after the transfers.
     included_governance_.clear();
     for (const auto& g : contents.governance) {

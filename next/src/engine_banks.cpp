@@ -1,11 +1,14 @@
 // M3 banks, part 1 (monetary-layer.md, "Onboarding a bank", "Deposits are notes"; agreed 2026-12-06):
 // BANK_FOUND, redemption, settlement and reserve moves, the deposit hook for transfers, and the deadline
-// step that freezes a bank and pays from its reserve account. Form and signatures at submission; state
+// step that freezes a bank and pays from its reserve account. Part 2 (the founder's answers of
+// 2026-12-07): reserve releases above rho, deposit rates with notice before a cut, interest credits, the
+// bank's own capital after its reserve, unfreezing once nothing is overdue, and the activation checks. Form and signatures at submission; state
 // at inclusion. Every check comes before the first change, so a refused bank transaction leaves the
 // engine as it was.
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
 
+#include <algorithm>
 #include <set>
 #include <stdexcept>
 
@@ -44,6 +47,7 @@ bool Engine::checkBankForm(const BankTx& b, std::string& error) const {
     if (!primes_.count(b.fee_asset)) { error = "unknown fee asset"; return false; }
     if (b.name.size() > kMaxBankName) { error = "bank name too long"; return false; }
     if (!checkMoneyForm(b.money, error)) return false;
+    if (b.kind != BankKind::Rate && b.rate != 0) { error = "only a rate change names a rate"; return false; }
     const bool found = b.kind == BankKind::Found;
     if (!found && (!b.name.empty() || !b.founders.empty() || !b.roles.empty() || !b.cosigners.empty())) {
         error = "only a founding names founders, roles and co-signers";
@@ -108,6 +112,18 @@ bool Engine::checkBankForm(const BankTx& b, std::string& error) const {
     case BankKind::Reserve:
         if (b.bank == Hash256{} || b.money.empty()) { error = "a reserve move names the bank and the money"; return false; }
         if (b.amount != Amount{} || !b.payee.empty() || b.redemption != Hash256{}) { error = "a reserve move names only the money"; return false; }
+        break;
+    case BankKind::Release:
+        if (b.bank == Hash256{} || b.money.empty()) { error = "a reserve release names the bank and the money"; return false; }
+        if (b.amount != Amount{} || !b.payee.empty() || b.redemption != Hash256{}) { error = "a reserve release names only the money"; return false; }
+        break;
+    case BankKind::Rate:
+        if (b.bank == Hash256{}) { error = "a rate change names the bank"; return false; }
+        if (b.amount != Amount{} || !b.payee.empty() || b.redemption != Hash256{} || !b.money.empty()) {
+            error = "a rate change names only the rate";
+            return false;
+        }
+        if (b.rate > kMaxBankRate) { error = "a deposit rate is at most 100% a year"; return false; }
         break;
     default:
         error = "unknown bank transaction kind";
@@ -183,6 +199,25 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank moves reserves"; return false; }
         payments.push_back({b.signer, reserveAddress(b.bank), b.money});
         break;
+    case BankKind::Release: {
+        if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank releases reserves"; return false; }
+        const Bank& bank = banks_.banks.at(b.bank);
+        if (bank.frozen) { error = "the bank is frozen: its reserve is kept for its customers"; return false; }
+        // What stays must cover parameter 62 (rho) of the deposits, rounded up; redemptions not yet paid
+        // count as deposits (review 2026-12-07: else a bank could release the reserve its redemptions need).
+        const Amount held = reserveHeld(b.bank), out = *moneySum(b.money);
+        u128 owed = bankDeposits(bank).raw();
+        for (const auto& [rid, r] : banks_.redemptions)
+            if (r.bank == b.bank) owed += r.amount.raw();  // each below 2^101: no wrap
+        const u128 rho = parameter(Param::ReserveRatio);
+        const u128 required = owed / 10000 * rho + ((owed % 10000) * rho + 9999) / 10000;  // no wrap
+        if (held < out || held.sub(out)->raw() < required) { error = "the reserve would fall below parameter 62 of the deposits"; return false; }
+        payments.push_back({reserveAddress(b.bank), b.signer, b.money});
+        break;
+    }
+    case BankKind::Rate:
+        if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank sets its rate"; return false; }
+        break;
     }
     // Balances: per payer, per asset (the signer's fee included).
     std::map<Address, std::map<AssetId, Amount>> need;
@@ -256,19 +291,41 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         break;
     }
     case BankKind::Redeem: {
-        auto& deposits = banks_.banks.at(b.bank).deposits;
-        auto d = deposits.find(b.signer);
+        Bank& bank = banks_.banks.at(b.bank);
+        auto d = bank.deposits.find(b.signer);
         d->second = *d->second.sub(b.amount);
-        if (d->second == Amount{}) deposits.erase(d);
+        if (d->second == Amount{}) bank.deposits.erase(d);
+        if (auto f = bank.fresh.find(b.signer); f != bank.fresh.end()) {  // a redemption takes fresh deposits first
+            if (!(b.amount < f->second)) bank.fresh.erase(f);
+            else f->second = *f->second.sub(b.amount);
+        }
         banks_.redemptions.emplace(redemptionId(b), Redemption{b.bank, b.signer, b.payee, b.amount, h + parameter(Param::RedeemDeadline)});
         break;
     }
     case BankKind::Settle:
         banks_.redemptions.erase(b.redemption);
+        unfreezeIfClear(b.bank);
         break;
     case BankKind::Reserve:
         reserve_moved_.insert(b.bank);  // the deadline step retries this bank's overdue redemptions now
         break;
+    case BankKind::Release:
+        break;
+    case BankKind::Rate: {
+        // A rise (or the same rate) applies at once and drops an announced cut; a cut applies at the first
+        // period boundary at least parameter 61 blocks away, and replaces an earlier announcement.
+        Bank& bank = banks_.banks.at(b.bank);
+        if (b.rate >= bank.rate) {
+            bank.rate = b.rate;
+            bank.next_rate = 0;
+            bank.next_rate_at = 0;
+        } else {
+            const std::uint64_t at = h + parameter(Param::RateNotice);
+            bank.next_rate = b.rate;
+            bank.next_rate_at = (at + kBankPeriod - 1) / kBankPeriod * kBankPeriod;
+        }
+        break;
+    }
     }
     return true;
 }
@@ -281,7 +338,7 @@ bool Engine::checkDeposits(const Transfer& t, std::string& error) const {
         const auto role = bankRoleOf(banks_, out.receiver);
         if (!role || role->second != BankRole::Deposit) continue;
         const Bank& bank = banks_.banks.at(role->first);
-        if (!bankActive(bank, height_ + 1, parameter(Param::BankWaiting))) {
+        if (!bankActive(bank)) {
             error = bank.frozen ? "the bank is frozen: it takes no deposits" : "the bank is not active yet (parameter 84)";
             return false;
         }
@@ -299,25 +356,53 @@ void Engine::creditDeposits(const Transfer& t) {
     for (const auto& out : t.outputs) {
         const auto role = bankRoleOf(banks_, out.receiver);
         if (!role || role->second != BankRole::Deposit) continue;
-        auto& slot = banks_.banks.at(role->first).deposits[t.sender];
+        Bank& bank = banks_.banks.at(role->first);
+        auto& slot = bank.deposits[t.sender];
         slot = *slot.add(out.amount);  // bounded by the primes that exist
+        auto& fresh = bank.fresh[t.sender];
+        fresh = *fresh.add(out.amount);  // earns interest from the next full period
         finance_root_cache_.reset();
     }
 }
 
+Amount Engine::mainHeld(const Address& a) const {
+    Amount total;
+    for (const auto& x : ledger_.movedAssets())
+        if (x.isMain()) total = *total.add(ledger_.owned(x, a));  // bounded by the primes that exist
+    return total;
+}
+
+Amount Engine::reserveHeld(const Hash256& bank) const { return mainHeld(reserveAddress(bank)); }
+
+// A frozen bank unfreezes once none of its redemptions is past its deadline (the founder, 2026-12-07; a
+// Fed board vote can unfreeze it too, once the board exists).
+void Engine::unfreezeIfClear(const Hash256& id) {
+    Bank& bank = banks_.banks.at(id);
+    if (!bank.frozen) return;
+    const std::uint64_t h = height_ + 1;
+    for (const auto& [rid, r] : banks_.redemptions)
+        if (r.bank == id && r.due < h) return;
+    bank.frozen = false;
+    bank.frozen_at = 0;
+    finance_root_cache_.reset();
+}
+
 // The deadline step, once per main block after its transactions: a redemption past its deadline
-// freezes its bank and is paid from the bank's reserve account, oldest deadline first, as far as the
-// reserve reaches; what it does not reach stays owed (paid as the reserve refills, or by the bank).
+// freezes its bank and is paid from the bank's reserve account, then from its operations addresses (its
+// own capital: owners lose before customers), oldest deadline first, as far as they reach; what they do
+// not reach stays owed (paid as they refill, or by the bank). A bank with nothing left overdue unfreezes.
 void Engine::settleOverdueRedemptions() {
-    if (banks_.redemptions.empty()) return;
+    if (banks_.redemptions.empty()) {
+        reserve_moved_.clear();
+        return;
+    }
     const std::uint64_t h = height_ + 1;
     std::vector<std::pair<std::uint64_t, Hash256>> overdue;
     // A redemption is tried in the first block after its deadline, whenever its bank moves primes into its
-    // reserve, and every kOverdueRetry blocks (gifts sent to the reserve by transfer), so an unpaid one costs
-    // nothing in the blocks between (review 2026-12-06).
-    constexpr std::uint64_t kOverdueRetry = 100;
+    // reserve, and every kBankPeriod blocks (gifts sent to the reserve by transfer, the operations
+    // addresses refilled), so an unpaid one costs nothing in the blocks between (review 2026-12-06).
     for (const auto& [id, r] : banks_.redemptions)
-        if (r.due < h && (r.due + 1 == h || reserve_moved_.count(r.bank) || (h - r.due - 1) % kOverdueRetry == 0))
+        if (r.due < h && (r.due + 1 == h || reserve_moved_.count(r.bank) || (h - r.due - 1) % kBankPeriod == 0))
             overdue.emplace_back(r.due, id);
     reserve_moved_.clear();
     if (overdue.empty()) return;
@@ -326,37 +411,107 @@ void Engine::settleOverdueRedemptions() {
     std::vector<AssetId> main_assets;
     for (const auto& x : ledger_.movedAssets())
         if (x.isMain()) main_assets.push_back(x);
+    std::set<Hash256> touched_banks;
     for (const auto& [due, id] : overdue) {
         Redemption& r = banks_.redemptions.at(id);
         Bank& bank = banks_.banks.at(r.bank);
+        touched_banks.insert(r.bank);
         if (!bank.frozen) {
             bank.frozen = true;
             bank.frozen_at = h;
         }
-        const Address reserve = reserveAddress(r.bank);
-        std::vector<std::pair<AssetId, Amount>> debits;
-        std::vector<AssetLedger::Credit> credits;
+        std::vector<Address> sources{reserveAddress(r.bank)};
+        for (const auto& role : bank.roles)
+            if (role.role == BankRole::Operations) sources.push_back(role.address);
         Amount left = r.amount;
-        for (const auto& x : main_assets) {
+        for (const Address& from : sources) {
             if (left == Amount{}) break;
-            const Amount have = ledger_.owned(x, reserve);
-            if (have == Amount{}) continue;
-            const Amount take = have < left ? have : left;
-            debits.emplace_back(x, take);
-            credits.push_back({x, r.payee, take});
-            left = *left.sub(take);
-        }
-        if (credits.empty()) continue;
-        if (policy_.report_changes)
-            for (const auto& c : credits) {
-                noteChange(BalanceChange::Kind::Sent, reserve, c.asset, true, c.amount, id);
-                noteChange(BalanceChange::Kind::Received, c.receiver, c.asset, false, c.amount, id);
+            std::vector<std::pair<AssetId, Amount>> debits;
+            std::vector<AssetLedger::Credit> credits;
+            for (const auto& x : main_assets) {
+                if (left == Amount{}) break;
+                const Amount have = ledger_.owned(x, from);
+                if (have == Amount{}) continue;
+                const Amount take = have < left ? have : left;
+                debits.emplace_back(x, take);
+                credits.push_back({x, r.payee, take});
+                left = *left.sub(take);
             }
-        const SpendRefusal refused = ledger_.spend(reserve, debits, credits, debits.front().first, Amount{}, h);
-        if (refused != SpendRefusal::None) throw std::logic_error(std::string("ledger refused a reserve payment: ") + refusalText(refused));
-        for (const auto& [x, a] : debits) refreshAsset(x);
+            if (credits.empty()) continue;
+            if (policy_.report_changes)
+                for (const auto& c : credits) {
+                    noteChange(BalanceChange::Kind::Sent, from, c.asset, true, c.amount, id);
+                    noteChange(BalanceChange::Kind::Received, c.receiver, c.asset, false, c.amount, id);
+                }
+            const SpendRefusal refused = ledger_.spend(from, debits, credits, debits.front().first, Amount{}, h);
+            if (refused != SpendRefusal::None) throw std::logic_error(std::string("ledger refused an overdue payment: ") + refusalText(refused));
+            for (const auto& [x, a] : debits) refreshAsset(x);
+        }
         if (left == Amount{}) banks_.redemptions.erase(id);
         else r.amount = left;
+    }
+    for (const auto& id : touched_banks) unfreezeIfClear(id);
+}
+
+// Part 2, once per main block after the deadline step:
+// - activation: at registered + parameter 84 (then every kBankPeriod blocks until they pass) the chain
+//   checks that the bank's operations addresses still hold parameter 83 and that no founder has a role at
+//   a frozen bank (the founder, 2026-12-07: no board veto; the waiting period is notice plus these checks);
+// - at every kBankPeriod boundary: interest on each customer's deposits held for the whole period (not
+//   the fresh ones) at the bank's rate, then an announced cut that is due applies.
+// The step runs at the end of block h for what holds from block h + 1, so a bank whose waiting ends at
+// block R + p84 takes deposits from that block on, as in part 1.
+void Engine::bankStep() {
+    if (banks_.banks.empty()) return;
+    const std::uint64_t h = height_ + 1;
+    const std::uint64_t waiting = parameter(Param::BankWaiting);
+    const Amount min_capital = Amount::fromRaw(parameter(Param::BankMinCapital));
+    const bool boundary = h % kBankPeriod == 0;
+    std::optional<std::set<Address>> frozen_roles;  // built once, if a bank is checked
+    for (auto& [id, bank] : banks_.banks) {
+        // The first block it may take deposits in: after the founding, and parameter 84 on.
+        const std::uint64_t start = bank.registered + std::max<std::uint64_t>(waiting, 1);
+        // Checked at most kActivationTries times (review 2026-12-07: banks that never pass must not cost every
+        // block forever); after that the founders found again.
+        if (!bank.active && h + 1 >= start && (h + 1 - start) % kBankPeriod == 0 && (h + 1 - start) / kBankPeriod < kActivationTries) {
+            if (!frozen_roles) {
+                frozen_roles.emplace();
+                for (const auto& [other_id, other] : banks_.banks)
+                    if (other.frozen)
+                        for (const auto& r : other.roles) frozen_roles->insert(r.address);
+            }
+            Amount capital;
+            for (const auto& role : bank.roles)
+                if (role.role == BankRole::Operations) capital = *capital.add(mainHeld(role.address));
+            bool clean = !(capital < min_capital);
+            for (const auto& [owner, share] : bank.owners)
+                if (frozen_roles->count(owner)) clean = false;
+            if (clean) {
+                bank.active = true;
+                finance_root_cache_.reset();
+            }
+        }
+        if (!boundary) continue;
+        if (bank.rate != 0 && !bank.deposits.empty()) {
+            for (auto& [customer, balance] : bank.deposits) {
+                const auto f = bank.fresh.find(customer);
+                const Amount held = f == bank.fresh.end() ? balance : *balance.sub(f->second);
+                const Amount interest = bankInterest(held, bank.rate);
+                const auto grown = balance.add(interest);
+                if (interest != Amount{} && grown && !(kMaxDeposit < *grown)) balance = *grown;  // capped: no wrap
+            }
+            finance_root_cache_.reset();
+        }
+        if (!bank.fresh.empty()) {
+            bank.fresh.clear();
+            finance_root_cache_.reset();
+        }
+        if (bank.next_rate_at != 0 && h >= bank.next_rate_at) {
+            bank.rate = bank.next_rate;
+            bank.next_rate = 0;
+            bank.next_rate_at = 0;
+            finance_root_cache_.reset();
+        }
     }
 }
 

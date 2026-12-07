@@ -517,7 +517,7 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
         e.id = id;
         e.name = b.name;
         e.registered = b.registered;
-        e.active = bankActive(b, a.height + 1, static_cast<std::uint64_t>(engine.parameter(Param::BankWaiting)));
+        e.active = bankActive(b);
         e.frozen = b.frozen;
         e.frozen_at = b.frozen_at;
         e.owners = b.owners;
@@ -525,6 +525,9 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
         e.reserve = reserveAddress(id);
         e.deposits = bankDeposits(b);
         e.customers = b.deposits.size();
+        e.rate = b.rate;
+        e.next_rate = b.next_rate;
+        e.next_rate_at = b.next_rate_at;
         if (!q.address.empty())
             if (const auto d = b.deposits.find(q.address); d != b.deposits.end()) e.deposit = d->second;
         return e;

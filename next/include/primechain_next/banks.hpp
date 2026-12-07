@@ -8,8 +8,10 @@
 // asset ledger). Its primes are ordinary balances of its role addresses; its reserve account is the
 // keyless address reserveAddress(id), which only the chain pays out of.
 //
-// Active (may take deposits) from registered + parameter 84 on, unless frozen. A redemption unpaid after
-// parameter 50 blocks freezes the bank and is paid from the reserve account, as far as it reaches.
+// Active (may take deposits) once the chain's checks pass at registered + parameter 84 (retried every
+// kBankPeriod blocks), unless frozen. A redemption unpaid after parameter 50 blocks freezes the bank and is
+// paid from the reserve account, then from its operations addresses, as far as they reach; the bank
+// unfreezes once nothing is overdue. Every kBankPeriod blocks the chain credits interest on deposits.
 //
 // The table is committed by finance_root together with the notes (banks.cpp: financeRoot).
 #include "primechain_next/notes.hpp"
@@ -40,6 +42,12 @@ struct Bank {
     bool frozen{false};
     std::uint64_t frozen_at{0};
     std::map<Address, Amount> deposits;                // customer -> sight deposits (micro-units)
+    // Part 2.
+    bool active{false};                                // the activation checks passed (it may take deposits unless frozen)
+    std::uint64_t rate{0};                             // yearly rate on sight deposits, basis points
+    std::uint64_t next_rate{0};                        // an announced cut ...
+    std::uint64_t next_rate_at{0};                     // ... applying at this block (a multiple of kBankPeriod); 0: none
+    std::map<Address, Amount> fresh;                   // deposits added since the last interest credit (earn from the next)
     bool operator==(const Bank&) const = default;
 };
 
@@ -61,7 +69,13 @@ struct BankTable {
 
 // The bank an address has a role at, if any (a linear scan: part 1 has few banks).
 std::optional<std::pair<Hash256, BankRole>> bankRoleOf(const BankTable& t, const Address& a);
-bool bankActive(const Bank& b, std::uint64_t height, std::uint64_t waiting);  // at block `height`
+constexpr std::uint64_t kBankPeriod = 100;          // blocks between interest credits and between retries
+constexpr std::uint64_t kBlocksPerYear = 4204800;   // a block every ~7.5 s
+constexpr std::uint64_t kActivationTries = 10;      // activation checks, at most (then the founders found again)
+inline const Amount kMaxDeposit = Amount::fromRaw(u128(1) << 100);  // interest stops crediting a customer above this
+bool bankActive(const Bank& b);                     // may take deposits
+// Interest for one period on `balance` at `rate` basis points a year, rounded down.
+Amount bankInterest(const Amount& balance, std::uint64_t rate);
 Amount bankDeposits(const Bank& b);  // its customers' sight deposits together
 // Who co-signs a BANK_FOUND besides its signer: every founder and role address, once, in address order.
 std::vector<Address> bankFoundCosigners(const BankTx& found);

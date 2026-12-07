@@ -79,7 +79,7 @@ int usage() {
                  "                                        sign a priced issue or endorsement as the holder, and send\n"
                  "  notes --query PATH --network ID [--key FILE | --address A | --note ID] [--after ID] [--json]\n"
                  "                                        open notes you issued, hold or answer for, with what is due\n"
-                 "  banks (M3, part 1; a deposit is a send to the bank's deposit address):\n"
+                 "  banks (M3; a deposit is a send to the bank's deposit address):\n"
                  "  bank-found --network ID --connect HOST:PORT --key FILE --founders YOU:X[,ADDR:X...]\n"
                  "           --deposit ADDR[,ADDR] --operations ADDR[,ADDR] [--name N] --out FILE [--fee X] [--yes]\n"
                  "                                        found a bank; every founder and role address co-signs FILE\n"
@@ -89,6 +89,10 @@ int usage() {
                  "                                        turn in deposits; the bank pays PAYEE (default you) in primes\n"
                  "  bank-settle --network ID --connect HOST:PORT --query PATH --key OPS --bank ID --redemption ID [--yes]\n"
                  "  bank-reserve --network ID --connect HOST:PORT --key OPS --bank ID --amount X [--yes]\n"
+                 "  bank-release --network ID --connect HOST:PORT --key OPS --bank ID --amount X [--yes]\n"
+                 "                                        take primes out of the reserve, down to parameter 62 of deposits\n"
+                 "  bank-rate --network ID --connect HOST:PORT --key OPS --bank ID --rate PCT [--yes]\n"
+                 "                                        set the yearly deposit rate; a cut applies after parameter 61 blocks\n"
                  "  banks --query PATH --network ID [--bank ID] [--key FILE | --address A] [--after ID] [--json]\n"
                  "                                        banks, your deposits, pending redemptions\n"
                  "  options: --passphrase-file FILE (mode 0600), else PRIMECHAIN_NEXT_WALLET_PASSPHRASE, else a\n"
@@ -1310,8 +1314,29 @@ const char* bankKindName(BankKind k) {
     case BankKind::Redeem: return "redeem";
     case BankKind::Settle: return "settle";
     case BankKind::Reserve: return "reserve";
+    case BankKind::Release: return "release";
+    case BankKind::Rate: return "rate";
     }
     return "?";
+}
+
+// Basis points as a percentage: 250 -> "2.50%".
+std::string rateText(std::uint64_t bp) {
+    std::ostringstream o;
+    o << bp / 100 << "." << (bp % 100 < 10 ? "0" : "") << bp % 100 << "%";
+    return o.str();
+}
+
+// PCT[%] with up to two decimals -> basis points.
+bool parseRate(std::string text, std::uint64_t& bp) {
+    if (!text.empty() && text.back() == '%') text.pop_back();
+    const auto dot = text.find('.');
+    const std::string whole = text.substr(0, dot), part = dot == std::string::npos ? "" : text.substr(dot + 1);
+    if (whole.empty() || whole.size() > 3 || part.size() > 2) return false;
+    for (char c : whole + part)
+        if (c < '0' || c > '9') return false;
+    bp = std::stoull(whole) * 100 + (part.empty() ? 0 : std::stoull(part) * (part.size() == 1 ? 10 : 1));
+    return bp <= kMaxBankRate;
 }
 
 void printBankTx(const BankTx& b, std::ostream& os) {
@@ -1330,6 +1355,8 @@ void printBankTx(const BankTx& b, std::ostream& os) {
     if (b.kind == BankKind::Redeem) os << "  redeem " << primeText(b.amount) << " P of deposits, paid to " << b.payee << "\n";
     if (b.kind == BankKind::Settle) os << "  pay redemption " << hex(b.redemption) << ": " << primeText(moneyTotal(b.money)) << " P\n";
     if (b.kind == BankKind::Reserve) os << "  move " << primeText(moneyTotal(b.money)) << " P into the reserve account\n";
+    if (b.kind == BankKind::Release) os << "  take " << primeText(moneyTotal(b.money)) << " P out of the reserve account\n";
+    if (b.kind == BankKind::Rate) os << "  set the deposit rate to " << rateText(b.rate) << " a year (a cut applies after parameter 61 blocks)\n";
 }
 
 std::optional<query::BanksAnswer> askBanks(const query::BanksRequest& q, std::string& error) {
@@ -1476,6 +1503,23 @@ int bankCommand(BankKind kind) {
         if (!planMoney(*a, x, fee, b.money, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
         break;
     }
+    case BankKind::Release: {
+        // The money comes out of the reserve account: planned from its holdings; the fee from yours.
+        Amount x;
+        if (!parseAmount(opt("amount"), x, error) || x == Amount(0)) { std::cerr << what << ": --amount X is needed\n"; return 64; }
+        const auto ra = conn.account(reserveAddress(b.bank), 10, error);
+        if (!ra) { std::cerr << what << ": " << error << "\n"; return 2; }
+        if (!planMoney(*ra, x, Amount(0), b.money, ignored, error)) { std::cerr << what << ": reserve account: " << error << "\n"; return 1; }
+        std::vector<NoteMoney> none;
+        if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        break;
+    }
+    case BankKind::Rate: {
+        if (!parseRate(opt("rate"), b.rate)) { std::cerr << what << ": --rate PCT is needed (0 to 100, two decimals at most)\n"; return 64; }
+        std::vector<NoteMoney> none;
+        if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        break;
+    }
     }
     std::cout << what << ":\n";
     printBankTx(b, std::cout);
@@ -1560,7 +1604,8 @@ int banksList() {
             std::cout << (first ? "" : ",") << "{\"id\":\"" << hex(b.id) << "\",\"name\":" << jsonText(b.name) << ",\"registered\":"
                       << b.registered << ",\"active\":" << (b.active ? "true" : "false") << ",\"frozen\":" << (b.frozen ? "true" : "false")
                       << ",\"capital\":\"" << primeText(capital) << "\",\"deposits\":\"" << primeText(b.deposits)
-                      << "\",\"customers\":" << b.customers << ",\"reserve_account\":\"" << b.reserve << "\"";
+                      << "\",\"customers\":" << b.customers << ",\"reserve_account\":\"" << b.reserve << "\",\"rate_bp\":" << b.rate;
+            if (b.next_rate_at != 0) std::cout << ",\"next_rate_bp\":" << b.next_rate << ",\"next_rate_at\":" << b.next_rate_at;
             if (!q.address.empty()) std::cout << ",\"your_deposit\":\"" << primeText(b.deposit) << "\"";
             std::cout << ",\"roles\":[";
             for (std::size_t i = 0; i < b.roles.size(); ++i)
@@ -1576,7 +1621,15 @@ int banksList() {
             for (const auto& r : b.roles)
                 std::cout << "  " << (r.role == BankRole::Deposit ? "deposit to: " : "operations: ") << r.address << "\n";
             std::cout << "  reserve account: " << b.reserve << "\n";
+            std::cout << "  deposit rate: " << rateText(b.rate) << " a year";
+            if (b.next_rate_at != 0) std::cout << ", lowered to " << rateText(b.next_rate) << " at height " << b.next_rate_at;
+            std::cout << "\n";
             if (!q.address.empty()) std::cout << "  your deposits: " << primeText(b.deposit) << " P\n";
+            // The notice before a cut is the customer's time to leave (the founder, 2026-12-07).
+            if (b.next_rate_at != 0 && b.deposit != Amount(0))
+                std::cout << "  NOTE: this bank lowers its rate from " << rateText(b.rate) << " to " << rateText(b.next_rate) << " at height "
+                          << b.next_rate_at << " (in " << (b.next_rate_at > a->height ? b.next_rate_at - a->height : 0)
+                          << " blocks); you can redeem before then\n";
         }
         first = false;
     }
@@ -1676,6 +1729,8 @@ int main(int argc, char** argv) {
         if (command == "bank-redeem") return bankCommand(BankKind::Redeem);
         if (command == "bank-settle") return bankCommand(BankKind::Settle);
         if (command == "bank-reserve") return bankCommand(BankKind::Reserve);
+        if (command == "bank-release") return bankCommand(BankKind::Release);
+        if (command == "bank-rate") return bankCommand(BankKind::Rate);
         if (command == "bank-cosign") return bankCosign();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";

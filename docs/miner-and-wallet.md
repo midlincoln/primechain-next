@@ -113,6 +113,8 @@ The explorer shows one note with `note ID` and lists notes in `block H --full`.
 | `bank-redeem --bank ID --amount X [--to PAYEE]` | turn in deposits; the bank pays PAYEE within parameter 50 blocks |
 | `bank-settle --bank ID --redemption ID --query PATH` | (operations key) pay a redemption |
 | `bank-reserve --bank ID --amount X` | (operations key) move primes into the reserve account |
+| `bank-release --bank ID --amount X` | (operations key) take primes out of the reserve account, while not frozen and down to parameter 62 of the deposits |
+| `bank-rate --bank ID --rate PCT` | (operations key) set the yearly deposit rate; a rise applies at once, a cut after parameter 61 blocks |
 | `banks [--bank ID] [--key K \| --address A] --query PATH` | banks, your deposits, pending redemptions |
 
 The explorer shows one bank with `bank ID` and lists bank transactions in `block H --full`.

@@ -3091,8 +3091,43 @@ void indexTest(const std::string& binary, std::uint16_t base) {
         require(rx2 == 0 && shown2.find("deposits   0.000300 P from 1 customer(s)") != std::string::npos &&
                     shown2.find("name       Test Bank") != std::string::npos,
                 "the explorer shows the bank:\n" + shown2);
+        // Part 2: Erin sets a 2.5% deposit rate (applies at once), then announces a cut to 1% (after
+        // parameter 61); Carol, who holds deposits, sees the notice. Erin moves 100u into the reserve and
+        // releases 50u (300u of deposits: 30u must stay).
+        const auto [rrate, set_rate] = send({"bank-rate", "--key", erin_key, "--bank", bank, "--rate", "2.5"}, "bank-rate");
+        require(rrate == 0 && set_rate.find(": accepted") != std::string::npos, "Erin sets 2.5%:\n" + set_rate);
+        require(waitFor([&] { bl = banksOf("", "banks-rate").second; return bl.find("\"rate_bp\":250") != std::string::npos; }),
+                "a rise applies at once:\n" + bl);
+        const auto [rcut, cut] = send({"bank-rate", "--key", erin_key, "--bank", bank, "--rate", "1%"}, "bank-cut");
+        require(rcut == 0 && cut.find(": accepted") != std::string::npos, "Erin announces 1%:\n" + cut);
+        require(waitFor([&] { bl = banksOf("", "banks-cut").second; return bl.find("\"next_rate_bp\":100") != std::string::npos; }),
+                "a cut is announced, not applied:\n" + bl);
+        require(bl.find("\"rate_bp\":250") != std::string::npos, "the old rate holds until the cut:\n" + bl);
+        const auto [rn, notice] = run(g_wallet, {"banks", "--query", qs, "--network", net.network, "--address", carol}, "banks-notice");
+        require(rn == 0 && notice.find("NOTE: this bank lowers its rate from 2.50% to 1.00%") != std::string::npos,
+                "Carol is warned of the cut:\n" + notice);
+        const auto [rv, rsv] = send({"bank-reserve", "--key", erin_key, "--bank", bank, "--amount", "100u"}, "bank-reserve");
+        require(rv == 0 && rsv.find(": accepted") != std::string::npos, "Erin moves 100u into the reserve:\n" + rsv);
+        const std::string rtag2 = "\"reserve_account\":\"";
+        require(bl.find(rtag2) != std::string::npos, "the reserve account is listed:\n" + bl);
+        const std::size_t rat = bl.find(rtag2) + rtag2.size();
+        const std::string reserve_account = bl.substr(rat, bl.find('"', rat) - rat);
+        auto reserveHeld = [&](const std::string& name) {
+            const auto [r, out] = run(g_wallet, {"balance", "--address", reserve_account, "--network", net.network, "--connect", pub, "--bind", "127.0.0.3"}, name);
+            std::uint64_t held = 0;
+            for (std::size_t at = out.find("holding: prime "); at != std::string::npos; at = out.find("holding: prime ", at + 1)) {
+                const std::size_t eol = out.find('\n', at), sp = out.rfind(' ', eol);
+                held += std::stoull(out.substr(sp + 1, eol - sp - 1));
+            }
+            return held;
+        };
+        require(waitFor([&] { return reserveHeld("reserve-in") == 100; }), "100u in the reserve");
+        const auto [rl, rel] = send({"bank-release", "--key", erin_key, "--bank", bank, "--amount", "50u"}, "bank-release");
+        require(rl == 0 && rel.find(": accepted") != std::string::npos, "Erin releases 50u:\n" + rel);
+        require(waitFor([&] { return reserveHeld("reserve-out") == 50; }), "50u stay in the reserve");
         std::cout << "  banks: a founding co-signed by its role addresses, waiting, a deposit, a redemption settled by the bank, "
-                     "via the wallet and the explorer\n";
+                     "a deposit rate and an announced cut with the customer's notice, a reserve move and release, via the wallet "
+                     "and the explorer\n";
     }
     // Test 5: query types on the public port and on a validator link are refused from the header.
     {

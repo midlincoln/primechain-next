@@ -107,6 +107,8 @@ const std::vector<ParamSpec> kSpecs = {
     {Param::BankMinCapital, "minimum capital of a new bank", 1, u128(1) << 100, u128(1000) * 1000000},
     {Param::BankWaiting, "waiting period of a new bank", 0, 10000000, 1000},
     {Param::RedeemDeadline, "redemption deadline", 1, 1000000, 100},
+    {Param::RateNotice, "notice before a deposit rate cut", 0, 10000000, 1000},
+    {Param::ReserveRatio, "reserve ratio on sight deposits (basis points)", 0, 10000, 1000},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }
