@@ -90,6 +90,7 @@ enum class Param : std::uint32_t {
     HaircutOther = 67,             // [49] haircut on any other pledged note, basis points
     DiscountTerm = 68,             // [49] longest Fed loan, in blocks; pledged notes end within it too
     DiscountLimit = 69,            // [49] a bank's Fed loans together, at most, as a multiple of its paid-in Fed shares
+    MinFedLoan = 70,               // [49] the smallest Fed loan, in micro-units (bounds the number of loans)
 };
 
 // A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around

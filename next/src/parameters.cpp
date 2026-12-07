@@ -116,6 +116,7 @@ const std::vector<ParamSpec> kSpecs = {
     {Param::HaircutOther, "haircut, other notes (basis points)", 0, 10000, 3000},
     {Param::DiscountTerm, "longest Fed loan (blocks)", 1, 10000000, 345600},
     {Param::DiscountLimit, "Fed loans per bank, multiple of paid-in Fed shares", 0, 1000, 10},
+    {Param::MinFedLoan, "smallest Fed loan (micro-units)", 1, u128(1) << 100, 1000000},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }

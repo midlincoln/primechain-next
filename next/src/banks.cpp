@@ -29,19 +29,30 @@ Amount reserveShare(const Amount& amount, std::uint64_t rho) {
 }
 
 Amount termInterest(const Amount& amount, std::uint64_t rate, std::uint64_t blocks) {
-    // rate <= 10,000 and blocks <= 10^7: n < 2^37; d < 2^36. Split so nothing wraps.
+    // rate <= ~110,000 (capped interbank mean plus spread) and blocks <= 10^7: n < 2^41; d < 2^36. Split so nothing wraps.
     const u128 d = u128(10000) * kBlocksPerYear, n = u128(rate) * blocks, x = amount.raw();
     return Amount::fromRaw(x / d * n + x % d * n / d);
 }
 
+std::uint64_t interbankRate(const BankTable& t) {
+    if (t.interbank.empty()) return 0;
+    std::vector<std::uint64_t> v = t.interbank;
+    std::sort(v.begin(), v.end());
+    const std::size_t m = v.size() / 2;
+    return v.size() % 2 ? v[m] : (v[m - 1] + v[m]) / 2;  // the median (each sample at most 100,000)
+}
+
+bool sharesOwner(const Bank& x, const Bank& y) {
+    for (const auto& [a, s] : x.owners)
+        for (const auto& [b, t] : y.owners)
+            if (a == b) return true;
+    return false;
+}
+
 std::uint64_t discountRate(const BankTable& t, std::uint64_t spread, std::uint64_t floor) {
-    std::uint64_t mean = 0;
-    if (!t.interbank.empty()) {
-        u128 sum = 0;
-        for (auto r : t.interbank) sum += r;
-        mean = static_cast<std::uint64_t>(sum / t.interbank.size());
-    }
-    return std::max(mean + spread, floor);
+    // The median plus the spread, at least the floor and at most four times it (the founder, 2026-12-07:
+    // the cap keeps a few cheap notes from setting the Fed's rate).
+    return std::min(std::max(interbankRate(t) + spread, floor), 4 * floor);
 }
 
 bool notePledged(const BankTable& t, const Hash256& note) {

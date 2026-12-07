@@ -237,6 +237,7 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         // The discount window (monetary-layer.md, sketch of 2026-12-05; numbers agreed 2026-12-07). Open to a
         // frozen bank too (the founder, 2026-12-07).
         if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank borrows from the Fed"; return false; }
+        if (!banks_.banks.at(b.bank).active) { error = "a bank borrows from the Fed once it is active"; return false; }
         if (banks_.loans.count(fedLoanId(b))) { error = "loan already made"; return false; }
         const std::uint64_t term = parameter(Param::DiscountTerm);
         Amount lendable;
@@ -250,23 +251,39 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
             if (n.schedule.back().height > h + term) { error = "a pledged note must end within parameter 68 blocks"; return false; }
             const auto own = bankRoleOf(banks_, n.issuer);
             if (own && own->first == b.bank) { error = "a bank does not pledge its own notes"; return false; }
-            // 20% off if another bank answers for it (its issuer or an endorser with recourse), else 30%.
-            bool bank_backed = own.has_value();
-            for (const auto& r : n.recourse) {
-                const auto at = bankRoleOf(banks_, r);
-                bank_backed |= at && at->first != b.bank;
-            }
-            const std::uint64_t cut = parameter(bank_backed ? Param::HaircutBank : Param::HaircutOther);
+            // Only paper another bank answers for (the founder, 2026-12-07, after review): its issuer or an
+            // endorser with recourse has a role at a different bank that is active, not frozen and shares no
+            // owner with the borrower. Taken at what it still owes less parameter 66.
+            const Bank& borrower = banks_.banks.at(b.bank);
+            auto backs = [&](const Address& who) {
+                const auto at = bankRoleOf(banks_, who);
+                if (!at || at->first == b.bank) return false;
+                const Bank& other = banks_.banks.at(at->first);
+                return bankActive(other) && !sharesOwner(other, borrower);
+            };
+            bool bank_backed = backs(n.issuer);
+            for (const auto& r : n.recourse) bank_backed = bank_backed || backs(r);
+            if (!bank_backed) { error = "a pledged note needs another bank answering for it"; return false; }
+            const std::uint64_t cut = parameter(Param::HaircutBank);
             const Amount owed = noteOutstanding(n);
             lendable = *lendable.add(*owed.sub(reserveShare(owed, cut)));  // what it owes, less the haircut (rounded up)
         }
         if (lendable < b.amount) { error = "the pledged notes, less their haircuts, do not cover the amount"; return false; }
+        if (b.amount < Amount::fromRaw(parameter(Param::MinFedLoan))) { error = "below the smallest Fed loan (parameter 70)"; return false; }
         Amount open;
+        std::size_t open_count = 0;
         for (const auto& [lid, l] : banks_.loans)
-            if (l.bank == b.bank) open = *open.add(l.owed);
+            if (l.bank == b.bank) {
+                open = *open.add(l.owed);
+                ++open_count;
+            }
+        if (open_count >= kMaxFedLoans) { error = "a bank has at most 16 open Fed loans"; return false; }
         const Bank& bank = banks_.banks.at(b.bank);
         const auto limit = bank.fed_shares.mul(parameter(Param::DiscountLimit));
-        const auto after = open.add(b.amount);
+        // The new loan counts with its interest, as the open ones do (review 2026-12-07).
+        const std::uint64_t rate = discountRate(banks_, parameter(Param::DiscountSpread), parameter(Param::DiscountFloor));
+        const auto owed_new = b.amount.add(termInterest(b.amount, rate, term));
+        const auto after = owed_new ? open.add(*owed_new) : std::nullopt;
         if (!limit || !after || *limit < *after) { error = "above the bank's Fed loan limit (parameter 69)"; return false; }
         if (mainHeld(fedFundAddress()) < b.amount) { error = "the Fed fund does not hold that much"; return false; }
         break;
@@ -483,6 +500,12 @@ Amount Engine::mainHeld(const Address& a) const {
     return total;
 }
 
+Amount Engine::mainHeld(const Address& a, const std::vector<AssetId>& main_assets) const {
+    Amount total;
+    for (const auto& x : main_assets) total = *total.add(ledger_.owned(x, a));
+    return total;
+}
+
 Amount Engine::reserveHeld(const Hash256& bank) const { return mainHeld(reserveAddress(bank)); }
 
 Amount Engine::reserveRequired(const Hash256& bank, const Amount& owed_redemptions) const {
@@ -685,7 +708,7 @@ void Engine::bankStep() {
         if (!bank.active) continue;
         const auto o = owed.find(id);
         const Amount required = reserveRequired(id, o == owed.end() ? Amount{} : o->second);
-        Amount held = reserveHeld(id);
+        Amount held = mainHeld(reserveAddress(id), main_assets);  // the list built once for this boundary
         if (held < required) {
             const Address reserve = reserveAddress(id);
             for (const auto& role : bank.roles) {

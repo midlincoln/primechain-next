@@ -514,7 +514,7 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
     a.height = engine.height();
     a.discount_rate = discountRate(t, static_cast<std::uint64_t>(engine.parameter(Param::DiscountSpread)),
                                    static_cast<std::uint64_t>(engine.parameter(Param::DiscountFloor)));
-    a.interbank_rate = t.interbank.empty() ? 0 : discountRate(t, 0, 0);
+    a.interbank_rate = interbankRate(t);
     auto entry = [&](const Hash256& id, const Bank& b) {
         query::BankEntry e;
         e.id = id;

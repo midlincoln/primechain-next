@@ -72,7 +72,8 @@ struct FedLoan {
     bool operator==(const FedLoan&) const = default;
 };
 
-constexpr std::size_t kInterbankSamples = 16;  // the interbank rate: the mean of the last 16 bank-to-bank notes
+constexpr std::size_t kInterbankSamples = 16;
+constexpr std::size_t kMaxFedLoans = 16;                       // open Fed loans per bank, at most (bounds the per-block work)  // the interbank rate: the mean of the last 16 bank-to-bank notes
 
 struct BankTable {
     std::map<Hash256, Bank> banks;
@@ -96,8 +97,11 @@ Amount reserveShare(const Amount& amount, std::uint64_t rho);
 Amount bankInterest(const Amount& balance, std::uint64_t rate);
 // Simple interest on `amount` at `rate` basis points a year for `blocks` blocks, rounded down, without wrapping.
 Amount termInterest(const Amount& amount, std::uint64_t rate, std::uint64_t blocks);
-// The discount rate: the interbank mean plus the spread, at least the floor (basis points a year).
+// The interbank rate: the median of the samples (0 without any). The discount rate: that plus the spread,
+// at least the floor and at most four times the floor (basis points a year).
+std::uint64_t interbankRate(const BankTable& t);
 std::uint64_t discountRate(const BankTable& t, std::uint64_t spread, std::uint64_t floor);
+bool sharesOwner(const Bank& x, const Bank& y);  // a founder of both
 bool notePledged(const BankTable& t, const Hash256& note);
 Amount bankDeposits(const Bank& b);  // its customers' sight deposits together
 // Who co-signs a BANK_FOUND besides its signer: every founder and role address, once, in address order.

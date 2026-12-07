@@ -172,7 +172,8 @@ bool Engine::applyNote(const NoteTx& n, std::string& error) {
         // The interbank rate (the founder, 2026-12-07): a priced note from one bank's address to another's
         // is a sample of the yearly rate it implies; the chain keeps the latest kInterbankSamples.
         const auto from = bankRoleOf(banks_, n.signer), to = bankRoleOf(banks_, n.holder);
-        if (!n.money.empty() && from && to && from->first != to->first) {
+        if (!n.money.empty() && from && to && from->first != to->first &&
+            !sharesOwner(banks_.banks.at(from->first), banks_.banks.at(to->first))) {  // banks of one owner: no sample
             const Amount total = *noteTotal(n.schedule);
             const u128 price = money.raw(), end = n.schedule.back().height;
             u128 gain_bp = total.raw() > price ? (total.raw() - price) * 10000 / price : 0;  // both below 2^101
