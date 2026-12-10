@@ -2,9 +2,9 @@
 // A3.2 N3: main-chain mining for small numbers (trial division), shared by the reference miner
 // (`primechain-next-miner`) and the validator's dev miner (test networks only). It builds the next
 // range of composites with their divisors, or, once the gap to the next prime is covered, the closing
-// prime with a primitive root as its Pratt witness (the factorization of p - 1 is derived on chain
-// from the divisors already recorded, D5). Integers from 2^40 on are refused: trial division is the
-// reference algorithm, not a fast one.
+// prime with its self-contained Pratt certificate (D2 revised, pratt.hpp). Primality is tested first
+// with a deterministic Miller-Rabin test; certificates are built only for primes. Integers from 2^40
+// on are refused: trial division is the reference algorithm for divisors, not a fast one.
 #include "primechain_next/model.hpp"
 
 #include <optional>

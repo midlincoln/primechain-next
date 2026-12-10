@@ -16,8 +16,23 @@ implicit (sieve) shortcut.
   composite, each with its divisor. It never contains a prime, so its length
   is bounded by the current prime gap.
 - The **closing prime** of a block is a separate submission: the prime p, its
-  Pratt witness (the factorization of p − 1 is already on chain), provider and
-  signature.
+  Pratt certificate (see the revision below), provider and signature.
+
+**Revised 2026-12-10 (testnet 2): self-contained Pratt certificates.** Until
+testnet 1 the submission carried only a witness, and validators factored p − 1
+from the divisors already on chain. That made blocks compact but kept every
+divisor ever proved in each validator's memory (144 bytes per composite,
+measured: about half of a validator's memory at 200,000 blocks, and terabytes
+at a frontier of 10^12). Now the submission carries a full Pratt certificate:
+the witness a and the distinct prime factors of p − 1, and a step (prime,
+witness, factors) for every factor at or above 2^16, recursively, so it is
+checked from its own content alone. Factors below 2^16 are checked by trial
+division. Steps are listed by strictly decreasing prime, every step is used,
+and at most 64 steps of at most 64 factors each. Validators keep no divisor
+map. The certificate is stored in the block (the evidence stays on chain);
+about 50-100 bytes now, a few hundred at 10^12. The reference miner first
+tests numbers with a deterministic Miller-Rabin test (exact below 3.3 * 10^24)
+and builds certificates only for primes; validators never use Miller-Rabin.
 - A **block** is: accepted ranges covering every integer of the gap
   (p_prev, p), then the closing prime p.
 
@@ -220,6 +235,24 @@ An append-only block file with an index, and a state snapshot every K
 blocks written atomically (write, sync, rename). On restart: load the
 latest snapshot and replay the blocks after it. State is never rebuilt per
 request.
+
+### D21. The state root over a Merkle tree (2026-12-10, testnet 2)
+
+Until testnet 1 the state root hashed one entry per main-chain asset (one per
+prime ever issued) from scratch at every call, so the cost per block grew
+with the chain (measured: blocks per hour halved over 200,000 blocks with the
+validators' CPU near full). Now the asset entries are the leaves of a binary
+Merkle tree (the RFC 6962 shape of `merkle.hpp`), leaf i = the i-th asset in
+increasing order: H(0x00 || q || digest). New primes are appended at the end;
+an asset that moves updates its leaf and its path (about 20 hashes). The state
+root names the tree's root and leaf count instead of the list. Step 1 keeps the
+tree in memory (about 64 bytes per prime); step 2 moves it to disk with a
+fixed-size cache, so a validator's memory stops growing with the chain. The
+tree is local and derived from the blocks: lost or damaged, it is rebuilt by
+replay. Going back to history hashes only (as v1 and Bitcoin) would be a
+coordinated upgrade at an activation height, with no change to the block
+format. Accounts (keys and nonces) and moved ring primes keep their sections
+for now (they grow with users, not with blocks); they move into trees later.
 
 ### A3-1. Units of consensus (2026-11-24)
 

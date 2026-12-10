@@ -2,6 +2,7 @@
 // Usage: primechain-next-consensus-tests chain|crash|g2|partition|byzantine4|byzantine3|governance|retention|header|fuzz [n]
 //        | rings | rings_crash | rings_partition | rings_byzantine | rings_fuzz [n]   (B3.6: ring batches in consensus)
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/pratt.hpp"
 #include "primechain_next/consensus.hpp"
 #include "primechain_next/merkle.hpp"
 
@@ -106,7 +107,7 @@ PrimeSubmission makePrime(const Engine& e, const Key& m, std::uint64_t p) {
     s.network_id = e.policy().network_id;
     s.anchor = e.tip();
     s.prime = p;
-    s.witness = primitiveRoot(p);
+    require(pratt::certify(s), "pratt certificate");
     s.provider = m.address;
     s.public_key = m.pair.public_key;
     s.signature = sign(m, primeSigningPayload(s));

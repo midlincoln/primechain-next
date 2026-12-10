@@ -5,6 +5,7 @@
 // experiments/ring_issuance/a4_rows.py -> a4_vectors.txt.
 // Usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun|budget <a4_vectors.txt>
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/pratt.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
 
@@ -100,7 +101,7 @@ Block closeNext(Engine& e, const Miner& ranger, const Miner& finder) {
     s.network_id = e.policy().network_id;
     s.anchor = e.tip();
     s.prime = p;
-    s.witness = primitiveRoot(p);
+    require(pratt::certify(s), "pratt certificate");
     s.provider = finder.address;
     if (!e.hasKey(finder.address)) s.public_key = finder.key.public_key;
     s.signature = sign(finder, primeSigningPayload(s));
@@ -1721,7 +1722,7 @@ Block closeTwin(Twin& t, const Miner& ranger, const Miner& finder, const std::ve
     s.network_id = e.policy().network_id;
     s.anchor = e.tip();
     s.prime = p;
-    s.witness = primitiveRoot(p);
+    require(pratt::certify(s), "pratt certificate");
     s.provider = finder.address;
     if (!e.hasKey(finder.address)) s.public_key = finder.key.public_key;
     s.signature = sign(finder, primeSigningPayload(s));

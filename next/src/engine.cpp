@@ -1,4 +1,5 @@
 #include "primechain_next/engine.hpp"
+#include "primechain_next/pratt.hpp"
 
 #include "primechain_next/crypto.hpp"
 #include "primechain_next/keys.hpp"
@@ -124,11 +125,9 @@ Hash256 Engine::stateRoot() const {
     w.integer(chain_frontier_);
     w.integer(accepted_frontier_);
     w.hash(validatorEpochDigest());
+    syncAssetTree();  // D21: the assets as a Merkle tree (their count and root), not a list
     w.varint(asset_hashes_.size());
-    for (const auto& [asset, hash] : asset_hashes_) {
-        w.integer(asset);
-        w.hash(hash);
-    }
+    w.hash(asset_tree_.root());
     w.varint(keys_.size());
     for (const auto& [address, key] : keys_) {
         w.text(address);
@@ -187,8 +186,42 @@ std::size_t Engine::votesFor(const Hash256& id) const {
 }
 
 void Engine::refreshAssetHash(const Integer& asset) {
+    const Hash256 digest = ledger_.assetDigest(AssetId::main(asset));
     undo_.asset_hashes.note(asset_hashes_, asset);
-    asset_hashes_[asset] = ledger_.assetDigest(AssetId::main(asset));
+    if (auto it = asset_hashes_.find(asset); it != asset_hashes_.end()) {
+        it->second.hash = digest;
+    } else {
+        // A new asset takes the index of its place in increasing order. New primes come last (an
+        // append); an asset below the last one shifts the later indices (rare, kept correct).
+        auto later = asset_hashes_.upper_bound(asset);
+        const std::uint64_t index = later == asset_hashes_.end() ? asset_hashes_.size() : later->second.index;
+        for (auto j = later; j != asset_hashes_.end(); ++j) {
+            undo_.asset_hashes.note(asset_hashes_, j->first);
+            ++j->second.index;
+            asset_dirty_.push_back(j->first);
+        }
+        asset_hashes_.emplace(asset, AssetEntry{digest, index});
+    }
+    asset_dirty_.push_back(asset);
+}
+
+void Engine::syncAssetTree() const {
+    if (asset_dirty_.empty() && asset_tree_.size() == asset_hashes_.size()) return;
+    asset_tree_.truncate(asset_hashes_.size());  // assets removed by a rolled-back dry run were the last ones
+    std::vector<std::pair<std::uint64_t, Integer>> todo;
+    todo.reserve(asset_dirty_.size());
+    for (const auto& q : asset_dirty_)
+        if (auto it = asset_hashes_.find(q); it != asset_hashes_.end()) todo.emplace_back(it->second.index, q);
+    std::sort(todo.begin(), todo.end());
+    todo.erase(std::unique(todo.begin(), todo.end()), todo.end());
+    for (const auto& [index, q] : todo) {
+        Writer w;
+        w.integer(q);
+        w.hash(asset_hashes_.at(q).hash);
+        asset_tree_.set(index, merkleLeafHash(w.data()));
+    }
+    asset_dirty_.clear();
+    if (asset_tree_.size() != asset_hashes_.size()) throw std::logic_error("asset tree out of step with the assets");
 }
 
 void Engine::refreshAsset(const AssetId& x) {
@@ -332,38 +365,10 @@ std::optional<AcceptedRange> Engine::decideNextRange() {
 }
 
 void Engine::applyAccepted(const AcceptedRange& range) {
-    Integer n = range.accepted_start;
-    if (undo_.divisors_active) {  // A3.2 N4: journaled in a dry run (see Undo)
-        for (const auto& d : range.divisors) {
-            if (divisors_->emplace(n, d).second) undo_.divisors_added.push_back(n);
-            ++n;
-        }
-    } else {
-        DivisorMap& divisors = divisorsForWrite();
-        for (const auto& d : range.divisors) divisors.emplace(n++, d);
-    }
+    // D2 revised (testnet 2): the divisors are evidence in the block only; prime certificates are
+    // self-contained, so no divisor map is kept.
     accepted_frontier_ = range.end;
     open_ranges_.push_back(range);
-}
-
-bool Engine::distinctPrimeFactors(const Integer& n, std::vector<Integer>& out, std::string& error) const {
-    std::vector<Integer> stack{n};
-    std::set<Integer> found;
-    while (!stack.empty()) {
-        const Integer m = stack.back();
-        stack.pop_back();
-        if (m == 1) continue;
-        if (primes_.count(m)) { found.insert(m); continue; }
-        const auto it = divisors_->find(m);
-        if (it == divisors_->end()) {
-            error = "integer " + m.get_str() + " is not classified on chain";
-            return false;
-        }
-        stack.push_back(it->second);
-        stack.push_back(m / it->second);
-    }
-    out.assign(found.begin(), found.end());
-    return true;
 }
 
 // ---------------------------------------------------------------- transfers (D16)
@@ -637,28 +642,19 @@ void Engine::activateScheduled(std::uint64_t height) {
 
 // ---------------------------------------------------------------- closing prime, rewards, distribution
 
-bool Engine::checkPrimeArithmetic(const Integer& p, const Integer& witness, std::string& error) const {
+bool Engine::checkPrimeArithmetic(const Integer& p, const Integer& witness, const std::vector<Integer>& factors,
+                                  const std::vector<PrattStep>& steps, std::string& error) const {
     if (integerMagnitude(p).size() > parameter(Param::MaxIntegerBytes)) { error = "prime too large"; return false; }
     if (accepted_frontier_ <= chain_frontier_) { error = "gap has no accepted composites"; return false; }
     if (p != accepted_frontier_ + 1) { error = "gap is not fully covered before the prime"; return false; }
-    if (witness <= 1 || witness >= p) { error = "Pratt witness out of range"; return false; }
-    const Integer p1 = p - 1;
-    if (powMod(witness, p1, p) != 1) { error = "Pratt witness fails Fermat condition"; return false; }
-    std::vector<Integer> factors;
-    if (!distinctPrimeFactors(p1, factors, error)) return false;
-    for (const auto& q : factors)
-        if (powMod(witness, p1 / q, p) == 1) {
-            error = "Pratt witness is not a primitive root";
-            return false;
-        }
-    return true;
+    return checkPratt(p, witness, factors, steps, error);  // D2 revised: self-contained
 }
 
 bool Engine::validatePrime(const PrimeSubmission& s, std::string& error) const {
     if (s.version != kVersion1) { error = "unsupported prime version"; return false; }
     if (s.network_id != policy_.network_id) { error = "wrong network"; return false; }
     if (s.anchor != tip_) { error = "prime is not anchored to the current tip"; return false; }
-    if (!checkPrimeArithmetic(s.prime, s.witness, error)) return false;
+    if (!checkPrimeArithmetic(s.prime, s.witness, s.factors, s.steps, error)) return false;
     return checkSigned(primeSigningPayload(s), s.provider, s.public_key, s.signature, error);
 }
 
@@ -710,6 +706,8 @@ std::optional<Block> Engine::closeBlock(const PrimeSubmission& prime, std::strin
     AcceptedPrime accepted;
     accepted.prime = prime.prime;
     accepted.witness = prime.witness;
+    accepted.factors = prime.factors;
+    accepted.steps = prime.steps;
     accepted.provider = prime.provider;
     accepted.submission_hash = submissionHash(prime);  // covers the signature bytes
     PrimeContents candidates;
@@ -736,7 +734,7 @@ std::optional<Block> Engine::closeBlock(const PrimeSubmission& prime, std::strin
 std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const PrimeContents& contents, bool strict,
                                            std::string& error) {
     if (accepted.version != kVersion1 || accepted.provider.empty()) { error = "invalid accepted prime"; return std::nullopt; }
-    if (!checkPrimeArithmetic(accepted.prime, accepted.witness, error)) return std::nullopt;
+    if (!checkPrimeArithmetic(accepted.prime, accepted.witness, accepted.factors, accepted.steps, error)) return std::nullopt;
     // A3.2 N2: at most [8] transfers in a block, and as many governance transactions, ring commits and
     // ring payees (each list on its own); and the block's contents must leave its prime value sendable
     // in a validator message ([72] minus kValueMessageOverhead). Strict (a proposed or replayed block):
@@ -1064,7 +1062,7 @@ std::optional<Engine> Engine::replay(const Policy& policy, const Genesis& genesi
 Bytes Engine::encodeState() const {
     Writer w;
     w.text("primechain-next/state-snapshot");
-    w.varint(kVersion1);
+    w.varint(kSnapshotVersion);
     w.hash(policy_.digest());
     w.hash(genesis_digest_);
     w.varint(validators_.size());
@@ -1075,11 +1073,6 @@ Bytes Engine::encodeState() const {
     w.hash(tip_);
     w.varint(primes_.size());
     for (const auto& p : primes_) w.integer(p);
-    w.varint(divisors_->size());
-    for (const auto& [n, d] : *divisors_) {
-        w.integer(n);
-        w.integer(d);
-    }
     ledger_.encode(w);  // balances with their history, and the fee pool (B3.3)
     w.varint(keys_.size());
     for (const auto& [address, key] : keys_) {
@@ -1137,7 +1130,7 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
         error = "snapshot: " + (r.error().empty() ? message : r.error());
         return false;
     };
-    if (!r.text(tag, 64) || tag != "primechain-next/state-snapshot" || !r.varint(version) || version != kVersion1)
+    if (!r.text(tag, 64) || tag != "primechain-next/state-snapshot" || !r.varint(version) || version != kSnapshotVersion)
         return fail("bad header");
     if (!r.hash(policy_digest) || policy_digest != policy_.digest()) return fail("policy mismatch");
     if (!r.hash(validator_digest) || validator_digest != genesis_digest_) return fail("genesis validator mismatch");
@@ -1152,8 +1145,9 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
     }
     validators_ = std::move(validators);
     blocks_.clear();
-    primes_.clear(); divisors_ = std::make_shared<DivisorMap>(); ledger_ = AssetLedger{};
+    primes_.clear(); ledger_ = AssetLedger{};
     keys_.clear(); nonces_.clear(); asset_hashes_.clear(); ring_asset_hashes_.clear();
+    asset_tree_.clear(); asset_dirty_.clear();
     if (!r.varint(height_) || !r.integer(chain_frontier_) || !r.integer(accepted_frontier_) || !r.hash(tip_) ||
         !r.varint(count))
         return fail("bad frontier");
@@ -1161,12 +1155,6 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
         Integer p;
         if (!r.integer(p)) return fail("bad prime");
         primes_.insert(p);
-    }
-    if (!r.varint(count)) return fail("bad divisor count");
-    for (std::uint64_t i = 0; i < count; ++i) {
-        Integer n, d;
-        if (!r.integer(n) || !r.integer(d)) return fail("bad divisor");
-        divisors_->emplace(n, d);
     }
     std::string ledger_error;
     if (!ledger_.decode(r, l.max_text, ledger_error)) return fail(ledger_error);
@@ -1383,6 +1371,8 @@ void Engine::swapHeavy(Heavy& h) {
     std::swap(ledger_, h.ledger);
     std::swap(registry_, h.registry);
     asset_hashes_.swap(h.asset_hashes);
+    std::swap(asset_tree_, h.asset_tree);
+    asset_dirty_.swap(h.asset_dirty);
     ring_asset_hashes_.swap(h.ring_asset_hashes);
     keys_.swap(h.keys);
     nonces_.swap(h.nonces);
@@ -1426,16 +1416,12 @@ bool Engine::dryRun(const std::function<bool(Engine&)>& f) const {
     self.undo_.ring_asset_hashes.begin();
     self.undo_.keys.begin();
     self.undo_.nonces.begin();
-    self.undo_.divisors_added.clear();
-    self.undo_.divisors_active = self.divisors_.use_count() == 2;  // this engine and the savepoint only
     auto restore = [&] {
-        if (self.undo_.divisors_active)
-            for (const auto& key : self.undo_.divisors_added) self.divisors_->erase(key);
-        self.undo_.divisors_active = false;
-        self.undo_.divisors_added.clear();
         self.ledger_.rollbackJournal();
         self.registry_.rollbackJournal();
         self.undo_.primes.rollback(self.primes_);
+        // D21: the tree may hold the dry run's leaves; every key the journal restores is synced again.
+        self.undo_.asset_hashes.forEachKey([&](const Integer& q) { self.asset_dirty_.push_back(q); });
         self.undo_.asset_hashes.rollback(self.asset_hashes_);
         self.undo_.ring_asset_hashes.rollback(self.ring_asset_hashes_);
         self.undo_.keys.rollback(self.keys_);
@@ -1463,6 +1449,8 @@ AcceptedPrime Engine::acceptedFrom(const PrimeSubmission& prime) {
     AcceptedPrime accepted;
     accepted.prime = prime.prime;
     accepted.witness = prime.witness;
+    accepted.factors = prime.factors;
+    accepted.steps = prime.steps;
     accepted.provider = prime.provider;
     accepted.submission_hash = submissionHash(prime);  // covers the signature bytes
     return accepted;

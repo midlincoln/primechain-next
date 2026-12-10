@@ -1,6 +1,7 @@
 // Tests for PrimeChain Next A2.1: codec, number types, engine rules (D1-D14), replay.
 // Usage: primechain-next-tests codec|engine|chain [limit]
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/pratt.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/keys.hpp"
@@ -105,7 +106,7 @@ PrimeSubmission makePrime(const Engine& e, const Miner& m, std::uint64_t p) {
     s.network_id = e.policy().network_id;
     s.anchor = e.tip();
     s.prime = p;
-    s.witness = primitiveRoot(p);
+    require(pratt::certify(s), "pratt certificate");
     s.provider = m.address;
     if (!e.hasKey(m.address)) s.public_key = m.key.public_key;
     s.signature = sign(m, primeSigningPayload(s));
@@ -2352,6 +2353,67 @@ void notesTests() {
                  "replay and reopening ok\n";
 }
 
+// D2 revised and D21 (testnet 2): Pratt certificates, Miller-Rabin, the incremental asset tree.
+void certificateTests() {
+    std::string error;
+    // Miller-Rabin agrees with trial division, and on known strong pseudoprimes.
+    for (std::uint64_t n = 0; n < 200000; ++n)
+        require(pratt::isPrime64(n) == (n >= 2 && smallestFactor(n) == n), "miller-rabin " + std::to_string(n));
+    for (std::uint64_t n : {3215031751ull, 2152302898747ull, 3474749660383ull, 341550071728321ull, 3825123056546413051ull})
+        require(!pratt::isPrime64(n), "strong pseudoprime " + std::to_string(n));
+    require(pratt::isPrime64(18446744073709551557ull), "largest 64-bit prime");
+    // Certificates for primes with large factors in p - 1 (steps) are built and accepted.
+    std::size_t with_steps = 0;
+    for (std::uint64_t p : {3ull, 5ull, 65537ull, 1000003ull, 2147483647ull, 1099511627689ull, 18446744073709551557ull}) {
+        PrimeSubmission s;
+        s.prime = Integer(std::to_string(p));
+        require(pratt::certify(s), "certify " + std::to_string(p));
+        require(checkPratt(s.prime, s.witness, s.factors, s.steps, error), "check " + std::to_string(p) + ": " + error);
+        if (!s.steps.empty()) ++with_steps;
+    }
+    require(with_steps >= 2, "some certificates need steps");
+    PrimeSubmission s;
+    s.prime = Integer("18446744073709551557");
+    require(pratt::certify(s) && !s.steps.empty(), "a certificate with steps");
+    auto refused = [&](PrimeSubmission t, const std::string& what) {
+        require(!checkPratt(t.prime, t.witness, t.factors, t.steps, error), what + " refused");
+    };
+    { auto t = s; t.witness = 1; refused(t, "witness 1"); }
+    { auto t = s; t.factors.pop_back(); refused(t, "a missing factor"); }
+    { auto t = s; std::swap(t.factors[0], t.factors[1]); refused(t, "unsorted factors"); }
+    { auto t = s; t.steps.pop_back(); refused(t, "a missing step"); }
+    { auto t = s; t.steps.push_back(t.steps.back()); refused(t, "a repeated step"); }
+    { auto t = s; t.steps[0].witness = t.steps[0].prime - 1; refused(t, "a bad step witness"); }
+    { auto t = s; t.prime += 2; refused(t, "another number"); }
+    {   // a composite cannot be certified: 561 = 3 * 11 * 17 (Carmichael)
+        PrimeSubmission t; t.prime = 561; t.witness = 2; t.factors = {2, 5}; refused(t, "a Carmichael number");
+    }
+    {   // an unused step
+        auto t = s; PrattStep extra; extra.prime = 65537; extra.witness = 3; extra.factors = {2};
+        t.steps.push_back(extra); refused(t, "an unused step");
+    }
+    // The incremental tree equals the reference tree for every size, after appends, sets and truncations.
+    IncrementalMerkle tree;
+    std::vector<Hash256> leaves;
+    auto leaf = [](std::uint64_t i) { Bytes b(8); for (int k = 0; k < 8; ++k) b[k] = static_cast<std::uint8_t>(i >> (8 * k)); return merkleLeafHash(b); };
+    require(tree.root() == merkleRootOfLeafHashes({}), "empty tree");
+    for (std::uint64_t i = 0; i < 300; ++i) {
+        tree.set(i, leaf(i)); leaves.push_back(leaf(i));
+        require(tree.root() == merkleRootOfLeafHashes(leaves), "append " + std::to_string(i));
+    }
+    for (std::uint64_t i = 0; i < 300; i += 7) {
+        tree.set(i, leaf(1000 + i)); leaves[i] = leaf(1000 + i);
+        require(tree.root() == merkleRootOfLeafHashes(leaves), "set " + std::to_string(i));
+    }
+    for (std::size_t n : {299u, 256u, 255u, 129u, 5u, 1u}) {
+        tree.truncate(n); leaves.resize(n);
+        require(tree.root() == merkleRootOfLeafHashes(leaves), "truncate " + std::to_string(n));
+        tree.set(n, leaf(5000 + n)); leaves.push_back(leaf(5000 + n));
+        require(tree.root() == merkleRootOfLeafHashes(leaves), "append after truncate " + std::to_string(n));
+    }
+    std::cout << "certificates: Miller-Rabin, Pratt steps and refusals, incremental Merkle tree ok\n";
+}
+
 int main(int argc, char** argv) {
     try {
         const std::string mode = argc > 1 ? argv[1] : "engine";
@@ -2366,6 +2428,7 @@ int main(int argc, char** argv) {
         else if (mode == "keys") keysTests();
         else if (mode == "notes") notesTests();
         else if (mode == "banks") banksTests();
+        else if (mode == "certificates") certificateTests();
         else throw std::runtime_error("usage: primechain-next-tests codec|engine|transfers|persistence|parameters|chain|caps|memo [limit]");
         return 0;
     } catch (const std::exception& e) {

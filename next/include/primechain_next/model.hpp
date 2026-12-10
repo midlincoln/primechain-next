@@ -44,12 +44,29 @@ struct RangeSubmission {
 };
 
 // The closing prime of a block (D2, D5): p and a Pratt witness a.
+// D2 revised (testnet 2): a self-contained Pratt certificate. For a prime n >= 3: a witness a with
+// a^(n-1) = 1 and a^((n-1)/q) != 1 (mod n) for every distinct prime factor q of n - 1, the factors
+// listed ascending. Factors below kPrattSmall are checked by trial division; every larger factor has
+// its own step, listed with the submission by strictly decreasing prime (checkPratt, pratt.hpp).
+constexpr std::uint64_t kPrattSmall = 1u << 16;
+constexpr std::size_t kMaxPrattSteps = 64;
+constexpr std::size_t kMaxPrattFactors = 64;
+
+struct PrattStep {
+    Integer prime;
+    Integer witness;
+    std::vector<Integer> factors;  // distinct prime factors of prime - 1, ascending
+    bool operator==(const PrattStep&) const = default;
+};
+
 struct PrimeSubmission {
     std::uint64_t version{kVersion1};
     std::string network_id;
     Hash256 anchor{};
     Integer prime;
     Integer witness;
+    std::vector<Integer> factors;   // distinct prime factors of prime - 1, ascending
+    std::vector<PrattStep> steps;   // certificates of the factors >= kPrattSmall (and theirs), decreasing
     Address provider;
     Bytes public_key;
     Bytes signature;
@@ -63,12 +80,14 @@ struct KeyRecord {
 };
 
 // The accepted closing prime, as stored in a block. The miner's signature is journal data: the
-// block keeps the evidence (p, witness), the attribution and the hash of the full signed
+// block keeps the evidence (p and its Pratt certificate), the attribution and the hash of the full signed
 // submission, so an archived signature can always be matched against it.
 struct AcceptedPrime {
     std::uint64_t version{kVersion1};
     Integer prime;
     Integer witness;
+    std::vector<Integer> factors;   // the Pratt certificate, as in PrimeSubmission
+    std::vector<PrattStep> steps;
     Address provider;
     Hash256 submission_hash{};
 };

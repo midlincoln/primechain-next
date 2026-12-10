@@ -54,6 +54,7 @@ add_library(primechain_next_shared
     next/src/notes.cpp
     next/src/banks.cpp
     next/src/mining.cpp
+    next/src/pratt.cpp
 )
 # T1b: hybrid keys call ML-DSA-65 key generation from a seed directly.
 set_source_files_properties(next/src/keys.cpp next/src/crypto.cpp PROPERTIES COMPILE_DEFINITIONS MLD_CONFIG_PARAMETER_SET=65)
@@ -102,6 +103,7 @@ add_test(NAME next_persistence COMMAND primechain-next-tests persistence)
 add_test(NAME next_parameters COMMAND primechain-next-tests parameters)
 add_test(NAME next_generated_chain COMMAND primechain-next-tests chain 20000)
 add_test(NAME next_memo COMMAND primechain-next-tests memo)
+add_test(NAME next_certificates COMMAND primechain-next-tests certificates)
 set_tests_properties(next_engine_rules next_transfers next_persistence next_parameters next_generated_chain next_memo next_keys PROPERTIES TIMEOUT 600)
 add_executable(primechain-next-rings-tests next/tests/rings_tests.cpp)
 set_target_properties(primechain-next-rings-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

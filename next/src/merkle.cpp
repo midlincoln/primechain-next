@@ -2,6 +2,8 @@
 
 #include "primechain_next/crypto.hpp"
 
+#include <stdexcept>
+
 namespace primechain::next {
 namespace {
 
@@ -56,6 +58,44 @@ Hash256 merkleRootOfLeafHashes(const std::vector<Hash256>& leaf_hashes) {
 Hash256 merkleRoot(const std::vector<Bytes>& leaves) {
     if (leaves.empty()) return tagged(0x02, {});
     return subtree(leaves, 0, leaves.size());
+}
+
+void IncrementalMerkle::updateFrom(std::size_t i) {
+    for (std::size_t l = 0; levels_[l].size() > 1; ++l) {
+        const std::size_t parents = (levels_[l].size() + 1) / 2;
+        if (levels_.size() == l + 1) levels_.emplace_back();
+        levels_[l + 1].resize(parents);
+        const std::size_t p = i / 2;
+        const auto& level = levels_[l];
+        levels_[l + 1][p] = 2 * p + 1 < level.size() ? node(level[2 * p], level[2 * p + 1]) : level[2 * p];
+        i = p;
+    }
+    // Drop levels above the top (after a truncation the tree may be lower).
+    std::size_t top = 0;
+    while (levels_[top].size() > 1) ++top;
+    levels_.resize(top + 1);
+}
+
+void IncrementalMerkle::set(std::size_t i, const Hash256& leaf_hash) {
+    if (i > size()) throw std::logic_error("IncrementalMerkle: leaf index past the end");
+    if (levels_.empty()) levels_.emplace_back();
+    if (i == levels_[0].size()) levels_[0].push_back(leaf_hash);
+    else levels_[0][i] = leaf_hash;
+    updateFrom(i);
+}
+
+void IncrementalMerkle::truncate(std::size_t n) {
+    if (n >= size()) return;
+    if (n == 0) { levels_.clear(); return; }
+    levels_[0].resize(n);
+    // The last leaf's path is the only one whose shape may change; shorter levels are resized on the way.
+    for (std::size_t l = 0; l + 1 < levels_.size(); ++l) levels_[l + 1].resize((levels_[l].size() + 1) / 2);
+    updateFrom(n - 1);
+}
+
+Hash256 IncrementalMerkle::root() const {
+    if (levels_.empty() || levels_[0].empty()) return tagged(0x02, {});
+    return levels_.back()[0];
 }
 
 }  // namespace primechain::next

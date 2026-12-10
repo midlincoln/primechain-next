@@ -3,6 +3,7 @@
 // docs/rings-design.md R2, R3, R5, R6.
 // Usage: primechain-next-ring-open-tests race|rules|payee|governance|persistence|cap (B3.8: parameter 66)
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/pratt.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
 
@@ -87,7 +88,7 @@ Block closeNext(Engine& e, const Miner& ranger, const Miner& finder) {
     s.network_id = e.policy().network_id;
     s.anchor = e.tip();
     s.prime = p;
-    s.witness = primitiveRoot(p);
+    require(pratt::certify(s), "pratt certificate");
     s.provider = finder.address;
     if (!e.hasKey(finder.address)) s.public_key = finder.key.public_key;
     s.signature = sign(finder, primeSigningPayload(s));

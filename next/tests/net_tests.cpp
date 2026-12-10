@@ -14,6 +14,7 @@
 #include "config.hpp"
 
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/pratt.hpp"
 #include "primechain_next/checkpoint.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/mining.hpp"
@@ -996,12 +997,7 @@ void stateTest() {
             s.network_id = policy.network_id;
             s.anchor = e.tip();
             s.prime = p;
-            for (std::uint64_t a = 2;; ++a) {  // a primitive root by brute force (p is small)
-                std::set<std::uint64_t> seen;
-                std::uint64_t x = 1;
-                for (std::uint64_t i = 1; i < p; ++i) seen.insert(x = x * a % p);
-                if (seen.size() == p - 1) { s.witness = a; break; }
-            }
+            pratt::certify(s);
             s.provider = provider;
             s.public_key = miner->public_key;
             s.signature = *crypto::signProtocolMessage(miner->secret_key, primeSigningPayload(s), error);
@@ -2471,6 +2467,7 @@ void catchupMaximalTest() {
     AcceptedPrime prime;
     prime.prime = 5;
     prime.witness = 2;
+    prime.factors = {2};
     prime.provider = "pcn1maximal";
     b.prime = prime;
     wire::BlocksChunk chunk;

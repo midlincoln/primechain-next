@@ -15,4 +15,22 @@ primechain::Hash256 merkleRoot(const std::vector<Bytes>& leaves);
 primechain::Hash256 merkleLeafHash(const Bytes& leaf);
 primechain::Hash256 merkleRootOfLeafHashes(const std::vector<primechain::Hash256>& leaf_hashes);
 
+
+// D21 (testnet 2): the same tree kept by levels, so setting or appending one leaf recomputes only its
+// path (about log2(n) hashes). The root always equals merkleRootOfLeafHashes(leaves): a last node
+// without a sibling is carried up unchanged, which is the RFC 6962 shape.
+class IncrementalMerkle {
+public:
+    std::size_t size() const { return levels_.empty() ? 0 : levels_[0].size(); }
+    // Sets leaf i (a leaf hash, H(0x00 || data)); i == size() appends.
+    void set(std::size_t i, const primechain::Hash256& leaf_hash);
+    void truncate(std::size_t n);  // keeps the first n leaves
+    primechain::Hash256 root() const;
+    void clear() { levels_.clear(); }
+
+private:
+    void updateFrom(std::size_t i);
+    std::vector<std::vector<primechain::Hash256>> levels_;
+};
+
 }  // namespace primechain::next

@@ -22,6 +22,7 @@
 #include "index.hpp"
 
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/pratt.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/query.hpp"
 
@@ -246,7 +247,7 @@ void mineBlock(World& w, std::size_t turn) {
     s.network_id = e.policy().network_id;
     s.anchor = e.tip();
     s.prime = p;
-    s.witness = primitiveRoot(p);
+    require(pratt::certify(s), "pratt certificate");
     s.provider = f.address;
     if (!e.hasKey(f.address)) s.public_key = f.key.public_key;
     s.signature = sign(f, primeSigningPayload(s));

@@ -1,5 +1,6 @@
 // A3.2 N3: small-number main-chain mining, shared by the reference miner and the dev miner.
 #include "primechain_next/mining.hpp"
+#include "primechain_next/pratt.hpp"
 
 #include "primechain_next/crypto.hpp"
 #include "primechain_next/keys.hpp"
@@ -16,7 +17,7 @@ std::uint64_t smallestFactor(std::uint64_t n) {
     return n;
 }
 
-bool isPrime(std::uint64_t n) { return n >= 2 && smallestFactor(n) == n; }
+bool isPrime(std::uint64_t n) { return pratt::isPrime64(n); }  // deterministic Miller-Rabin (exact for 64 bits)
 
 std::uint64_t nextPrime(std::uint64_t n) {
     do ++n;
@@ -59,7 +60,7 @@ std::optional<Work> nextWork(const ChainView& view, const Bytes& public_key, con
         s.network_id = view.network_id;
         s.anchor = view.tip;
         s.prime = p;
-        s.witness = primitiveRoot(p);
+        if (!pratt::certify(s)) { error = "no Pratt certificate for " + std::to_string(p); return std::nullopt; }
         s.provider = provider;
         s.public_key = public_key;
         auto sig = signWithKey(secret_key, primeSigningPayload(s), error);

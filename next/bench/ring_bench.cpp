@@ -25,6 +25,7 @@
 // checkPrimeValue, applyDecidedPrime). Generator search and signing are the miners' work and are
 // not counted in the node's times.
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/pratt.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
 #include "quadratic_fields.hpp"
@@ -451,7 +452,7 @@ private:
         PrimeSubmission s;
         s.network_id = e().policy().network_id;
         s.prime = Integer(static_cast<unsigned long>(p));
-        s.witness = Integer(static_cast<unsigned long>(primitiveRoot(p)));
+        pratt::certify(s);
         s.provider = m.address;
         if (!e().hasKey(m.address)) s.public_key = m.key.public_key;
         auto t = Clock::now();

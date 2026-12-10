@@ -6,6 +6,7 @@
 #include "primechain_next/consensus_messages.hpp"
 #include "primechain_next/journal.hpp"
 #include "primechain_next/model.hpp"
+#include "primechain_next/merkle.hpp"
 #include "primechain_next/banks.hpp"
 #include "primechain_next/notes.hpp"
 #include "primechain_next/parameters.hpp"
@@ -21,6 +22,9 @@
 #include <vector>
 
 namespace primechain::next {
+
+// Testnet 2: snapshots without the divisor map (D2 revised) and with the asset tree's order (D21).
+constexpr std::uint64_t kSnapshotVersion = 2;
 
 struct Policy {
     std::string network_id{"primechain-next-dev"};
@@ -311,7 +315,8 @@ private:
 
     bool checkSigned(const Bytes& payload, const Address& provider, const Bytes& key, const Bytes& signature,
                      std::string& error) const;
-    bool checkPrimeArithmetic(const Integer& prime, const Integer& witness, std::string& error) const;
+    bool checkPrimeArithmetic(const Integer& prime, const Integer& witness, const std::vector<Integer>& factors,
+                              const std::vector<PrattStep>& steps, std::string& error) const;
     bool checkTransferForm(const Transfer& t, std::string& error) const;
     bool applyTransfer(const Transfer& t, std::string& error);  // state checks, then apply
     bool registerKey(const Address& address, const Bytes& key, std::string& error);
@@ -415,7 +420,6 @@ private:
     bool applyBlock(const Block& block, std::string& error);  // one verified replay step
     bool checkDivisors(const Integer& start, const Integer& end, const std::vector<Integer>& divisors,
                        std::string& error) const;
-    bool distinctPrimeFactors(const Integer& n, std::vector<Integer>& out, std::string& error) const;
     void applyAccepted(const AcceptedRange& range);
     void distributePools();
     void refreshAssetHash(const Integer& asset);
@@ -458,14 +462,6 @@ private:
     Hash256 genesis_digest_{};
     std::uint64_t arrivals_{0};
     std::set<Integer> primes_;
-    // composite -> recorded divisor. Shared between copies and copied on the first write (B3.7): the
-    // dry runs (scratch()) never write it, so they no longer copy a map that grows with the frontier.
-    using DivisorMap = std::map<Integer, Integer>;
-    std::shared_ptr<DivisorMap> divisors_ = std::make_shared<DivisorMap>();
-    DivisorMap& divisorsForWrite() {
-        if (divisors_.use_count() > 1) divisors_ = std::make_shared<DivisorMap>(*divisors_);
-        return *divisors_;
-    }
     AssetLedger ledger_;                                      // balances with history, fee pool (B3.3)
     RingRegistry registry_;                                   // ring records and open commits (B3.4)
     std::vector<RingOutcome> ring_outcomes_;                  // of the block being sealed (not state)
@@ -489,7 +485,17 @@ private:
     std::vector<BalanceChange> changes_;                      // T1a: of height changes_height_ (not state)
     std::uint64_t changes_height_{0};
     std::map<std::pair<AssetId, Address>, Amount> changes_before_;
-    std::map<Integer, Hash256> asset_hashes_;
+    // D21: per main-chain asset its digest and its leaf index in asset_tree_ (the assets in increasing
+    // order); the tree is brought up to date from asset_dirty_ when the state root is asked for.
+    struct AssetEntry {
+        Hash256 hash{};
+        std::uint64_t index{0};
+        bool operator==(const AssetEntry&) const = default;
+    };
+    std::map<Integer, AssetEntry> asset_hashes_;
+    mutable IncrementalMerkle asset_tree_;
+    mutable std::vector<Integer> asset_dirty_;
+    void syncAssetTree() const;
     std::map<AssetId, Hash256> ring_asset_hashes_;            // B3.5: ring primes moved by transfers
     std::map<Address, Bytes> keys_;                           // address -> public key (registered once)
     std::map<Address, std::uint64_t> nonces_;                 // sender -> last used nonce
@@ -512,7 +518,9 @@ private:
         std::set<Integer> primes;
         AssetLedger ledger;
         RingRegistry registry;
-        std::map<Integer, Hash256> asset_hashes;
+        std::map<Integer, AssetEntry> asset_hashes;
+        IncrementalMerkle asset_tree;
+        std::vector<Integer> asset_dirty;
         std::map<AssetId, Hash256> ring_asset_hashes;
         std::map<Address, Bytes> keys;
         std::map<Address, std::uint64_t> nonces;
@@ -523,15 +531,10 @@ private:
     void swapHeavy(Heavy& h);
     struct Undo {  // the engine's own heavy maps (the ledger and the registry keep their own journals)
         SetUndo<std::set<Integer>> primes;
-        MapUndo<std::map<Integer, Hash256>> asset_hashes;
+        MapUndo<std::map<Integer, AssetEntry>> asset_hashes;
         MapUndo<std::map<AssetId, Hash256>> ring_asset_hashes;
         MapUndo<std::map<Address, Bytes>> keys;
         MapUndo<std::map<Address, std::uint64_t>> nonces;
-        // A3.2 N4: a dry run that applies ranges (a fetched block) inserts into the divisor map in place and
-        // erases those keys afterwards, instead of copying the map (which grows with the frontier) on the
-        // first write. Only when the dry run's savepoint is the map's only other owner.
-        bool divisors_active{false};
-        std::vector<Integer> divisors_added;
     };
     Undo undo_;
     bool copy_dry_runs_{false};

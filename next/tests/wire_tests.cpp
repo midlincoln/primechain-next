@@ -160,6 +160,7 @@ PrimeSubmission makePrime(const World& w) {
     p.anchor = hashOf(1);
     p.prime = 97;
     p.witness = 5;
+    p.factors = {2, 3};
     p.provider = w.miner.address;
     p.public_key = w.miner.pair.public_key;
     p.signature = sign(w.miner, primeSigningPayload(p));
@@ -424,7 +425,7 @@ Block makeBlock(const World& w, std::uint64_t height) {
     b.new_keys = {{w.miner.address, w.miner.pair.public_key}};
     b.transfers = {makeTransfer(w, false)};
     b.governance = {makeGovernance(w, false)};
-    b.prime = AcceptedPrime{kVersion1, Integer(97), Integer(5), w.miner.address, hashOf(12)};
+    b.prime = AcceptedPrime{kVersion1, Integer(97), Integer(5), {Integer(2), Integer(3)}, {}, w.miner.address, hashOf(12)};
     b.ring_commits = {makeCommit(w)};
     b.ring_payees = {makePayee(w)};
     return b;

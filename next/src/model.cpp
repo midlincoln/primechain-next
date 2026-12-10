@@ -31,13 +31,46 @@ void writeRangeFields(Writer& w, const RangeSubmission& r) {
     w.bytes(r.public_key);
 }
 
+void writePratt(Writer& w, const Integer& witness, const std::vector<Integer>& factors,
+                 const std::vector<PrattStep>& steps) {
+    w.integer(witness);
+    w.varint(factors.size());
+    for (const auto& q : factors) w.integer(q);
+    w.varint(steps.size());
+    for (const auto& st : steps) {
+        w.integer(st.prime);
+        w.integer(st.witness);
+        w.varint(st.factors.size());
+        for (const auto& q : st.factors) w.integer(q);
+    }
+}
+
+bool readFactorList(Reader& r, std::vector<Integer>& out) {
+    std::uint64_t count = 0;
+    if (!r.varint(count) || count > kMaxPrattFactors || count > r.remaining()) return false;
+    out.resize(count);
+    for (auto& q : out) if (!r.integer(q)) return false;
+    return true;
+}
+
+bool readPratt(Reader& r, Integer& witness, std::vector<Integer>& factors, std::vector<PrattStep>& steps) {
+    std::uint64_t count = 0;
+    if (!r.integer(witness) || !readFactorList(r, factors) || !r.varint(count) || count > kMaxPrattSteps ||
+        count > r.remaining())
+        return false;
+    steps.resize(count);
+    for (auto& st : steps)
+        if (!r.integer(st.prime) || !r.integer(st.witness) || !readFactorList(r, st.factors)) return false;
+    return true;
+}
+
 void writePrimeFields(Writer& w, const PrimeSubmission& p) {
     w.varint(kPrimeTag);
     w.varint(p.version);
     w.text(p.network_id);
     w.hash(p.anchor);
     w.integer(p.prime);
-    w.integer(p.witness);
+    writePratt(w, p.witness, p.factors, p.steps);
     w.text(p.provider);
     w.bytes(p.public_key);
 }
@@ -223,8 +256,9 @@ bool readRange(Reader& r, RangeSubmission& out, const Limits& l, bool with_signa
 
 bool readPrime(Reader& r, PrimeSubmission& out, const Limits& l) {
     return expectTag(r, kPrimeTag, out.version) && r.text(out.network_id, l.max_text) && r.hash(out.anchor) &&
-           r.integer(out.prime) && r.integer(out.witness) && r.text(out.provider, l.max_text) &&
-           r.bytes(out.public_key, l.max_key_bytes) && r.bytes(out.signature, l.max_signature_bytes);
+           r.integer(out.prime) && readPratt(r, out.witness, out.factors, out.steps) &&
+           r.text(out.provider, l.max_text) && r.bytes(out.public_key, l.max_key_bytes) &&
+           r.bytes(out.signature, l.max_signature_bytes);
 }
 
 bool readAccepted(Reader& r, AcceptedRange& out, const Limits& l) {
@@ -286,8 +320,9 @@ bool readValidator(Reader& r, ValidatorRecord& v, const Limits& l) {
 }
 
 bool readAcceptedPrime(Reader& r, AcceptedPrime& out, const Limits& l) {
-    return expectTag(r, kAcceptedPrimeTag, out.version) && r.integer(out.prime) && r.integer(out.witness) &&
-           r.text(out.provider, l.max_text) && r.hash(out.submission_hash);
+    return expectTag(r, kAcceptedPrimeTag, out.version) && r.integer(out.prime) &&
+           readPratt(r, out.witness, out.factors, out.steps) && r.text(out.provider, l.max_text) &&
+           r.hash(out.submission_hash);
 }
 
 bool readKey(Reader& r, KeyRecord& out, const Limits& l) {
@@ -523,7 +558,7 @@ Bytes encode(const AcceptedPrime& prime) {
     w.varint(kAcceptedPrimeTag);
     w.varint(prime.version);
     w.integer(prime.prime);
-    w.integer(prime.witness);
+    writePratt(w, prime.witness, prime.factors, prime.steps);
     w.text(prime.provider);
     w.hash(prime.submission_hash);
     return w.data();
