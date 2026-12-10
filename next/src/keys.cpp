@@ -1,7 +1,7 @@
 #include "primechain_next/keys.hpp"
 
 #include "mldsa_native.h"
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/merkle.hpp"
 

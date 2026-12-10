@@ -24,7 +24,7 @@
 // block is closed (closeBlock, or with --hooks the consensus path buildPrimeContents,
 // checkPrimeValue, applyDecidedPrime). Generator search and signing are the miners' work and are
 // not counted in the node's times.
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
 #include "quadratic_fields.hpp"

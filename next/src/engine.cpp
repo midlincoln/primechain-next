@@ -1,6 +1,6 @@
 #include "primechain_next/engine.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
 

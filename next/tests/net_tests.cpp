@@ -13,7 +13,7 @@
 #include "client.hpp"
 #include "config.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/checkpoint.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/mining.hpp"

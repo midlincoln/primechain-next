@@ -1,7 +1,7 @@
 # PrimeChain Next
 
 PrimeChain Next is the successor design to the PrimeChain testnet
-([midlincoln/primechain](https://github.com/midlincoln/primechain), still running).
+([midlincoln/primechain](https://github.com/midlincoln/primechain), paused at height 43997 on 2026-12-08).
 It is in development: the mathematics and the core engine are taking shape, the economic
 design is being discussed, and nothing here is deployed.
 
@@ -49,8 +49,9 @@ economy: ring bonds, banks with reserves held by the validators, and a rule-base
 
 **Code:** [`next/`](next/README.md) is the engine (C++17, GMP, OpenSSL; MIT). Build with
 CMake from the repository root and run `ctest -R '^next_'`. `next/README.md` lists the
-modules and what each test covers. The rest of `src/`, `include/` and `tests/` is
-inherited v1 code, kept for reference and for porting.
+modules and what each test covers. This repository holds only Next code: the v1 code it
+was started from was removed on 2026-12-10 and lives on only in the v1 repository and in
+git history. Outside code: mldsa-native (`third_party/`, ML-DSA-65), OpenSSL and GMP.
 
 **Experiments** (`experiments/`, Python and PARI/GP, not engine code):
 
@@ -62,7 +63,7 @@ inherited v1 code, kept for reference and for porting.
 | `ring_issuance/`, `fed_rings/` | issuance rules, money supply and holder yield by rings accepted |
 | `cash_cycle/` | the cash note cycle |
 | `ceremony/` | a toy isogeny ceremony on small primes |
-| `prime_blocks/` | early size, replay and coordination experiments |
+| `prime_blocks/` | notes of the early size, replay and coordination experiments; two consensus model tests |
 
 **Settled and moving.** The mathematics (certificates, ring math, test vectors) and the
 main-chain engine are the settled part and the best place to review. The monetary
@@ -77,9 +78,10 @@ documents and experiments is not chosen yet, so please ask before contributing t
 
 ## Relation to the v1 testnet
 
-The v1 testnet keeps running while Next is developed. Next uses separate ports
-(9339–9341 instead of 8339–8341), data directories and services, and shares no chain
-data, wallets or keys with v1; see
+The v1 testnet was paused at height 43997 on 2026-12-08, its data kept, and Next's first
+testnet (`pcnext-testnet-1`) runs on the same three servers. Next uses its own ports
+(9339–9341 instead of 8339–8341), data directories and services, and shares no code,
+chain data, wallets or keys with v1; see
 [dual-chain-deployment.md](docs/dual-chain-deployment.md). If Next becomes the public
 chain, v1 holder balances are meant to carry over through a published snapshot or swap;
 the details (height, eligible balances, reserves, procedure) will be published before

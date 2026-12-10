@@ -8,7 +8,7 @@
 // main-chain primes only (transfer version 1); ring primes need version 2 and come later.
 #include "client.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/codec.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/keyfile.hpp"

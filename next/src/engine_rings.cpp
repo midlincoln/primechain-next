@@ -29,7 +29,7 @@
 //    a forfeited one and a loser free their place. Commits of one block count in block order.
 #include "primechain_next/engine.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/merkle.hpp"
 
 #include <set>

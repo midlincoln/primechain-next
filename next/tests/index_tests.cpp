@@ -21,7 +21,7 @@
 // val1 pause (test 2's second half; the engine's report is checked against the ledger at every height there).
 #include "index.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/query.hpp"
 

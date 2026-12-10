@@ -2,7 +2,7 @@
 // the registry), with restart and replay. Specification: docs/ring-records.md section 2,
 // docs/rings-design.md R2, R3, R5, R6.
 // Usage: primechain-next-ring-open-tests race|rules|payee|governance|persistence|cap (B3.8: parameter 66)
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
 

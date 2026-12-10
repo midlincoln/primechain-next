@@ -2,7 +2,7 @@
 // consensus.cpp unchanged (A3.2 N1), with the decoders the wire format needs.
 #include "primechain_next/consensus_messages.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/codec.hpp"
 #include "primechain_next/merkle.hpp"

@@ -9,7 +9,7 @@
 //     in bytes; the unit has the same size as the generator (the worst case for a real ring)
 //  V  verifyCertificate of each certificate of the vectors (the reveal's main cost), with its size
 // Times are CPU times of this thread (CLOCK_THREAD_CPUTIME_ID), medians of R repetitions.
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/rings.hpp"
 #include "quadratic_fields.hpp"

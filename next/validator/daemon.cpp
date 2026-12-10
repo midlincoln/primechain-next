@@ -30,7 +30,7 @@
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/keys.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/durable_file.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/mining.hpp"

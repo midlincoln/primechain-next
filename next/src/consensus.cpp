@@ -1,6 +1,6 @@
 #include "primechain_next/consensus.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/codec.hpp"
 #include "primechain_next/merkle.hpp"
 

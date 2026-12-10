@@ -1,7 +1,7 @@
 // A3.2 N2: the validator program's files. See config.hpp and docs/validator-program.md.
 #include "config.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/merkle.hpp"
 

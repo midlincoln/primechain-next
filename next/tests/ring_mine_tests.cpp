@@ -4,7 +4,7 @@
 // docs/protocol-parameters.md (rule A4, parameter 65). Reference model and vectors:
 // experiments/ring_issuance/a4_rows.py -> a4_vectors.txt.
 // Usage: primechain-next-ring-mine-tests rows|compete|issuance|persistence|pause|dryrun|budget <a4_vectors.txt>
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/merkle.hpp"
 

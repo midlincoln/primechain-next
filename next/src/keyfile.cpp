@@ -1,7 +1,7 @@
 // A3.2 N3: key files and helpers shared by the validator, miner and wallet. See keyfile.hpp.
 #include "primechain_next/keyfile.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/merkle.hpp"
 
 #include <algorithm>

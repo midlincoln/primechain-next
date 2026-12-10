@@ -1,6 +1,6 @@
 // Tests for PrimeChain Next A2.1: codec, number types, engine rules (D1-D14), replay.
 // Usage: primechain-next-tests codec|engine|chain [limit]
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/keys.hpp"

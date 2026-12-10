@@ -8,7 +8,7 @@
 // not in it yet.
 #include "client.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/mining.hpp"

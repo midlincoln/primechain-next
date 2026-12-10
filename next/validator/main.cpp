@@ -4,7 +4,7 @@
 #include "daemon.hpp"
 #include "index.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/keys.hpp"
 

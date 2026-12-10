@@ -1,7 +1,7 @@
 // A3.2 N3: small-number main-chain mining, shared by the reference miner and the dev miner.
 #include "primechain_next/mining.hpp"
 
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/keys.hpp"
 
 #include <algorithm>

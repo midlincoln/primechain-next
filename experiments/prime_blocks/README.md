@@ -1,5 +1,12 @@
 # Offline prime-block experiment
 
+> **Removed 2026-12-10.** The C++ programs of these early experiments were built on the v1 code
+> (its node, records and storage), which is no longer in this repository. Their notes stay here as
+> the record of the design steps that led to `next/`; the code is in git history (before the
+> v1 clean-up commit). Only the two consensus model tests (`round_change_model_tests.cpp`,
+> `two_phase_model_tests.cpp`), which use no v1 code, are still built (`-DPRIMECHAIN_BUILD_EXPERIMENTS=ON`).
+
+
 This is an opt-in, bounded experiment, not a new consensus implementation.
 It does not read or alter the old chain and cannot be served by the node.
 

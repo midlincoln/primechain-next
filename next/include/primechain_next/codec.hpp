@@ -1,7 +1,7 @@
 #pragma once
 // Canonical, strict binary codec (D12/D14). Unsigned LEB128 varints (minimal form only),
 // length-prefixed minimal integers, length-prefixed byte strings, raw 32-byte hashes.
-#include "primechain/types.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/numbers.hpp"
 
 #include <cstddef>

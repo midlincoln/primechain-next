@@ -1,7 +1,7 @@
 // Tests for PrimeChain Next A3.1: the consensus core on a simulated network.
 // Usage: primechain-next-consensus-tests chain|crash|g2|partition|byzantine4|byzantine3|governance|retention|header|fuzz [n]
 //        | rings | rings_crash | rings_partition | rings_byzantine | rings_fuzz [n]   (B3.6: ring batches in consensus)
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/consensus.hpp"
 #include "primechain_next/merkle.hpp"
 

@@ -1,6 +1,6 @@
 #include "primechain_next/merkle.hpp"
 
-#include "primechain/crypto/hash.hpp"
+#include "primechain_next/crypto.hpp"
 
 namespace primechain::next {
 namespace {

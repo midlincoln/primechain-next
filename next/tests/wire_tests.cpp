@@ -2,7 +2,7 @@
 // Usage: primechain-next-wire-tests unit | refusals | alloc | fuzz [seconds]
 //
 // Links the shared library only (A3.2 rule 3): nothing here needs the validator's engine.
-#include "primechain/crypto/signature.hpp"
+#include "primechain_next/crypto.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/wire.hpp"
 
