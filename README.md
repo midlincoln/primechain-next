@@ -82,7 +82,17 @@ The v1 testnet was paused at height 43997 on 2026-12-08, its data kept, and Next
 testnet (`pcnext-testnet-1`) runs on the same three servers. Next uses its own ports
 (9339–9341 instead of 8339–8341), data directories and services, and shares no code,
 chain data, wallets or keys with v1; see
-[dual-chain-deployment.md](docs/dual-chain-deployment.md). If Next becomes the public
+[dual-chain-deployment.md](docs/dual-chain-deployment.md).
+
+**Testnet 2 (2026-12-10).** Testnet 1 ran for about three days (over 200,000 blocks, no
+safety faults) and showed that each validator's work per block grew with the chain. Testnet 2
+(`pcnext-testnet-2`) starts again from genesis with two protocol changes: closing primes carry
+a self-contained Pratt certificate (validators no longer keep every divisor in memory), and the
+state root is kept in an incremental Merkle tree (design D2 revised and D21 in
+[main-chain-design.md](docs/main-chain-design.md)). On a 60,000-block test chain the time
+per block stayed flat at about 10 ms (it was 76 ms and rising at 50,000 blocks) and memory
+grows about 1 KB per block instead of 2.6 KB. Testnet-1 coins were test coins and do not carry
+over; its data is kept on the servers. If Next becomes the public
 chain, v1 holder balances are meant to carry over through a published snapshot or swap;
 the details (height, eligible balances, reserves, procedure) will be published before
 any migration.
