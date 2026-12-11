@@ -92,7 +92,15 @@ state root is kept in an incremental Merkle tree (design D2 revised and D21 in
 [main-chain-design.md](docs/main-chain-design.md)). On a 60,000-block test chain the time
 per block stayed flat at about 10 ms (it was 76 ms and rising at 50,000 blocks) and memory
 grows about 1 KB per block instead of 2.6 KB. Testnet-1 coins were test coins and do not carry
-over; its data is kept on the servers. If Next becomes the public
+over; its data is kept on the servers.
+
+**Testnet 3 (2026-12-11).** Testnet 2 ran about a day (36,157 blocks, no safety faults).
+Testnet 3 (`pcnext-testnet-3`) starts again from genesis with the validator state moved to
+disk: balances, fee pools, the prime list and accounts are kept in an LMDB state store,
+committed with every block, and the state root is built from four append-only Merkle trees
+([state-store-design.md](docs/state-store-design.md)). A validator restarts without
+replaying the chain, and its own memory no longer grows with the number of holders. Test
+coins from testnets 1 and 2 do not carry over. If Next becomes the public
 chain, v1 holder balances are meant to carry over through a published snapshot or swap;
 the details (height, eligible balances, reserves, procedure) will be published before
 any migration.

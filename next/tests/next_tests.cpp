@@ -916,12 +916,13 @@ void longRun(const std::string& dir, std::uint64_t target, std::uint64_t every) 
     while (e->height() < target) {
         mineOne(*e, miners);
         const std::uint64_t h = e->height();
-        if (h > 60) {  // a transfer: a random asset the miner holds, to three receivers (a new one every 10th block)
+        if (h > 60 && !std::getenv("LONGRUN_NO_TRANSFERS")) {  // a transfer: a random asset the miner holds, to three receivers (a new one every 10th block)
             const Miner& from = miners[h % 2];
-            if (h % 10 == 0 || receivers.size() < 3) receivers.push_back(newMiner().address);
+            const bool fixed = std::getenv("LONGRUN_FIXED") != nullptr;  // same asset and receivers: no new keys
+            if ((!fixed && h % 10 == 0) || receivers.size() < 3) receivers.push_back(newMiner().address);
             const std::uint64_t frontier = e->chainFrontier().get_ui();
             for (int tries = 0; tries < 8; ++tries) {
-                const Integer asset(nextPrime(5 + rng() % (frontier - 5)));
+                const Integer asset(fixed ? Integer(5) : Integer(nextPrime(5 + rng() % (frontier - 5))));
                 if (asset > frontier || e->balance(from.address, asset) < Amount(100)) continue;
                 std::vector<TransferOutput> outs;
                 for (int k = 0; k < 3; ++k) outs.push_back({asset, Amount(1 + rng() % 20), receivers[rng() % receivers.size()]});
