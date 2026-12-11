@@ -11,8 +11,37 @@ fee pools and payout marks. It is derived from the blocks, rebuilt from them if 
 every block against the state root in the agreed header. It lives in an LMDB database in the
 validator's data directory and replaces the snapshot file.
 
-**Not changed:** the protocol, the block format, the state root, the wire format, the wallet
-and miner. Testnet 2 upgrades in place; no reset.
+**Protocol change (revised 2026-12-11):** the state root still hashed every account (key and
+nonce) and every moved ring prime in full each block, and each prime's leaf was a hash over
+**all** of that prime's holders, so one popular prime made every move of it cost as much as its
+number of holders. Every part of the root now costs only what changed. Three append-only
+Merkle trees (the RFC 6962 shape of D21; leaf = H(0x00 || fields)):
+
+- **balances tree:** one leaf per (asset, holder) pair, appended when the pair first gets a
+  balance; fields: asset id, address, its R13 entries (block, net). A pair whose balance goes
+  back to zero keeps its leaf with no entries (removing leaves would renumber the rest).
+  Covers main and ring primes alike.
+- **pools tree:** one leaf per asset that has ever had a fee pool; fields: asset id, amount
+  (zero after a payout).
+- **accounts tree:** one leaf per registered account; fields: address, sha3(public key), nonce.
+
+Leaf order is the order of first appearance in the blocks, the same on every validator.
+Updating a leaf, or appending one, costs about log₂(n) hashes. The per-prime asset tree of D21
+and the separate ring-asset list are no longer needed: which primes exist is already fixed by
+the block headers. The **state root** = sha3 of: the tag, height, both frontiers, the
+validator-set digest (cached), (count, root) of each of the three trees, the governance digest,
+and the finance root. (A sorted tree would allow proofs that an address holds nothing; not
+needed now.) Testnets are disposable, so this ships as a new testnet from a new genesis.
+
+Growth to watch: a leaf is never removed, so the balances tree grows with every (asset,
+holder) pair ever paid, about 100 bytes on disk each. One transfer can create up to 1,000 new
+pairs (parameter 6) for one fee; fee by size (parameter 9) is the answer, part of the open fee
+and dust question.
+
+**Still hashed in full when they change:** notes and banks (the finance root). They grow with
+lending, not blocks; they are part of the "before lending" revisit of `memory-audit.md`.
+
+**Not changed:** the block format, the wire format, the wallet and miner.
 
 ## 2. Rules
 
@@ -35,14 +64,12 @@ and miner. Testnet 2 upgrades in place; no reset.
 | Database | Key | Value |
 |---|---|---|
 | `meta` | fixed names | format version, genesis digest, policy digest, height, tip hash, state root at that height |
-| `prime_by_index` | leaf index (8 bytes, big-endian) | prime, height, nominal issue, asset digest |
-| `index_by_prime` | prime (length-prefixed, big-endian) | leaf index |
-| `tree` | level (1 byte) + index (8 bytes) | node hash (levels above the leaves) |
-| `balances` | asset id + address | the (block, net) entries of R13 (usually one) |
-| `pools` | asset id | fee pool amount |
+| `primes` | prime (length-prefixed, big-endian: numeric order) | height, nominal issue |
+| `tree` | tree (1 byte) + level (1 byte) + index (8 bytes) | node hash (leaves and upper levels of the three trees) |
+| `balances` | asset id + address | leaf index, the (block, net) entries of R13 (usually one) |
+| `pools` | asset id | leaf index, fee pool amount |
 | `last_paid` | asset id | latest row block that paid holders |
-| `accounts` | address | public key, nonce |
-| `ring_assets` | asset id | ring asset digest |
+| `accounts` | address | leaf index, public key, nonce |
 
 `balances` is ordered by asset, then address, so "every holder of prime p" (needed by fee
 payouts, awards and wallet queries) is one range scan. Keys are at most ~120 bytes (LMDB limit:
@@ -106,9 +133,9 @@ would not be noticed until that record is used. Two guards:
 
 - **Start:** open the store; check `meta` (format, genesis, policy); replay the blocks after
   its height from the block file. An empty store is built by replaying from genesis.
-- **Upgrade of testnet 2:** validators are upgraded one at a time, never two down at once. The
-  first start builds the store from the blocks (measured replay speed: ~10 ms per block, so
-  about 10 minutes at 60,000 blocks). The old snapshot is no longer read.
+- **Testnet 3:** with the new state root this ships as a new testnet from a new genesis
+  (testnet 2's data is deleted). A store lost later is rebuilt by replaying the block file
+  (measured: ~10 ms per block).
 - **Map size:** a configuration setting (default 64 GB of address space; the file only grows as
   used), raised without rebuilding.
 - **LMDB itself:** a pinned copy in `third_party/lmdb/` with its license (OpenLDAP Public

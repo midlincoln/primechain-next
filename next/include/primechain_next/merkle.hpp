@@ -16,6 +16,10 @@ primechain::Hash256 merkleLeafHash(const Bytes& leaf);
 primechain::Hash256 merkleRootOfLeafHashes(const std::vector<primechain::Hash256>& leaf_hashes);
 
 
+// The tree's inner node H(0x01 || left || right) and the root of an empty tree H(0x02).
+primechain::Hash256 merkleNode(const primechain::Hash256& left, const primechain::Hash256& right);
+primechain::Hash256 merkleEmptyRoot();
+
 // D21 (testnet 2): the same tree kept by levels, so setting or appending one leaf recomputes only its
 // path (about log2(n) hashes). The root always equals merkleRootOfLeafHashes(leaves): a last node
 // without a sibling is carried up unchanged, which is the RFC 6962 shape.

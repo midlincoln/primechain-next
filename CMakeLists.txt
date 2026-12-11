@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.10)
 
-# PrimeChain Next. Everything is under next/; the only outside code is mldsa-native (third_party/)
-# for ML-DSA-65, OpenSSL (SHA3, Ed448, randomness) and GMP (integers).
+# PrimeChain Next. Everything is under next/; the only outside code is in third_party/: mldsa-native
+# (ML-DSA-65) and LMDB (the state store); plus OpenSSL (SHA3, Ed448, randomness) and GMP (integers).
 project(primechain_next
     VERSION 0.1.0
     LANGUAGES C CXX
@@ -23,6 +23,13 @@ target_compile_definitions(primechain_mldsa65 PRIVATE MLD_CONFIG_PARAMETER_SET=6
 target_include_directories(primechain_mldsa65 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mldsa-native/mldsa
 )
+
+# The state store's database (docs/state-store-design.md): a pinned copy of LMDB (OpenLDAP Public License 2.8).
+add_library(primechain_lmdb STATIC third_party/lmdb/mdb.c third_party/lmdb/midl.c)
+set_target_properties(primechain_lmdb PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+target_include_directories(primechain_lmdb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lmdb)
+find_package(Threads REQUIRED)
+target_link_libraries(primechain_lmdb PUBLIC Threads::Threads)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -73,9 +80,10 @@ add_library(primechain_next
     next/src/store.cpp
     next/src/consensus.cpp
     next/src/durable_file.cpp
+    next/src/state_store.cpp
 )
 set_target_properties(primechain_next PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-target_link_libraries(primechain_next PUBLIC primechain_next_shared)
+target_link_libraries(primechain_next PUBLIC primechain_next_shared primechain_lmdb)
 target_compile_options(primechain_next PRIVATE -Wall -Wextra -Wpedantic)
 # A3.2 N1: the wire format. The test links the shared library only, which shows that it stands
 # without the validator's code.
@@ -104,6 +112,11 @@ add_test(NAME next_parameters COMMAND primechain-next-tests parameters)
 add_test(NAME next_generated_chain COMMAND primechain-next-tests chain 20000)
 add_test(NAME next_memo COMMAND primechain-next-tests memo)
 add_test(NAME next_certificates COMMAND primechain-next-tests certificates)
+add_executable(primechain-next-state-tests next/tests/state_store_tests.cpp)
+set_target_properties(primechain-next-state-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(primechain-next-state-tests PRIVATE primechain_next)
+add_test(NAME next_state_store COMMAND primechain-next-state-tests unit)
+add_test(NAME next_state_crash COMMAND primechain-next-state-tests crash 200)
 set_tests_properties(next_engine_rules next_transfers next_persistence next_parameters next_generated_chain next_memo next_keys PROPERTIES TIMEOUT 600)
 add_executable(primechain-next-rings-tests next/tests/rings_tests.cpp)
 set_target_properties(primechain-next-rings-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

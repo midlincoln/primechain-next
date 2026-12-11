@@ -1,0 +1,106 @@
+#pragma once
+// The state store (docs/state-store-design.md): the validator's view of the chain at its latest block,
+// kept in tables of byte keys and values. Two backends hold the committed state: one in memory (tests,
+// in-memory engines, the reference) and one in LMDB (validators). A StateView puts layers of pending
+// changes on top: layer 0 is the open block, committed when the block is sealed; further layers are
+// pushed for dry runs and popped (discarded) afterwards. The store never defines anything: the engine
+// computes leaves and roots from values, so every backend gives the same state root.
+#include "primechain_next/model.hpp"
+
+#include <array>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace primechain::next::state {
+
+enum class Table : std::uint8_t {
+    Meta = 0,      // fixed names: format, genesis, height, tree sizes, the light state
+    Primes = 1,    // prime -> height, nominal issue
+    Tree = 2,      // tree id + level + index -> node hash
+    Balances = 3,  // asset id + address -> leaf index, R13 entries
+    Pools = 4,     // asset id -> leaf index, amount
+    LastPaid = 5,  // asset id -> latest row block that paid its holders
+    Accounts = 6,  // address -> leaf index, public key, nonce
+};
+constexpr std::size_t kTables = 7;
+
+// Calls f(key, value) for each key >= from that starts with prefix, in increasing byte order, until f
+// returns false.
+using ScanFn = std::function<bool(const Bytes& key, const Bytes& value)>;
+
+class Backend {
+public:
+    using Changes = std::map<std::pair<Table, Bytes>, std::optional<Bytes>>;  // nullopt: erase
+    virtual ~Backend() = default;
+    virtual std::optional<Bytes> get(Table t, const Bytes& key) const = 0;
+    virtual void scan(Table t, const Bytes& from, const Bytes& prefix, const ScanFn& f) const = 0;
+    // Applies all changes atomically and durably (LMDB: one synced write transaction). Throws on failure.
+    virtual void commit(const Changes& changes) = 0;
+    // A deep copy, or nullptr when the backend cannot be copied (LMDB).
+    virtual std::unique_ptr<Backend> clone() const = 0;
+};
+
+std::shared_ptr<Backend> memoryBackend();
+// The LMDB environment in directory `dir` (created if missing). map_size: the address space reserved
+// for the file (it grows as used, and the map is enlarged when full).
+std::shared_ptr<Backend> openLmdb(const std::string& dir, std::uint64_t map_size, std::string& error);
+
+class StateView {
+public:
+    StateView();                                     // a new, empty memory backend
+    explicit StateView(std::shared_ptr<Backend> backend);
+    // A copy of a view over a memory backend copies the backend: the two are independent. A copy of a
+    // view over LMDB shares the file read-only: it never commits (its changes stay in its layers), and
+    // it sees later commits of the original, so it must not outlive the step it was made for.
+    StateView(const StateView& o);
+    StateView& operator=(const StateView& o);
+    StateView(StateView&&) noexcept = default;
+    StateView& operator=(StateView&&) noexcept = default;
+
+    std::optional<Bytes> get(Table t, const Bytes& key) const;
+    void scan(Table t, const Bytes& from, const Bytes& prefix, const ScanFn& f) const;
+    void scanPrefix(Table t, const Bytes& prefix, const ScanFn& f) const { scan(t, prefix, prefix, f); }
+    void put(Table t, const Bytes& key, Bytes value);
+    void erase(Table t, const Bytes& key);
+
+    void push();  // a dry-run layer
+    void pop();   // discards the top layer (never layer 0)
+    std::size_t depth() const { return layers_.size(); }
+    // At depth 1 and owning the backend: writes layer 0 to the backend and empties it. Otherwise
+    // (a dry run, or a read-only copy): nothing; the changes stay in the layers.
+    void commit();
+    bool owns() const { return owns_; }
+    std::size_t pending() const;  // changes in all layers (for tests and measurements)
+
+private:
+    using Layer = std::map<std::pair<Table, Bytes>, std::optional<Bytes>>;
+    std::shared_ptr<Backend> backend_;
+    std::vector<Layer> layers_;
+    bool owns_{true};
+};
+
+// ---------------------------------------------------------------- key encodings (byte order = logical order)
+
+Bytes integerKey(const Integer& n);  // 1-byte length + big-endian magnitude: numeric order (n < 2^2040)
+void appendU64(Bytes& out, std::uint64_t v);  // big-endian
+std::uint64_t readU64(const Bytes& in, std::size_t at);
+
+// ---------------------------------------------------------------- append-only Merkle trees in the store
+
+enum class TreeId : std::uint8_t { Balances = 1, Pools = 2, Accounts = 3 };
+
+// The RFC 6962 tree of merkle.hpp (a last node without a sibling is carried up), kept by levels in
+// Table::Tree, with its leaf count in Table::Meta. The root equals merkleRootOfLeafHashes(leaves).
+std::uint64_t treeSize(const StateView& v, TreeId id);
+// Sets leaf i (a leaf hash); i == treeSize appends. Recomputes the path (about log2(n) hashes).
+void treeSet(StateView& v, TreeId id, std::uint64_t i, const Hash256& leaf_hash);
+Hash256 treeRoot(const StateView& v, TreeId id);
+std::optional<Hash256> treeLeaf(const StateView& v, TreeId id, std::uint64_t i);
+// Recomputes the root from the stored leaves alone (verify; O(n)).
+Hash256 treeRootFromLeaves(const StateView& v, TreeId id);
+
+}  // namespace primechain::next::state

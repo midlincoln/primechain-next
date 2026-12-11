@@ -50,6 +50,10 @@ Hash256 sha3(const Bytes& data) { return primechain::crypto::sha3_256(data); }
 
 Hash256 merkleLeafHash(const Bytes& leaf) { return tagged(0x00, leaf); }
 
+Hash256 merkleNode(const Hash256& left, const Hash256& right) { return node(left, right); }
+
+Hash256 merkleEmptyRoot() { return tagged(0x02, {}); }
+
 Hash256 merkleRootOfLeafHashes(const std::vector<Hash256>& leaf_hashes) {
     if (leaf_hashes.empty()) return tagged(0x02, {});
     return subtreeOfHashes(leaf_hashes, 0, leaf_hashes.size());
