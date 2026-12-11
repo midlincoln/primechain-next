@@ -18,6 +18,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <random>
+#include <malloc.h>
 #include <iterator>
 #include <thread>
 #include <csignal>
@@ -935,7 +936,8 @@ void longRun(const std::string& dir, std::uint64_t target, std::uint64_t every) 
             const double t1 = seconds();
             std::cout << "height " << h << " ms_per_block " << (h > h0 ? 1000.0 * (t1 - t0) / static_cast<double>(h - h0) : 0.0)
                       << " rss_anon_kb " << statusKiB("RssAnon:") << " rss_file_kb " << statusKiB("RssFile:") << " hwm_kb "
-                      << statusKiB("VmHWM:") << " blocks_mb " << bytesOf(dir + "/blocks.dat") / 1000000 << " state_mb "
+                      << statusKiB("VmHWM:") << " malloc_used_kb " << mallinfo2().uordblks / 1024 << " malloc_free_kb "
+                      << mallinfo2().fordblks / 1024 << " blocks_mb " << bytesOf(dir + "/blocks.dat") / 1000000 << " state_mb "
                       << bytesOf(dir + "/state/data.mdb") / 1000000 << " transfers " << sent << " refused " << refused
                       << " receivers " << receivers.size() << std::endl;
             t0 = t1;
