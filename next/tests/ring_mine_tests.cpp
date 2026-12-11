@@ -1677,7 +1677,7 @@ struct Twin {
 // proposer; they make a prime value invalid when put in by hand).
 std::vector<Transfer> randomTransfers(const Engine& e, const std::vector<const Miner*>& who, std::mt19937_64& rng, Transfer& bad) {
     std::vector<Transfer> out;
-    const auto assets = e.assets().movedAssets();
+    const auto assets = e.assets().assets();
     for (int k = 0; k < 2; ++k) {
         const Miner& from = *who[rng() % who.size()];
         const Miner& to = *who[rng() % who.size()];

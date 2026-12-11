@@ -1896,7 +1896,7 @@ wire::Account Daemon::accountOf(const Address& address) const {
     a.tip = e.tip();
     a.nonce = e.nonce(address);
     a.key_registered = e.hasKey(address);
-    for (const auto& x : e.assets().movedAssets()) {
+    for (const auto& x : e.assets().heldBy(address)) {  // state store: its holdings, not every asset
         const Amount owned = e.assets().owned(x, address);
         if (owned == Amount{}) continue;
         if (a.holdings.size() >= wire::kMaxHoldings) {

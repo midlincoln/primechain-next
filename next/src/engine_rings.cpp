@@ -42,13 +42,14 @@ namespace primechain::next {
 // primes up to its square root (<= F) decides. Exact, so no Pratt certificate is needed.
 bool Engine::chainPrime(const Integer& n) const {
     if (n < 2) return false;
-    if (n <= chain_frontier_) return primes_.count(n) != 0;
+    if (n <= chain_frontier_) return ledger_.isMainPrime(n);
     if (n > chain_frontier_ * chain_frontier_) return false;
-    for (const auto& q : primes_) {
-        if (q * q > n) return true;
-        if (mpz_divisible_p(n.get_mpz_t(), q.get_mpz_t()) != 0) return false;
-    }
-    return false;
+    bool prime = false;
+    ledger_.scanMainPrimes(Integer(2), [&](const Integer& q) {
+        if (q * q > n) { prime = true; return false; }
+        return mpz_divisible_p(n.get_mpz_t(), q.get_mpz_t()) == 0;
+    });
+    return prime;
 }
 
 // ---------------------------------------------------------------- RING_COMMIT
@@ -58,7 +59,7 @@ bool Engine::checkRingCommitForm(const RingCommit& c, std::string& error) const 
     if (c.network_id != policy_.network_id) { error = "wrong network"; return false; }
     if (c.discoverer.empty()) { error = "missing discoverer"; return false; }
     if (c.nonce == 0) { error = "nonces start at 1"; return false; }
-    if (!primes_.count(c.deposit_asset)) { error = "unknown deposit asset"; return false; }
+    if (!ledger_.isMainPrime(c.deposit_asset)) { error = "unknown deposit asset"; return false; }
     return checkSigned(ringCommitSigningPayload(c), c.discoverer, c.public_key, c.signature, error);
 }
 
@@ -129,7 +130,6 @@ bool Engine::applyRingCommit(const RingCommit& c, std::uint64_t index, std::stri
     open.deposit = c.deposit;
     open.expires_after = h + static_cast<std::uint64_t>(parameter(Param::RingRevealWindow));
     registry_.addCommit(std::move(open));
-    refreshAssetHash(c.deposit_asset);
     return true;
 }
 
@@ -232,10 +232,10 @@ bool Engine::applyRingReveal(const RingReveal& v, std::string& error) {
         // B3.8 (B3.7 problem 9): the chain's primes up to the first one above the Minkowski bound,
         // where the verifier stops, instead of a copy of every chain prime (exactly the same result).
         std::vector<Integer> primes;
-        for (const auto& q : primes_) {
+        ledger_.scanMainPrimes(Integer(2), [&](const Integer& q) {
             primes.push_back(q);
-            if (minkowskiBelow(cert.d, q)) break;
-        }
+            return !minkowskiBelow(cert.d, q);
+        });
         const PrimeOracle oracle = [this](const Integer& n) { return chainPrime(n); };
         if (!verifyCertificate(cert, chain_frontier_, primes, oracle, limits, why)) {
             why = "certificate: " + why;
@@ -245,7 +245,6 @@ bool Engine::applyRingReveal(const RingReveal& v, std::string& error) {
     }
     if (!why.empty()) {  // matched but invalid: the deposit goes to the fee pool, the commit is settled
         ledger_.creditPool(asset, c.deposit);
-        refreshAssetHash(c.deposit_asset);
         ring_outcomes_.push_back({RingOutcome::Kind::Forfeited, c.height, c.index, 0, why});
         registry_.eraseCommit(c.height, c.index);
         return true;
@@ -253,7 +252,6 @@ bool Engine::applyRingReveal(const RingReveal& v, std::string& error) {
     // Valid: the deposit is returned now, also if an earlier commit gets the ring.
     if (policy_.report_changes) noteChange(BalanceChange::Kind::RingRefund, c.discoverer, asset, false, c.deposit, sha3(encode(v)));
     ledger_.credit(asset, c.discoverer, c.deposit, h);
-    refreshAssetHash(c.deposit_asset);
     c.revealed = true;
     c.revealed_in = h;
     c.ring_id = quadraticRingId(cert.d);
@@ -290,7 +288,6 @@ void Engine::expireCommits() {
     for (const auto& [ch, ci] : expired) {
         const OpenCommit& c = *registry_.commit(ch, ci);
         ledger_.creditPool(AssetId::main(c.deposit_asset), c.deposit);
-        refreshAssetHash(c.deposit_asset);
         ring_outcomes_.push_back({RingOutcome::Kind::Expired, ch, ci, 0, {}});
         registry_.eraseCommit(ch, ci);
     }

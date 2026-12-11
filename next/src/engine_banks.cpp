@@ -31,7 +31,7 @@ bool Engine::checkMoneyForm(const std::vector<NoteMoney>& money, std::string& er
     for (std::size_t i = 0; i < money.size(); ++i) {
         if (i > 0 && !(money[i - 1].asset < money[i].asset)) { error = "money must be in strictly increasing asset order"; return false; }
         if (money[i].amount == Amount{}) { error = "empty amount"; return false; }
-        if (!primes_.count(money[i].asset)) { error = "unknown asset " + money[i].asset.get_str(); return false; }
+        if (!ledger_.isMainPrime(money[i].asset)) { error = "unknown asset " + money[i].asset.get_str(); return false; }
     }
     const auto total = moneySum(money);
     if (!total || (total->raw() >> 100)) { error = "amount overflow"; return false; }
@@ -44,7 +44,7 @@ bool Engine::checkBankForm(const BankTx& b, std::string& error) const {
     if (b.signer.empty()) { error = "missing signer"; return false; }
     if (b.nonce == 0) { error = "nonces start at 1"; return false; }
     if (b.fee < Amount::fromRaw(parameter(Param::MinFee))) { error = "fee below minimum"; return false; }
-    if (!primes_.count(b.fee_asset)) { error = "unknown fee asset"; return false; }
+    if (!ledger_.isMainPrime(b.fee_asset)) { error = "unknown fee asset"; return false; }
     if (b.name.size() > kMaxBankName) { error = "bank name too long"; return false; }
     if (!checkMoneyForm(b.money, error)) return false;
     if (b.kind != BankKind::Rate && b.rate != 0) { error = "only a rate change names a rate"; return false; }
@@ -464,7 +464,6 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         if (who != b.signer) pay(who, false);
     pay(b.signer, true);
     setNonce(b.signer, b.nonce);
-    for (const auto& x : touched) refreshAsset(x);
 
     // The bank table.
     finance_root_cache_.reset();
@@ -483,10 +482,7 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         Address operations;
         for (const auto& r : b.roles)
             if (r.role == BankRole::Operations) { operations = r.address; break; }
-        std::vector<AssetId> main_assets;
-        for (const auto& x : ledger_.movedAssets())
-            if (x.isMain()) main_assets.push_back(x);
-        bank.fed_shares = moveMain(operations, fedFundAddress(), paid_in, main_assets, item);  // it holds the capital
+        bank.fed_shares = moveMain(operations, fedFundAddress(), paid_in, item);  // it holds the capital
         banks_.banks.emplace(bank_id, std::move(bank));
         break;
     }
@@ -495,10 +491,7 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         const std::uint64_t rate = discountRate(banks_, parameter(Param::DiscountSpread), parameter(Param::DiscountFloor));
         const auto owed = b.amount.add(termInterest(b.amount, rate, term));
         banks_.loans.emplace(fedLoanId(b), FedLoan{b.bank, b.signer, owed ? *owed : Amount::max(), h + term, b.notes});
-        std::vector<AssetId> main_assets;
-        for (const auto& x : ledger_.movedAssets())
-            if (x.isMain()) main_assets.push_back(x);
-        moveMain(fedFundAddress(), b.signer, b.amount, main_assets, item);  // checked: the fund holds it
+        moveMain(fedFundAddress(), b.signer, b.amount, item);  // checked: the fund holds it
         break;
     }
     case BankKind::Repay:
@@ -643,20 +636,13 @@ void Engine::creditDeposits(const Transfer& t) {
         }
         const SpendRefusal r = ledger_.spend(out.receiver, {{x, share}}, {{x, reserve, share}}, x, Amount{}, height_ + 1);
         if (r != SpendRefusal::None) throw std::logic_error(std::string("ledger refused a reserve share: ") + refusalText(r));
-        refreshAsset(x);
     }
 }
 
 Amount Engine::mainHeld(const Address& a) const {
     Amount total;
-    for (const auto& x : ledger_.movedAssets())
-        if (x.isMain()) total = *total.add(ledger_.owned(x, a));  // bounded by the primes that exist
-    return total;
-}
-
-Amount Engine::mainHeld(const Address& a, const std::vector<AssetId>& main_assets) const {
-    Amount total;
-    for (const auto& x : main_assets) total = *total.add(ledger_.owned(x, a));
+    for (const auto& x : ledger_.heldBy(a))  // state store: the address's holdings, not every asset
+        if (x.isMain()) total = *total.add(ledger_.owned(x, a));
     return total;
 }
 
@@ -667,8 +653,10 @@ Amount Engine::reserveRequired(const Hash256& bank, const Amount& owed_redemptio
     return reserveShare(base ? *base : Amount::max(), parameter(Param::ReserveRatio));
 }
 
-Amount Engine::moveMain(const Address& from, const Address& to, const Amount& amount, const std::vector<AssetId>& assets,
-                        const Hash256& item) {
+Amount Engine::moveMain(const Address& from, const Address& to, const Amount& amount, const Hash256& item) {
+    std::vector<AssetId> assets;
+    for (const auto& x : ledger_.heldBy(from))
+        if (x.isMain()) assets.push_back(x);
     std::vector<std::pair<AssetId, Amount>> debits;
     std::vector<AssetLedger::Credit> credits;
     Amount left = amount;
@@ -689,7 +677,6 @@ Amount Engine::moveMain(const Address& from, const Address& to, const Amount& am
         }
     const SpendRefusal refused = ledger_.spend(from, debits, credits, debits.front().first, Amount{}, height_ + 1);
     if (refused != SpendRefusal::None) throw std::logic_error(std::string("ledger refused a protocol move: ") + refusalText(refused));
-    for (const auto& [x, a] : debits) refreshAsset(x);
     return *amount.sub(left);
 }
 
@@ -729,9 +716,6 @@ void Engine::settleOverdueRedemptions() {
     if (overdue.empty()) return;
     std::sort(overdue.begin(), overdue.end());
     finance_root_cache_.reset();
-    std::vector<AssetId> main_assets;
-    for (const auto& x : ledger_.movedAssets())
-        if (x.isMain()) main_assets.push_back(x);
     std::set<Hash256> touched_banks;
     for (const auto& [due, id] : overdue) {
         Redemption& r = banks_.redemptions.at(id);
@@ -747,7 +731,7 @@ void Engine::settleOverdueRedemptions() {
         Amount left = r.amount;
         for (const Address& from : sources) {
             if (left == Amount{}) break;
-            left = *left.sub(moveMain(from, r.payee, left, main_assets, id));
+            left = *left.sub(moveMain(from, r.payee, left, id));
         }
         if (left == Amount{}) banks_.redemptions.erase(id);
         else r.amount = left;
@@ -805,11 +789,8 @@ void Engine::bankStep() {
     const bool boundary = h % kBankPeriod == 0;
     std::optional<std::set<Address>> frozen_roles;  // built once, if a bank is checked
     std::map<Hash256, Amount> owed;                 // unpaid redemptions per bank, at a boundary
-    std::vector<AssetId> main_assets;
     if (boundary) {
         for (const auto& [rid, r] : banks_.redemptions) owed[r.bank] = *owed[r.bank].add(r.amount);
-        for (const auto& x : ledger_.movedAssets())
-            if (x.isMain()) main_assets.push_back(x);
     }
     for (auto& [id, bank] : banks_.banks) {
         // The first block it may take deposits in: after the founding, and parameter 84 on.
@@ -862,12 +843,12 @@ void Engine::bankStep() {
         if (!bank.active) continue;
         const auto o = owed.find(id);
         const Amount required = reserveRequired(id, o == owed.end() ? Amount{} : o->second);
-        Amount held = mainHeld(reserveAddress(id), main_assets);  // the list built once for this boundary
+        Amount held = mainHeld(reserveAddress(id));
         if (held < required) {
             const Address reserve = reserveAddress(id);
             for (const auto& role : bank.roles) {
                 if (role.role != BankRole::Operations || !(held < required)) continue;
-                held = *held.add(moveMain(role.address, reserve, *required.sub(held), main_assets, id));
+                held = *held.add(moveMain(role.address, reserve, *required.sub(held), id));
             }
         }
         const bool short_now = held < required;
@@ -996,7 +977,6 @@ void Engine::fxStep() {
         }
         const SpendRefusal refused = ledger_.spend(from, debits, credits, debits.front().first, Amount{}, h);
         if (refused != SpendRefusal::None) throw std::logic_error(std::string("ledger refused an FX release: ") + refusalText(refused));
-        for (const auto& [x, a] : debits) refreshAsset(x);
     }
 }
 

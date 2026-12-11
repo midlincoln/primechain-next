@@ -147,11 +147,14 @@ void viewTests() {
         compare(m, v, rng, "after growth");
         // Uncommitted changes are lost on reopen; committed ones are kept.
         v.put(Table::Meta, {1, 2, 3}, {4});
-        StateView copy = v;  // a read-only copy: never commits
-        require(!copy.owns(), "a copy of an LMDB view does not own the file");
+        StateView copy = v;  // an independent copy in memory
+        require(copy.owns() && copy.get(Table::Meta, {1, 2, 3}).has_value(), "the copy has the view's pending changes");
+        Model with_pending = m;  // the model plus the view's pending write
+        with_pending.put(Table::Meta, {1, 2, 3}, {4});
+        compare(with_pending, StateView(copy), rng, "copy of an LMDB view");  // committed and pending
         copy.put(Table::Meta, {7}, {7});
         copy.commit();
-        require(copy.get(Table::Meta, {7}).has_value() && copy.pending() > 0, "the copy keeps its changes in its layers");
+        require(copy.get(Table::Meta, {7}).has_value() && !v.get(Table::Meta, {7}), "the copy's commit stays in the copy");
         lmdb.reset();
         auto reopened = openLmdb(dir, 1 << 20, error);
         require(reopened != nullptr, "reopen: " + error);

@@ -66,14 +66,11 @@ SegmentLimits Engine::segmentLimitsAt(std::uint64_t h) const {
 }
 
 Integer Engine::nextChainPrime(const Integer& q) const {
-    const auto it = primes_.upper_bound(q);
-    return it == primes_.end() ? Integer(0) : *it;
+    return ledger_.nextMainPrime(q).value_or(Integer(0));
 }
 
 std::vector<Integer> Engine::chainPrimesFrom(const Integer& start, std::size_t n) const {
-    std::vector<Integer> out;
-    for (auto it = primes_.lower_bound(start); it != primes_.end() && out.size() < n; ++it) out.push_back(*it);
-    return out;
+    return ledger_.mainPrimesFrom(start, n);
 }
 
 // Consecutive complete segments of `ring` from `start` (R7, R9, R10, parameter 65).
@@ -122,7 +119,7 @@ bool Engine::checkRingWork(const RingWork& w, PendingWork& out, std::string& err
     if (const auto it = checked_works_.entries.find(hash);
         work_cache_on_ && it != checked_works_.entries.end() && it->second.limits == limits) {
         const RingEntry* ring = registry_.byId(w.ring_id);
-        if (ring && ring->number == it->second.ring && (!w.public_key.empty() || keys_.count(w.miner))) {
+        if (ring && ring->number == it->second.ring && (!w.public_key.empty() || hasKey(w.miner))) {
             out.work = w;
             out.hash = hash;
             out.ring = it->second.ring;

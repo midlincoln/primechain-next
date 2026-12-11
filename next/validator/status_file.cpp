@@ -84,7 +84,7 @@ std::string StatusTracker::json(const Engine& engine, const StatusInputs& in) co
     // The fee pool, per asset (the largest 20) and in total.
     std::vector<std::pair<std::string, Amount>> pool;
     Amount pool_total;
-    for (const auto& x : engine.assets().movedAssets())
+    for (const auto& x : engine.assets().openPools())
         if (const Amount a = engine.assets().pool(x); a != Amount{}) {
             pool_total = *pool_total.add(a);
             pool.emplace_back(x.isMain() ? "p" + x.q.get_str() : x.str(), a);

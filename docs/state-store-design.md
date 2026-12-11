@@ -70,6 +70,8 @@ lending, not blocks; they are part of the "before lending" revisit of `memory-au
 | `pools` | asset id | leaf index, fee pool amount |
 | `last_paid` | asset id | latest row block that paid holders |
 | `accounts` | address | leaf index, public key, nonce |
+| `pools_open` | asset id | (empty): pools with a nonzero amount, so an epoch payout does not scan every pool ever |
+| `holdings` | address + asset id | (empty): what an address holds, so wallet balances and the bank rules do not scan every asset |
 
 `balances` is ordered by asset, then address, so "every holder of prime p" (needed by fee
 payouts, awards and wallet queries) is one range scan. Keys are at most ~120 bytes (LMDB limit:

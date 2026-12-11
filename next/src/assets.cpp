@@ -89,6 +89,52 @@ Row rowFromRecord(std::uint64_t ring, const Integer& q, const RowIndex::Record& 
     return r;
 }
 
+// ---- state store records (docs/state-store-design.md, section 3)
+
+Bytes assetKey(const AssetId& x) {  // byte order = AssetId order (ring, q, i)
+    Bytes k;
+    state::appendU64(k, x.ring);
+    const Bytes q = state::integerKey(x.q);
+    k.insert(k.end(), q.begin(), q.end());
+    for (int s = 24; s >= 0; s -= 8) k.push_back(static_cast<std::uint8_t>(x.i >> s));
+    return k;
+}
+
+AssetId assetFromKey(const Bytes& k, std::size_t& at) {
+    AssetId x;
+    x.ring = state::readU64(k, at);
+    at += 8;
+    const std::size_t len = k.at(at);
+    mpz_import(x.q.get_mpz_t(), len, 1, 1, 1, 0, k.data() + at + 1);
+    at += 1 + len;
+    x.i = 0;
+    for (int j = 0; j < 4; ++j) x.i = (x.i << 8) | k.at(at + j);
+    at += 4;
+    return x;
+}
+
+Bytes balanceKey(const AssetId& x, const Address& a) {
+    Bytes k = assetKey(x);
+    k.insert(k.end(), a.begin(), a.end());
+    return k;
+}
+
+Bytes addressPrefix(const Address& a) {  // length-prefixed: no address is a prefix of another's key
+    if (a.size() > 255) throw std::invalid_argument("address too long");
+    Bytes k{static_cast<std::uint8_t>(a.size())};
+    k.insert(k.end(), a.begin(), a.end());
+    return k;
+}
+
+Bytes holdingKey(const Address& a, const AssetId& x) {
+    Bytes k = addressPrefix(a);
+    const Bytes ak = assetKey(x);
+    k.insert(k.end(), ak.begin(), ak.end());
+    return k;
+}
+
+constexpr std::size_t kMaxInt = 4096;  // integers in stored records (ring q values are main-chain primes)
+
 }  // namespace
 
 // ---------------------------------------------------------------- asset names
@@ -135,8 +181,11 @@ void AssetLedger::touch(std::uint64_t height) {
 
 bool AssetLedger::addMainPrime(const Integer& p, std::uint64_t height, const Amount& issued, std::string& error) {
     if (height < height_) { error = "main prime: block below the last one applied"; return false; }
-    if (journal_) journal_->main.note(main_, p);
-    if (!main_.emplace(p, MainPrime{height, issued}).second) { error = "main prime recorded twice"; return false; }
+    if (mainPrime(p)) { error = "main prime recorded twice"; return false; }
+    Writer w;
+    w.varint(height);
+    w.amount(issued);
+    state_.put(state::Table::Primes, state::integerKey(p), w.data());
     touch(height);
     return true;
 }
@@ -199,9 +248,9 @@ std::optional<Row> AssetLedger::row(std::uint64_t ring, const Integer& q) const 
         if (rows_external_) throw std::logic_error("ledger: the rows are on disk but no row index is attached");
         return std::nullopt;
     }
-    const auto m = main_.find(q);
-    if (m == main_.end()) return std::nullopt;
-    const auto rec = index_->get(ring, m->second.height);  // slot = the main block of q
+    const auto m = mainPrime(q);
+    if (!m) return std::nullopt;
+    const auto rec = index_->get(ring, m->height);  // slot = the main block of q
     if (!rec || rec->height > index_height_) return std::nullopt;  // none, or left by an interrupted run
     return rowFromRecord(ring, q, *rec);
 }
@@ -212,15 +261,15 @@ const RingRecord* AssetLedger::ring(std::uint64_t number) const {
 }
 
 bool AssetLedger::exists(const AssetId& x) const {
-    if (x.isMain()) return x.i == 0 && main_.count(x.q);
+    if (x.isMain()) return x.i == 0 && mainPrime(x.q).has_value();
     const auto r = row(x.ring, x.q);
     return r && x.i < r->primes.size();
 }
 
 Amount AssetLedger::issued(const AssetId& x) const {
     if (x.isMain()) {
-        const auto it = main_.find(x.q);
-        return it == main_.end() || x.i != 0 ? Amount{} : it->second.issued;
+        const auto m = mainPrime(x.q);
+        return !m || x.i != 0 ? Amount{} : m->issued;
     }
     const auto r = row(x.ring, x.q);
     if (!r || x.i >= r->primes.size()) return Amount{};
@@ -228,7 +277,7 @@ Amount AssetLedger::issued(const AssetId& x) const {
     const auto v = Amount::fromRaw(ring.terms.prime_value).mul(r->primes[x.i].e);  // A4: e * v
     if (!v) throw std::overflow_error("ring prime value overflow");
     // A4 backlog (parameter 19, fixed per ring): q was mined before the ring opened.
-    if (const auto m = main_.find(x.q); m != main_.end() && m->second.height < ring.opened) {
+    if (const auto m = mainPrime(x.q); m && m->height < ring.opened) {
         if (v->raw() > (~static_cast<u128>(0)) / kBp) throw std::overflow_error("ring prime value overflow");
         return Amount::fromRaw(v->raw() * ring.terms.backlog_bp / kBp);
     }
@@ -245,8 +294,8 @@ bool AssetLedger::recordRow(const Row& r, std::string& error) {
         error = "row: block already has transfers or is below the last one applied";
         return false;
     }
-    const auto q_it = main_.find(r.q);
-    if (q_it == main_.end() || q_it->second.height >= r.height) { error = "row: q is not a main-chain prime before h"; return false; }
+    const auto q_main = mainPrime(r.q);
+    if (!q_main || q_main->height >= r.height) { error = "row: q is not a main-chain prime before h"; return false; }
     if (row(r.ring, r.q)) { error = "row: q = " + r.q.get_str() + " already recorded in ring " + std::to_string(r.ring); return false; }
     if (r.miner.empty()) { error = "row: miner missing"; return false; }
     for (const auto& p : r.primes) {
@@ -266,8 +315,9 @@ bool AssetLedger::recordRow(const Row& r, std::string& error) {
     for (std::uint32_t i = 0; i < r.primes.size(); ++i) {  // the history of every prime below is kept at h - 1
         const auto s = split(AssetId{r.ring, r.q, i});
         for (const auto& [l, amount] : s->below) {
-            if (journal_) journal_->last_paid.note(last_paid_, l);
-            last_paid_[l] = r.height;
+            Writer w;
+            w.varint(r.height);
+            state_.put(state::Table::LastPaid, assetKey(l), w.data());
         }
     }
     return true;
@@ -311,12 +361,10 @@ std::optional<AwardSplit> AssetLedger::split(const AssetId& x) const {
 // ---------------------------------------------------------------- balances
 
 i128 AssetLedger::netAt(const AssetId& x, const Address& a, std::optional<std::uint64_t> t) const {
-    const auto it = history_.find(x);
-    if (it == history_.end()) return 0;
-    const auto h = it->second.find(a);
-    if (h == it->second.end() || h->second.empty()) return 0;
-    if (!t) return h->second.back().net;
-    const auto& v = h->second;  // last entry with block <= t
+    const History v = historyOf(x, a);
+    if (v.empty()) return 0;
+    if (!t) return v.back().net;
+    // last entry with block <= t
     auto pos = std::upper_bound(v.begin(), v.end(), *t, [](std::uint64_t b, const Entry& e) { return b < e.block; });
     return pos == v.begin() ? 0 : std::prev(pos)->net;
 }
@@ -358,8 +406,13 @@ Amount AssetLedger::owned(const AssetId& x, const Address& a) const {
 }
 
 Amount AssetLedger::pool(const AssetId& x) const {
-    const auto it = pool_.find(x);
-    return it == pool_.end() ? Amount{} : it->second;
+    const auto v = state_.get(state::Table::Pools, assetKey(x));
+    if (!v) return Amount{};
+    Reader r(*v, kMaxInt);
+    std::uint64_t index = 0;
+    Amount a;
+    if (!r.varint(index) || !r.amount(a)) throw std::runtime_error("state store: bad pool record");
+    return a;
 }
 
 std::map<Address, Amount> AssetLedger::holders(const AssetId& x) const {
@@ -370,8 +423,7 @@ std::map<Address, Amount> AssetLedger::holders(const AssetId& x) const {
         const AssetId y = todo.back();
         todo.pop_back();
         if (!seen.insert(y).second) continue;
-        if (const auto it = history_.find(y); it != history_.end())
-            for (const auto& [a, h] : it->second) candidates.insert(a);
+        for (const auto& a : holdersOf(y)) candidates.insert(a);
         if (const auto s = split(y)) {
             const Row r = *row(y.ring, y.q);
             candidates.insert(r.miner);
@@ -396,8 +448,7 @@ std::map<Address, Amount> AssetLedger::dues(const AssetId& x) const {
         const AssetId y = todo.back();
         todo.pop_back();
         if (!seen.insert(y).second) continue;
-        if (const auto it = history_.find(y); it != history_.end())
-            for (const auto& [a, h] : it->second) candidates.insert(a);
+        for (const auto& a : holdersOf(y)) candidates.insert(a);
         if (const auto s = split(y)) {
             const Row r = *row(y.ring, y.q);
             candidates.insert(r.miner);
@@ -413,13 +464,25 @@ std::map<Address, Amount> AssetLedger::dues(const AssetId& x) const {
 
 std::vector<AssetId> AssetLedger::assets() const {
     std::set<AssetId> out;
-    for (const auto& [x, h] : history_) out.insert(x);
-    for (const auto& [x, v] : pool_) out.insert(x);
+    state_.scanPrefix(state::Table::Balances, {}, [&](const Bytes& k, const Bytes&) {
+        std::size_t at = 0;
+        out.insert(assetFromKey(k, at));
+        return true;
+    });
+    for (const auto& x : openPools()) out.insert(x);
     for (const auto& [key, r] : rows_)
         for (std::uint32_t i = 0; i < r.primes.size(); ++i) out.insert(AssetId{r.ring, r.q, i});
     if (index_) {  // a scan of the row index (for wallets, explorers and tests)
         std::map<std::uint64_t, Integer> by_height;
-        for (const auto& [p, m] : main_) by_height.emplace(m.height, p);
+        state_.scanPrefix(state::Table::Primes, {}, [&](const Bytes& k, const Bytes& v) {
+            Integer p;
+            mpz_import(p.get_mpz_t(), k.at(0), 1, 1, 1, 0, k.data() + 1);
+            Reader r(v, kMaxInt);
+            std::uint64_t h = 0;
+            if (!r.varint(h)) throw std::runtime_error("state store: bad prime record");
+            by_height.emplace(h, p);
+            return true;
+        });
         index_->forEach([&](std::uint64_t ring, std::uint64_t slot, const RowIndex::Record& rec) {
             const auto it = by_height.find(slot);
             if (rec.height > index_height_ || it == by_height.end()) return;
@@ -430,11 +493,168 @@ std::vector<AssetId> AssetLedger::assets() const {
     return {out.begin(), out.end()};
 }
 
-std::vector<AssetId> AssetLedger::movedAssets() const {
-    std::set<AssetId> out;
-    for (const auto& [x, h] : history_) out.insert(x);
-    for (const auto& [x, v] : pool_) out.insert(x);
-    return {out.begin(), out.end()};
+std::vector<AssetId> AssetLedger::heldBy(const Address& a) const {
+    std::vector<AssetId> out;
+    const Bytes prefix = addressPrefix(a);
+    state_.scanPrefix(state::Table::Holdings, prefix, [&](const Bytes& k, const Bytes&) {
+        std::size_t at = prefix.size();
+        out.push_back(assetFromKey(k, at));
+        return true;
+    });
+    return out;
+}
+
+std::vector<AssetId> AssetLedger::openPools() const {
+    std::vector<AssetId> out;
+    state_.scanPrefix(state::Table::PoolsOpen, {}, [&](const Bytes& k, const Bytes&) {
+        std::size_t at = 0;
+        out.push_back(assetFromKey(k, at));
+        return true;
+    });
+    return out;
+}
+
+bool AssetLedger::isMainPrime(const Integer& p) const { return mainPrime(p).has_value(); }
+
+void AssetLedger::scanMainPrimes(const Integer& start, const std::function<bool(const Integer&)>& f) const {
+    state_.scan(state::Table::Primes, state::integerKey(start < 0 ? Integer(0) : start), {}, [&](const Bytes& k, const Bytes&) {
+        Integer p;
+        mpz_import(p.get_mpz_t(), k.at(0), 1, 1, 1, 0, k.data() + 1);
+        return f(p);
+    });
+}
+
+std::optional<Integer> AssetLedger::nextMainPrime(const Integer& after) const {
+    std::optional<Integer> out;
+    const Bytes from = state::integerKey(after + 1);
+    state_.scan(state::Table::Primes, from, {}, [&](const Bytes& k, const Bytes&) {
+        Integer p;
+        mpz_import(p.get_mpz_t(), k.at(0), 1, 1, 1, 0, k.data() + 1);
+        out = p;
+        return false;
+    });
+    return out;
+}
+
+std::vector<Integer> AssetLedger::mainPrimesFrom(const Integer& start, std::size_t n) const {
+    std::vector<Integer> out;
+    if (n == 0) return out;
+    state_.scan(state::Table::Primes, state::integerKey(start), {}, [&](const Bytes& k, const Bytes&) {
+        Integer p;
+        mpz_import(p.get_mpz_t(), k.at(0), 1, 1, 1, 0, k.data() + 1);
+        out.push_back(p);
+        return out.size() < n;
+    });
+    return out;
+}
+
+// ---------------------------------------------------------------- store records
+
+std::optional<AssetLedger::MainPrime> AssetLedger::mainPrime(const Integer& p) const {
+    if (p < 0) return std::nullopt;
+    const auto v = state_.get(state::Table::Primes, state::integerKey(p));
+    if (!v) return std::nullopt;
+    Reader r(*v, kMaxInt);
+    MainPrime m{};
+    if (!r.varint(m.height) || !r.amount(m.issued)) throw std::runtime_error("state store: bad prime record");
+    return m;
+}
+
+namespace {
+struct BalanceRecord {
+    std::uint64_t index{0};
+    std::vector<std::pair<std::uint64_t, i128>> entries;
+};
+std::optional<BalanceRecord> readBalance(const std::optional<Bytes>& v) {
+    if (!v) return std::nullopt;
+    Reader r(*v, kMaxInt);
+    BalanceRecord b;
+    std::uint64_t n = 0;
+    if (!r.varint(b.index) || !r.varint(n) || n > r.remaining()) throw std::runtime_error("state store: bad balance record");
+    b.entries.resize(n);
+    for (auto& [block, net] : b.entries)
+        if (!r.varint(block) || !readSigned(r, net)) throw std::runtime_error("state store: bad balance entry");
+    return b;
+}
+// The balances tree leaf (docs/state-store-design.md): asset, address, the R13 entries.
+Hash256 balanceLeaf(const AssetId& x, const Address& a, const std::vector<std::pair<std::uint64_t, i128>>& entries) {
+    Writer w;
+    primechain::next::encode(w, x);
+    w.text(a);
+    w.varint(entries.size());
+    for (const auto& [block, net] : entries) {
+        w.varint(block);
+        writeSigned(w, net);
+    }
+    return merkleLeafHash(w.data());
+}
+Hash256 poolLeaf(const AssetId& x, const Amount& v) {
+    Writer w;
+    primechain::next::encode(w, x);
+    w.amount(v);
+    return merkleLeafHash(w.data());
+}
+}  // namespace
+
+AssetLedger::History AssetLedger::historyOf(const AssetId& x, const Address& a) const {
+    History h;
+    if (const auto b = readBalance(state_.get(state::Table::Balances, balanceKey(x, a))))
+        for (const auto& [block, net] : b->entries) h.push_back({block, net});
+    return h;
+}
+
+void AssetLedger::setHistory(const AssetId& x, const Address& a, const History& h) {
+    const Bytes key = balanceKey(x, a);
+    const auto old = readBalance(state_.get(state::Table::Balances, key));
+    const std::uint64_t index = old ? old->index : state::treeSize(state_, state::TreeId::Balances);
+    std::vector<std::pair<std::uint64_t, i128>> entries;
+    for (const auto& e : h) entries.emplace_back(e.block, e.net);
+    Writer w;
+    w.varint(index);
+    w.varint(entries.size());
+    for (const auto& [block, net] : entries) {
+        w.varint(block);
+        writeSigned(w, net);
+    }
+    state_.put(state::Table::Balances, key, w.data());
+    if (entries.empty()) state_.erase(state::Table::Holdings, holdingKey(a, x));
+    else state_.put(state::Table::Holdings, holdingKey(a, x), {});
+    state::treeSet(state_, state::TreeId::Balances, index, balanceLeaf(x, a, entries));
+}
+
+std::optional<std::uint64_t> AssetLedger::lastPaid(const AssetId& x) const {
+    const auto v = state_.get(state::Table::LastPaid, assetKey(x));
+    if (!v) return std::nullopt;
+    Reader r(*v, kMaxInt);
+    std::uint64_t b = 0;
+    if (!r.varint(b)) throw std::runtime_error("state store: bad payout mark");
+    return b;
+}
+
+void AssetLedger::setPool(const AssetId& x, const Amount& v) {
+    const Bytes key = assetKey(x);
+    std::uint64_t index = state::treeSize(state_, state::TreeId::Pools);
+    if (const auto old = state_.get(state::Table::Pools, key)) {
+        Reader r(*old, kMaxInt);
+        if (!r.varint(index)) throw std::runtime_error("state store: bad pool record");
+    }
+    Writer w;
+    w.varint(index);
+    w.amount(v);
+    state_.put(state::Table::Pools, key, w.data());
+    if (v == Amount{}) state_.erase(state::Table::PoolsOpen, key);
+    else state_.put(state::Table::PoolsOpen, key, {});
+    state::treeSet(state_, state::TreeId::Pools, index, poolLeaf(x, v));
+}
+
+std::vector<Address> AssetLedger::holdersOf(const AssetId& x) const {
+    std::vector<Address> out;
+    const Bytes prefix = assetKey(x);
+    state_.scanPrefix(state::Table::Balances, prefix, [&](const Bytes& k, const Bytes&) {
+        out.emplace_back(k.begin() + static_cast<std::ptrdiff_t>(prefix.size()), k.end());
+        return true;
+    });
+    return out;
 }
 
 // ---------------------------------------------------------------- rows on disk (B3.5)
@@ -447,7 +667,9 @@ bool AssetLedger::flushRows(std::string& error) {
     for (const auto& [key, r] : rows_) {
         const std::uint8_t shape = shapeOf(r);
         if (shape == RowIndex::Empty) { error = "only quadratic rows can be stored on disk (record version 1)"; return false; }
-        if (!index_->put(r.ring, main_.at(r.q).height, RowIndex::Record{r.height, r.miner, shape}, error)) return false;
+        const auto m = mainPrime(r.q);
+        if (!m) { error = "row of an unknown prime"; return false; }
+        if (!index_->put(r.ring, m->height, RowIndex::Record{r.height, r.miner, shape}, error)) return false;
     }
     if (!rows_.empty() && !index_->sync(error)) return false;
     rows_.clear();
@@ -457,8 +679,18 @@ bool AssetLedger::flushRows(std::string& error) {
 
 bool AssetLedger::verifyRowIndex(std::string& error) const {
     if (!index_) { error = "no row index attached"; return false; }
-    std::map<std::uint64_t, Integer> by_height;
-    for (const auto& [p, m] : main_) by_height.emplace(m.height, p);
+    std::map<std::uint64_t, Integer> by_height;  // the slots of the rows recorded on disk
+    index_->forEach([&](std::uint64_t, std::uint64_t slot, const RowIndex::Record&) { by_height.emplace(slot, Integer(0)); });
+    if (!by_height.empty())
+        state_.scanPrefix(state::Table::Primes, {}, [&](const Bytes& k, const Bytes& v) {
+            Reader r(v, kMaxInt);
+            std::uint64_t h = 0;
+            if (!r.varint(h)) throw std::runtime_error("state store: bad prime record");
+            if (const auto it = by_height.find(h); it != by_height.end())
+                mpz_import(it->second.get_mpz_t(), k.at(0), 1, 1, 1, 0, k.data() + 1);
+            return true;
+        });
+    std::erase_if(by_height, [](const auto& e) { return e.second == 0; });
     std::uint64_t count = 0;
     Hash256 sum{};
     bool unknown = false;
@@ -498,19 +730,17 @@ void AssetLedger::move(const AssetId& x, const Address& a, i128 delta, std::uint
     if (delta == 0) return;
     touch(height);
     moved_in_ = height;
-    noteHistory(x, a);
-    auto& holders = history_[x];
-    auto& h = holders[a];
+    History h = historyOf(x, a);
     const i128 cur = h.empty() ? 0 : h.back().net;
-    const auto paid = last_paid_.find(x);
-    if (!h.empty() && (paid == last_paid_.end() || paid->second <= h.back().block)) {
+    const auto paid = lastPaid(x);
+    if (!h.empty() && (!paid || *paid <= h.back().block)) {
         h.back() = {height, cur + delta};
         if (h.size() >= 2 && h[h.size() - 2].net == h.back().net) h.pop_back();
     } else {
         h.push_back({height, cur + delta});
     }
-    if (h.size() == 1 && h.back().net == 0) holders.erase(a);
-    if (holders.empty()) history_.erase(x);
+    if (h.size() == 1 && h.back().net == 0) h.clear();  // the pair keeps its leaf, with no entries
+    setHistory(x, a, h);
 }
 
 SpendRefusal AssetLedger::spend(const Address& sender, const std::vector<std::pair<AssetId, Amount>>& debits,
@@ -561,32 +791,27 @@ SpendRefusal AssetLedger::debit(const AssetId& x, const Address& a, const Amount
 
 void AssetLedger::creditPool(const AssetId& x, const Amount& amount) {
     if (amount == Amount{}) return;
-    if (journal_) journal_->pool.note(pool_, x);
-    Amount& slot = pool_[x];
-    slot = checkedAdd(slot, amount);
+    setPool(x, checkedAdd(pool(x), amount));
 }
 
 std::vector<AssetId> AssetLedger::distributePool(const std::vector<Address>& payouts, std::uint64_t height) {
     std::vector<AssetId> touched;
     if (payouts.empty()) return touched;
-    if (journal_)
-        for (const auto& [x, amount] : pool_) journal_->pool.note(pool_, x);
-    for (auto& [x, amount] : pool_) {
-        if (amount == Amount{}) continue;
+    for (const auto& x : openPools()) {
+        const Amount amount = pool(x);
         for (std::size_t j = 0; j < payouts.size(); ++j)
             if (const u128 paid = part(amount.raw(), payouts.size(), j); paid != 0) credit(x, payouts[j], Amount::fromRaw(paid), height);
-        amount = Amount{};
+        setPool(x, Amount{});
         touched.push_back(x);
     }
-    std::erase_if(pool_, [](const auto& e) { return e.second == Amount{}; });
     return touched;
 }
 
 std::vector<AssetLedger::Credit> AssetLedger::poolPayouts(const std::vector<Address>& payouts) const {
     std::vector<Credit> out;
     if (payouts.empty()) return out;
-    for (const auto& [x, amount] : pool_) {  // as distributePool
-        if (amount == Amount{}) continue;
+    for (const auto& x : openPools()) {  // as distributePool
+        const Amount amount = pool(x);
         for (std::size_t j = 0; j < payouts.size(); ++j)
             if (const u128 paid = part(amount.raw(), payouts.size(), j); paid != 0)
                 out.push_back(Credit{x, payouts[j], Amount::fromRaw(paid)});
@@ -607,21 +832,9 @@ void AssetLedger::beginJournal() {
     j.rows_sum = rows_sum_;
     j.rows_external = rows_external_;
     j.validators = validators_;
-    j.main.begin();
     j.rings.begin();
     j.rows.begin();
-    j.last_paid.begin();
-    j.pool.begin();
-}
-
-void AssetLedger::noteHistory(const AssetId& x, const Address& a) {
-    if (!journal_) return;
-    const auto key = std::make_pair(x, a);
-    if (journal_->history.count(key)) return;
-    std::optional<History> old;
-    if (const auto it = history_.find(x); it != history_.end())
-        if (const auto h = it->second.find(a); h != it->second.end()) old = h->second;
-    journal_->history.emplace(key, std::move(old));
+    state_.push();  // the store's part: a layer, discarded by rollbackJournal()
 }
 
 void AssetLedger::rollbackJournal() {
@@ -635,21 +848,9 @@ void AssetLedger::rollbackJournal() {
     rows_sum_ = j.rows_sum;
     rows_external_ = j.rows_external;
     validators_ = std::move(j.validators);
-    j.main.rollback(main_);
     j.rings.rollback(rings_);
     j.rows.rollback(rows_);
-    j.last_paid.rollback(last_paid_);
-    j.pool.rollback(pool_);
-    // An asset is in history_ exactly while some holder has entries (move() erases empty ones).
-    for (auto& [key, old] : j.history) {
-        const auto& [x, a] = key;
-        if (old) {
-            history_[x][a] = std::move(*old);
-        } else if (const auto it = history_.find(x); it != history_.end()) {
-            it->second.erase(a);
-            if (it->second.empty()) history_.erase(it);
-        }
-    }
+    state_.pop();
     journal_.reset();
 }
 
@@ -657,28 +858,11 @@ void AssetLedger::rollbackJournal() {
 
 std::size_t AssetLedger::historyEntries() const {
     std::size_t n = 0;
-    for (const auto& [x, holders] : history_)
-        for (const auto& [a, h] : holders) n += h.size();
+    state_.scanPrefix(state::Table::Balances, {}, [&](const Bytes&, const Bytes& v) {
+        n += readBalance(v)->entries.size();
+        return true;
+    });
     return n;
-}
-
-Hash256 AssetLedger::assetDigest(const AssetId& x) const {
-    Writer w;
-    w.text("primechain-next/asset-history");
-    primechain::next::encode(w, x);
-    const auto it = history_.find(x);
-    w.varint(it == history_.end() ? 0 : it->second.size());
-    if (it != history_.end())
-        for (const auto& [a, h] : it->second) {
-            w.text(a);
-            w.varint(h.size());
-            for (const auto& e : h) {
-                w.varint(e.block);
-                writeSigned(w, e.net);
-            }
-        }
-    w.amount(pool(x));
-    return sha3(w.data());
 }
 
 void AssetLedger::encode(Writer& w) const { encodeImpl(w, false); }
@@ -688,12 +872,6 @@ void AssetLedger::encodeImpl(Writer& w, bool summary) const {
     w.varint(kVersion1);
     w.varint(height_);
     w.varint(moved_in_);
-    w.varint(main_.size());
-    for (const auto& [p, m] : main_) {
-        w.integer(p);
-        w.varint(m.height);
-        w.amount(m.issued);
-    }
     w.varint(rings_.size());
     for (const auto& [n, r] : rings_) {
         w.varint(n);
@@ -722,29 +900,6 @@ void AssetLedger::encodeImpl(Writer& w, bool summary) const {
         w.varint(rows_.size());
         for (const auto& [key, r] : rows_) writeRow(w, r);
     }
-    w.varint(history_.size());
-    for (const auto& [x, holders] : history_) {
-        primechain::next::encode(w, x);
-        w.varint(holders.size());
-        for (const auto& [a, h] : holders) {
-            w.text(a);
-            w.varint(h.size());
-            for (const auto& e : h) {
-                w.varint(e.block);
-                writeSigned(w, e.net);
-            }
-        }
-    }
-    w.varint(last_paid_.size());
-    for (const auto& [x, b] : last_paid_) {
-        primechain::next::encode(w, x);
-        w.varint(b);
-    }
-    w.varint(pool_.size());
-    for (const auto& [x, v] : pool_) {
-        primechain::next::encode(w, x);
-        w.amount(v);
-    }
     w.varint(validators_.size());
     for (const auto& [from, set] : validators_) {
         w.varint(from);
@@ -758,20 +913,14 @@ bool AssetLedger::decode(Reader& r, std::size_t max_text, std::string& error) {
         error = "assets: " + (r.error().empty() ? what : r.error());
         return false;
     };
-    AssetLedger out;
+    AssetLedger out;  // the store is not part of the encoding: this ledger's view is kept (moved in at the end)
     std::string tag;
     std::uint64_t version = 0, count = 0;
     constexpr std::uint64_t kMaxCount = 1ull << 32;
     if (!r.text(tag, 64) || tag != "primechain-next/assets" || !r.varint(version) || version != kVersion1)
         return fail("bad header");
-    if (!r.varint(out.height_) || !r.varint(out.moved_in_) || out.moved_in_ > out.height_ || !r.varint(count) || count > kMaxCount)
+    if (!r.varint(out.height_) || !r.varint(out.moved_in_) || out.moved_in_ > out.height_)
         return fail("bad heights");
-    for (std::uint64_t k = 0; k < count; ++k) {
-        Integer p;
-        MainPrime m{};
-        if (!r.integer(p) || !r.varint(m.height) || !r.amount(m.issued) || !out.main_.emplace(p, m).second)
-            return fail("bad main prime");
-    }
     if (!r.varint(count) || count > kMaxCount) return fail("bad rings");
     for (std::uint64_t k = 0; k < count; ++k) {
         RingRecord rec;
@@ -821,36 +970,6 @@ bool AssetLedger::decode(Reader& r, std::size_t max_text, std::string& error) {
     }
     if (!out.rows_external_ && (sum != out.rows_sum_ || latest != out.rows_height_)) return fail("rows digest mismatch");
     out.index_height_ = out.rows_external_ ? out.rows_height_ : 0;
-    if (!r.varint(count) || count > kMaxCount) return fail("bad histories");
-    for (std::uint64_t k = 0; k < count; ++k) {
-        AssetId x;
-        std::uint64_t holders = 0;
-        if (!primechain::next::decode(r, x) || !r.varint(holders) || holders == 0 || holders > kMaxCount) return fail("bad history asset");
-        auto& map = out.history_[x];
-        for (std::uint64_t j = 0; j < holders; ++j) {
-            Address a;
-            std::uint64_t n = 0;
-            if (!r.text(a, max_text) || !r.varint(n) || n == 0 || n > kMaxCount) return fail("bad history holder");
-            History h(n);
-            for (std::uint64_t m = 0; m < n; ++m) {
-                if (!r.varint(h[m].block) || !readSigned(r, h[m].net)) return fail("bad history entry");
-                if (m > 0 && h[m].block <= h[m - 1].block) return fail("history out of order");
-            }
-            if (!map.emplace(a, std::move(h)).second) return fail("holder twice");
-        }
-    }
-    if (!r.varint(count) || count > kMaxCount) return fail("bad payout marks");
-    for (std::uint64_t k = 0; k < count; ++k) {
-        AssetId x;
-        std::uint64_t b = 0;
-        if (!primechain::next::decode(r, x) || !r.varint(b) || !out.last_paid_.emplace(x, b).second) return fail("bad payout mark");
-    }
-    if (!r.varint(count) || count > kMaxCount) return fail("bad pool");
-    for (std::uint64_t k = 0; k < count; ++k) {
-        AssetId x;
-        Amount v;
-        if (!primechain::next::decode(r, x) || !r.amount(v) || v == Amount{} || !out.pool_.emplace(x, v).second) return fail("bad pool entry");
-    }
     if (!r.varint(count) || count > kMaxCount) return fail("bad validator history");
     for (std::uint64_t k = 0; k < count; ++k) {
         std::uint64_t from = 0, n = 0;
@@ -859,6 +978,7 @@ bool AssetLedger::decode(Reader& r, std::size_t max_text, std::string& error) {
         for (auto& a : set) if (!r.text(a, max_text)) return fail("bad validator address");
         out.validators_.emplace_back(from, std::move(set));
     }
+    out.state_ = std::move(state_);
     *this = std::move(out);
     return true;
 }
@@ -868,6 +988,16 @@ bool AssetLedger::decode(Reader& r, std::size_t max_text, std::string& error) {
 Hash256 AssetLedger::digest() const {
     Writer w;
     encodeImpl(w, true);
+    for (const auto t : {state::Table::Primes, state::Table::Balances, state::Table::LastPaid, state::Table::Pools}) {
+        w.u8(static_cast<std::uint8_t>(t));
+        state_.scanPrefix(t, {}, [&](const Bytes& k, const Bytes& v) {
+            w.bytes(k);
+            w.bytes(v);
+            return true;
+        });
+    }
+    w.hash(state::treeRoot(state_, state::TreeId::Balances));
+    w.hash(state::treeRoot(state_, state::TreeId::Pools));
     return sha3(w.data());
 }
 

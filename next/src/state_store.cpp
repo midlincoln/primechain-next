@@ -174,10 +174,16 @@ StateView::StateView(std::shared_ptr<Backend> backend) : backend_(std::move(back
 StateView::StateView(const StateView& o) : layers_(o.layers_), owns_(o.owns_) {
     if (auto c = o.backend_->clone()) {
         backend_ = std::shared_ptr<Backend>(std::move(c));
-    } else {
-        backend_ = o.backend_;
-        owns_ = false;
+        return;
     }
+    Backend::Changes all;  // the committed state, read in full into memory
+    for (std::size_t t = 0; t < kTables; ++t)
+        o.backend_->scan(static_cast<Table>(t), {}, {}, [&](const Bytes& k, const Bytes& v) {
+            all.emplace(std::make_pair(static_cast<Table>(t), k), v);
+            return true;
+        });
+    backend_ = memoryBackend();
+    backend_->commit(all);
 }
 
 StateView& StateView::operator=(const StateView& o) {

@@ -344,7 +344,7 @@ bool answerRewards(const QueryEnv& env, const query::RewardsRequest& q, Answer& 
 bool answerPool(const QueryEnv& env, const query::PoolRequest&, Answer& out, std::string& reason) {
     const Engine& engine = *env.engine;
     query::PoolAnswer a;
-    for (const auto& x : engine.assets().movedAssets())
+    for (const auto& x : engine.assets().openPools())
         if (const Amount amount = engine.assets().pool(x); amount != Amount{})
             a.pool.push_back(query::PoolEntry{query::Asset{x.ring, x.q, x.i}, amount});
     const std::uint64_t length = std::max<std::uint64_t>(1, static_cast<std::uint64_t>(engine.parameter(Param::EpochLength)));

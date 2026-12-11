@@ -38,7 +38,8 @@ struct Policy {
     std::uint64_t governance_notice{100};       // A3-2: minimum blocks between quorum and effect
     std::uint64_t proposer_skip_after{3};       // A3-3: skip a proposer after M consecutive missed turns
     ParameterValues parameters;                 // overrides of other starting values, by parameter id
-    std::uint64_t snapshot_interval{1000};      // D19: local setting, not a protocol parameter
+    std::uint64_t snapshot_interval{1000};      // D19: local setting: a persistent engine keeps the blocks of the last N in memory
+    std::uint64_t state_map_bytes{64ull << 30}; // state store: LMDB address space (grows when full); local setting
     // T1a: report the balance changes of every height applied (Engine::lastChanges), for a follower's
     // index. A local setting, not a protocol parameter: not in the digest, and it changes no state.
     bool report_changes{false};
@@ -258,7 +259,7 @@ public:
     std::size_t pendingBankCount() const { return pending_banks_.size(); }
 
     // Key registry: each key is stored once (in the block where it is first accepted).
-    bool hasKey(const Address& address) const { return keys_.count(address) != 0; }
+    bool hasKey(const Address& address) const;  // a registered key (state store: accounts)
 
     // B3.8: dry runs (checkRingBatch, buildPrimeContents, checkPrimeValue) run on this engine with
     // undo logs and are rolled back, instead of on a copy of the whole engine (B3.7 problem 1). Tests
@@ -386,10 +387,10 @@ private:
     void settleOverdueRedemptions();  // once per main block, after its transactions
     void unfreezeIfClear(const Hash256& bank);       // part 2: unfreeze a frozen bank with nothing overdue
     Amount reserveHeld(const Hash256& bank) const;  // main-chain primes in its reserve account, together
-    Amount mainHeld(const Address& a) const;        // main-chain primes an address holds, together
-    Amount mainHeld(const Address& a, const std::vector<AssetId>& main_assets) const;  // the same, over a list built once
-    // Moves up to `amount` of main-chain primes from `from` to `to`, asset by asset; returns what moved.
-    Amount moveMain(const Address& from, const Address& to, const Amount& amount, const std::vector<AssetId>& assets, const Hash256& item);
+    Amount mainHeld(const Address& a) const;        // main-chain primes an address holds, together (its holdings)
+    // Moves up to `amount` of main-chain primes from `from` to `to`, asset by asset (in asset order, from
+    // its holdings); returns what moved.
+    Amount moveMain(const Address& from, const Address& to, const Amount& amount, const Hash256& item);
     Amount reserveRequired(const Hash256& bank, const Amount& owed_redemptions) const;  // rho of deposits plus unpaid redemptions
     void defaultFedLoans();           // part 2, in bankStep: Fed loans past their deadline
     void bankStep();                  // part 2, after settleOverdueRedemptions: activation, rates, interest
@@ -422,11 +423,14 @@ private:
                        std::string& error) const;
     void applyAccepted(const AcceptedRange& range);
     void distributePools();
-    void refreshAssetHash(const Integer& asset);
-    void refreshAsset(const AssetId& x);  // main or ring prime (B3.5)
     Hash256 validatorEpochDigest() const;
-    Bytes encodeState() const;
+    Bytes encodeState() const;   // the light state (the rest is in the state store)
     bool decodeState(const Bytes& data, std::string& error);
+    // State store: at the end of every sealed block, the light state goes into the store's Meta table and
+    // the open block's changes are committed in one transaction (persistent views only; a no-op in a dry
+    // run or a read-only copy). Memory views just fold their changes.
+    void commitState();
+    bool persistent_state_{false};
     Block sealBlock(const Integer& prime, const std::optional<AcceptedPrime>& accepted);
 
     Policy policy_;
@@ -461,7 +465,6 @@ private:
     std::uint64_t last_sequence_{0};
     Hash256 genesis_digest_{};
     std::uint64_t arrivals_{0};
-    std::set<Integer> primes_;
     AssetLedger ledger_;                                      // balances with history, fee pool (B3.3)
     RingRegistry registry_;                                   // ring records and open commits (B3.4)
     std::vector<RingOutcome> ring_outcomes_;                  // of the block being sealed (not state)
@@ -485,20 +488,9 @@ private:
     std::vector<BalanceChange> changes_;                      // T1a: of height changes_height_ (not state)
     std::uint64_t changes_height_{0};
     std::map<std::pair<AssetId, Address>, Amount> changes_before_;
-    // D21: per main-chain asset its digest and its leaf index in asset_tree_ (the assets in increasing
-    // order); the tree is brought up to date from asset_dirty_ when the state root is asked for.
-    struct AssetEntry {
-        Hash256 hash{};
-        std::uint64_t index{0};
-        bool operator==(const AssetEntry&) const = default;
-    };
-    std::map<Integer, AssetEntry> asset_hashes_;
-    mutable IncrementalMerkle asset_tree_;
-    mutable std::vector<Integer> asset_dirty_;
-    void syncAssetTree() const;
-    std::map<AssetId, Hash256> ring_asset_hashes_;            // B3.5: ring primes moved by transfers
-    std::map<Address, Bytes> keys_;                           // address -> public key (registered once)
-    std::map<Address, std::uint64_t> nonces_;                 // sender -> last used nonce
+    // State store: the chain primes, balances and pools are in ledger_.state(); the accounts (keys and
+    // nonces) too, as the accounts tree (docs/state-store-design.md).
+    std::optional<Bytes> keyOf(const Address& address) const;
     std::vector<KeyRecord> new_keys_;                         // registered since the last block
     std::vector<PendingWork> pending_works_;                  // B3.5: queued RING_WORK messages
     mutable WorkCache checked_works_;                         // B3.8: works checked in full (not state)
@@ -515,28 +507,13 @@ private:
     struct Heavy {
         std::vector<Block> blocks;
         std::vector<RingBatch> ring_batches;
-        std::set<Integer> primes;
         AssetLedger ledger;
         RingRegistry registry;
-        std::map<Integer, AssetEntry> asset_hashes;
-        IncrementalMerkle asset_tree;
-        std::vector<Integer> asset_dirty;
-        std::map<AssetId, Hash256> ring_asset_hashes;
-        std::map<Address, Bytes> keys;
-        std::map<Address, std::uint64_t> nonces;
         std::vector<PendingWork> pending_works;
         WorkCache checked_works;
         std::uint64_t full_work_checks{0};
     };
     void swapHeavy(Heavy& h);
-    struct Undo {  // the engine's own heavy maps (the ledger and the registry keep their own journals)
-        SetUndo<std::set<Integer>> primes;
-        MapUndo<std::map<Integer, AssetEntry>> asset_hashes;
-        MapUndo<std::map<AssetId, Hash256>> ring_asset_hashes;
-        MapUndo<std::map<Address, Bytes>> keys;
-        MapUndo<std::map<Address, std::uint64_t>> nonces;
-    };
-    Undo undo_;
     bool copy_dry_runs_{false};
     bool work_cache_on_{true};
     std::size_t ring_value_limit_for_testing_{0};

@@ -11,12 +11,6 @@
 namespace primechain::next {
 namespace {
 
-Integer powMod(const Integer& base, const Integer& exponent, const Integer& modulus) {
-    Integer out;
-    mpz_powm(out.get_mpz_t(), base.get_mpz_t(), exponent.get_mpz_t(), modulus.get_mpz_t());
-    return out;
-}
-
 bool verify(const Bytes& key, const Bytes& payload, const Bytes& signature) {
     return verifyWithKey(key, payload, signature);
 }
@@ -82,7 +76,6 @@ Engine::Engine(Policy policy, Genesis genesis) : policy_(std::move(policy)), val
     // D7: genesis seeds the primes 2 (#1) and 3 (#2), with no rewards (nominal issue 0: no holders).
     for (const unsigned long p : {2ul, 3ul}) {
         chain_frontier_ = accepted_frontier_ = Integer(p);
-        primes_.insert(Integer(p));
         std::string error;
         if (!ledger_.addMainPrime(Integer(p), height_ + 1, Amount{}, error)) throw std::logic_error(error);
         sealBlock(Integer(p), std::nullopt);
@@ -105,9 +98,52 @@ RingTerms Engine::ringTermsAt(std::uint64_t height) const {
     return t;
 }
 
+// ---- accounts (state store: Table::Accounts and the accounts tree)
+namespace {
+struct AccountRecord {
+    std::uint64_t index{0};
+    Bytes key;
+    std::uint64_t nonce{0};
+};
+std::optional<AccountRecord> readAccount(const state::StateView& v, const Address& a) {
+    const auto b = v.get(state::Table::Accounts, Bytes(a.begin(), a.end()));
+    if (!b) return std::nullopt;
+    Reader r(*b, 64);
+    AccountRecord rec;
+    if (!r.varint(rec.index) || !r.bytes(rec.key, 1 << 16) || !r.varint(rec.nonce)) throw std::runtime_error("state store: bad account");
+    return rec;
+}
+void writeAccount(state::StateView& v, const Address& a, const AccountRecord& rec) {
+    Writer w;
+    w.varint(rec.index);
+    w.bytes(rec.key);
+    w.varint(rec.nonce);
+    v.put(state::Table::Accounts, Bytes(a.begin(), a.end()), w.data());
+    Writer leaf;  // the accounts tree leaf: address, sha3(public key), nonce
+    leaf.text(a);
+    leaf.hash(sha3(rec.key));
+    leaf.varint(rec.nonce);
+    state::treeSet(v, state::TreeId::Accounts, rec.index, merkleLeafHash(leaf.data()));
+}
+AccountRecord accountOrNew(const state::StateView& v, const Address& a) {
+    if (auto rec = readAccount(v, a)) return *rec;
+    AccountRecord rec;
+    rec.index = state::treeSize(v, state::TreeId::Accounts);  // appended in order of first appearance
+    return rec;
+}
+}  // namespace
+
 std::uint64_t Engine::nonce(const Address& address) const {
-    const auto it = nonces_.find(address);
-    return it == nonces_.end() ? 0 : it->second;
+    const auto rec = readAccount(ledger_.state(), address);
+    return rec ? rec->nonce : 0;
+}
+
+bool Engine::hasKey(const Address& address) const { return keyOf(address).has_value(); }
+
+std::optional<Bytes> Engine::keyOf(const Address& address) const {
+    const auto rec = readAccount(ledger_.state(), address);
+    if (!rec || rec->key.empty()) return std::nullopt;
+    return rec->key;
 }
 
 Hash256 Engine::validatorEpochDigest() const {
@@ -120,31 +156,15 @@ Hash256 Engine::validatorEpochDigest() const {
 
 Hash256 Engine::stateRoot() const {
     Writer w;
-    w.text("primechain-next/state");
+    w.text("primechain-next/state/v3");  // the state store design (testnet 3)
     w.varint(height_);
     w.integer(chain_frontier_);
     w.integer(accepted_frontier_);
     w.hash(validatorEpochDigest());
-    syncAssetTree();  // D21: the assets as a Merkle tree (their count and root), not a list
-    w.varint(asset_hashes_.size());
-    w.hash(asset_tree_.root());
-    w.varint(keys_.size());
-    for (const auto& [address, key] : keys_) {
-        w.text(address);
-        w.hash(sha3(key));
-    }
-    w.varint(nonces_.size());
-    for (const auto& [address, n] : nonces_) {
-        w.text(address);
-        w.varint(n);
-    }
-    if (!ring_asset_hashes_.empty()) {  // B3.5: ring primes that moved (absent: the root is unchanged)
-        w.text("primechain-next/ring-assets");
-        w.varint(ring_asset_hashes_.size());
-        for (const auto& [x, hash] : ring_asset_hashes_) {
-            encode(w, x);
-            w.hash(hash);
-        }
+    // State store design: three append-only Merkle trees, each by (leaf count, root).
+    for (const auto id : {state::TreeId::Balances, state::TreeId::Pools, state::TreeId::Accounts}) {
+        w.varint(state::treeSize(ledger_.state(), id));
+        w.hash(state::treeRoot(ledger_.state(), id));
     }
     w.hash(governanceDigest());
     if (!notes_.empty() || !banks_.empty()) {  // M2/M3: notes and banks (absent: the root is unchanged)
@@ -185,56 +205,6 @@ std::size_t Engine::votesFor(const Hash256& id) const {
     return it == tallies_.end() ? 0 : it->second.voters.size();
 }
 
-void Engine::refreshAssetHash(const Integer& asset) {
-    const Hash256 digest = ledger_.assetDigest(AssetId::main(asset));
-    undo_.asset_hashes.note(asset_hashes_, asset);
-    if (auto it = asset_hashes_.find(asset); it != asset_hashes_.end()) {
-        it->second.hash = digest;
-    } else {
-        // A new asset takes the index of its place in increasing order. New primes come last (an
-        // append); an asset below the last one shifts the later indices (rare, kept correct).
-        auto later = asset_hashes_.upper_bound(asset);
-        const std::uint64_t index = later == asset_hashes_.end() ? asset_hashes_.size() : later->second.index;
-        for (auto j = later; j != asset_hashes_.end(); ++j) {
-            undo_.asset_hashes.note(asset_hashes_, j->first);
-            ++j->second.index;
-            asset_dirty_.push_back(j->first);
-        }
-        asset_hashes_.emplace(asset, AssetEntry{digest, index});
-    }
-    asset_dirty_.push_back(asset);
-}
-
-void Engine::syncAssetTree() const {
-    if (asset_dirty_.empty() && asset_tree_.size() == asset_hashes_.size()) return;
-    asset_tree_.truncate(asset_hashes_.size());  // assets removed by a rolled-back dry run were the last ones
-    std::vector<std::pair<std::uint64_t, Integer>> todo;
-    todo.reserve(asset_dirty_.size());
-    for (const auto& q : asset_dirty_)
-        if (auto it = asset_hashes_.find(q); it != asset_hashes_.end()) todo.emplace_back(it->second.index, q);
-    std::sort(todo.begin(), todo.end());
-    todo.erase(std::unique(todo.begin(), todo.end()), todo.end());
-    for (const auto& [index, q] : todo) {
-        Writer w;
-        w.integer(q);
-        w.hash(asset_hashes_.at(q).hash);
-        asset_tree_.set(index, merkleLeafHash(w.data()));
-    }
-    asset_dirty_.clear();
-    if (asset_tree_.size() != asset_hashes_.size()) throw std::logic_error("asset tree out of step with the assets");
-}
-
-void Engine::refreshAsset(const AssetId& x) {
-    if (x.isMain()) return refreshAssetHash(x.q);
-    undo_.ring_asset_hashes.note(ring_asset_hashes_, x);
-    ring_asset_hashes_[x] = ledger_.assetDigest(x);  // B3.5: ring primes moved by transfers
-}
-
-void Engine::addChainPrime(const Integer& p) {
-    undo_.primes.note(primes_, p);
-    primes_.insert(p);
-}
-
 void Engine::noteChange(BalanceChange::Kind kind, const Address& address, const AssetId& asset, bool negative,
                         const Amount& amount, const Hash256& item, const Integer& start, const Integer& end, bool fresh_asset) {
     if (!policy_.report_changes || amount == Amount{}) return;
@@ -266,20 +236,22 @@ std::vector<std::pair<GovernanceProposal, std::size_t>> Engine::proposalTallies(
 }
 
 void Engine::setNonce(const Address& address, std::uint64_t n) {
-    undo_.nonces.note(nonces_, address);
-    nonces_[address] = n;
+    AccountRecord rec = accountOrNew(ledger_.state(), address);
+    rec.nonce = n;
+    writeAccount(ledger_.state(), address, rec);
 }
 
 bool Engine::checkSigned(const Bytes& payload, const Address& provider, const Bytes& key, const Bytes& signature,
                          std::string& error) const {
     const Bytes* use = &key;
+    std::optional<Bytes> registered;
     if (key.empty()) {  // a registered key may be omitted
-        const auto it = keys_.find(provider);
-        if (it == keys_.end()) {
+        registered = keyOf(provider);
+        if (!registered) {
             error = "unknown sender: public key required on first use";
             return false;
         }
-        use = &it->second;
+        use = &*registered;
     } else if (provider != addressOfKey(key)) {
         error = "address does not match public key";
         return false;
@@ -378,7 +350,7 @@ bool Engine::checkTransferForm(const Transfer& t, std::string& error) const {
     // B3.5: version 2 names assets (ring, q, i); version 1 only main-chain primes.
     const bool rings = t.version == kTransferVersionRings;
     auto idOf = [&](const Integer& q, std::uint64_t ring, std::uint32_t index) { return AssetId{ring, q, index}; };
-    auto known = [&](const AssetId& x) { return x.isMain() ? x.i == 0 && primes_.count(x.q) != 0 : ledger_.exists(x); };
+    auto known = [&](const AssetId& x) { return x.isMain() ? x.i == 0 && ledger_.isMainPrime(x.q) : ledger_.exists(x); };
     if (!rings) {
         bool any = t.fee_ring != 0 || t.fee_index != 0;
         for (const auto& in : t.inputs) any = any || in.ring != 0 || in.index != 0;
@@ -465,7 +437,6 @@ bool Engine::applyTransfer(const Transfer& t, std::string& error) {
     if (refused != SpendRefusal::None)
         throw std::logic_error(std::string("ledger refused a checked transfer: ") + refusalText(refused));
     setNonce(t.sender, t.nonce);
-    for (const auto& [x, amount] : debits) refreshAsset(x);
     creditDeposits(t);
     return true;
 }
@@ -663,9 +634,10 @@ bool Engine::registerKey(const Address& address, const Bytes& key, std::string& 
         error = "key record address does not match its key";
         return false;
     }
-    if (keys_.count(address)) return true;  // already registered; nothing to add
-    undo_.keys.note(keys_, address);
-    keys_.emplace(address, key);
+    AccountRecord rec = accountOrNew(ledger_.state(), address);
+    if (!rec.key.empty()) return true;  // already registered; nothing to add
+    rec.key = key;
+    writeAccount(ledger_.state(), address, rec);
     new_keys_.push_back({address, key});
     return true;
 }
@@ -678,7 +650,7 @@ void Engine::distributePools() {
     if (policy_.report_changes)  // T1a
         for (const auto& c : ledger_.poolPayouts(payouts))
             noteChange(BalanceChange::Kind::Distribution, c.receiver, c.asset, false, c.amount);
-    for (const auto& asset : ledger_.distributePool(payouts, height_ + 1)) refreshAsset(asset);
+    ledger_.distributePool(payouts, height_ + 1);
 }
 
 std::optional<Block> Engine::closeBlock(const PrimeSubmission& prime, std::string& error) {
@@ -870,10 +842,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     noteChange(BalanceChange::Kind::PrimeReward, accepted.provider, asset, false, prime_reward, Hash256{}, p, p);
     ledger_.credit(asset, accepted.provider, prime_reward, height_ + 1);
     if (!ledger_.addMainPrime(p, height_ + 1, Amount(total), error)) return std::nullopt;  // issued(p), for ring awards
-    refreshAssetHash(p);
-
     chain_frontier_ = p;
-    addChainPrime(p);
     pending_.clear();  // every queued batch was anchored to the previous tip
     pending_primes_.clear();
     // 3. D17: epoch distribution when the block being sealed ends an epoch.
@@ -931,20 +900,30 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     if (store_) {  // D19: fail-stop if the block cannot be made durable
         std::string error;
         if (!store_->append(encode(block), error)) throw std::runtime_error("persistence failure: " + error);
-        if (height_ % policy_.snapshot_interval == 0) {
-            if (!store_->writeSnapshot(height_, encodeState(), error)) throw std::runtime_error("snapshot failure: " + error);
-            // B3.7: a persistent engine keeps in memory only the history since the last snapshot (the
-            // files hold all of it), as an engine reopened from that snapshot does; otherwise every
-            // block and ring batch stays in memory for the life of the process. Block s and the batch
-            // of open height s are kept, so blocks() and ringBatches() are never emptied here.
-            std::erase_if(blocks_, [&](const Block& b) { return b.header.height < height_; });
-            std::erase_if(ring_batches_, [&](const RingBatch& b) { return b.open_height < height_; });
-        }
+    }
+    // State store rule 3: the block is in the block file (synced) before the state commits it.
+    commitState();
+    if ((store_ || persistent_state_) && height_ % policy_.snapshot_interval == 0) {
+        // B3.7: a persistent engine keeps in memory only the last blocks (the files hold all of them);
+        // block s and the batch of open height s are kept, so blocks() and ringBatches() are never empty.
+        std::erase_if(blocks_, [&](const Block& b) { return b.header.height < height_; });
+        std::erase_if(ring_batches_, [&](const RingBatch& b) { return b.open_height < height_; });
     }
     return block;
 }
 
 // ---------------------------------------------------------------- replay and persistence (D19)
+
+namespace {
+const Bytes kLightKey{'l', 'i', 'g', 'h', 't'};
+}
+
+void Engine::commitState() {
+    state::StateView& v = ledger_.state();
+    if (v.depth() != 1 || !v.owns()) return;  // a dry run or a read-only copy: nothing reaches the backend
+    if (persistent_state_) v.put(state::Table::Meta, kLightKey, encodeState());
+    v.commit();  // LMDB: one synced transaction (crash point C3: all or nothing)
+}
 
 bool Engine::applyBlock(const Block& b, std::string& error) {
     const std::string where = " at height " + std::to_string(b.header.height);
@@ -966,7 +945,7 @@ bool Engine::applyBlock(const Block& b, std::string& error) {
         applyAccepted(range);
     }
     for (const auto& key : b.new_keys) {
-        if (keys_.count(key.address) || !registerKey(key.address, key.public_key, error)) {
+        if (hasKey(key.address) || !registerKey(key.address, key.public_key, error)) {
             if (error.empty()) error = "key registered twice";
             error += where;
             return false;
@@ -1071,19 +1050,7 @@ Bytes Engine::encodeState() const {
     w.integer(chain_frontier_);
     w.integer(accepted_frontier_);
     w.hash(tip_);
-    w.varint(primes_.size());
-    for (const auto& p : primes_) w.integer(p);
-    ledger_.encode(w);  // balances with their history, and the fee pool (B3.3)
-    w.varint(keys_.size());
-    for (const auto& [address, key] : keys_) {
-        w.text(address);
-        w.bytes(key);
-    }
-    w.varint(nonces_.size());
-    for (const auto& [address, n] : nonces_) {
-        w.text(address);
-        w.varint(n);
-    }
+    ledger_.encode(w);  // the ledger's light part; primes, balances, pools and accounts are in the store
     // Governance state (A3-2) and the parameter table with its history (D20).
     params_.encode(w);
     w.varint(last_sequence_);
@@ -1145,41 +1112,10 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
     }
     validators_ = std::move(validators);
     blocks_.clear();
-    primes_.clear(); ledger_ = AssetLedger{};
-    keys_.clear(); nonces_.clear(); asset_hashes_.clear(); ring_asset_hashes_.clear();
-    asset_tree_.clear(); asset_dirty_.clear();
-    if (!r.varint(height_) || !r.integer(chain_frontier_) || !r.integer(accepted_frontier_) || !r.hash(tip_) ||
-        !r.varint(count))
+    if (!r.varint(height_) || !r.integer(chain_frontier_) || !r.integer(accepted_frontier_) || !r.hash(tip_))
         return fail("bad frontier");
-    for (std::uint64_t i = 0; i < count; ++i) {
-        Integer p;
-        if (!r.integer(p)) return fail("bad prime");
-        primes_.insert(p);
-    }
-    std::string ledger_error;
+    std::string ledger_error;  // the ledger keeps its state view; only its light part is decoded
     if (!ledger_.decode(r, l.max_text, ledger_error)) return fail(ledger_error);
-    std::set<Integer> assets;
-    std::vector<AssetId> ring_assets;
-    for (const auto& x : ledger_.movedAssets()) {
-        if (x.isMain()) assets.insert(x.q);
-        else ring_assets.push_back(x);
-    }
-    for (const auto& x : ledger_.assets())
-        if (x.isMain()) assets.insert(x.q);
-    if (!r.varint(count)) return fail("bad key registry");
-    for (std::uint64_t i = 0; i < count; ++i) {
-        Address address;
-        Bytes key;
-        if (!r.text(address, l.max_text) || !r.bytes(key, l.max_key_bytes)) return fail("bad key");
-        keys_.emplace(address, key);
-    }
-    if (!r.varint(count)) return fail("bad nonces");
-    for (std::uint64_t i = 0; i < count; ++i) {
-        Address address;
-        std::uint64_t n = 0;
-        if (!r.text(address, l.max_text) || !r.varint(n)) return fail("bad nonce");
-        nonces_.emplace(address, n);
-    }
     tallies_.clear(); ready_.clear(); scheduled_.clear();
     auto readProposalBytes = [&](GovernanceProposal& out) {
         Bytes raw;
@@ -1240,8 +1176,6 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
         }
     }
     if (!r.done()) return fail("trailing bytes");
-    for (const auto& asset : assets) refreshAssetHash(asset);
-    for (const auto& x : ring_assets) refreshAsset(x);
     return true;
 }
 
@@ -1249,21 +1183,12 @@ std::optional<Engine> Engine::open(const std::string& directory, const Policy& p
                                    std::string& error, const ReplayObserver& replayed) {
     auto store = std::make_shared<Store>();
     if (!store->open(directory, error)) return std::nullopt;
-    Engine e(policy, genesis);
-    // B3.5: rows live in the store's row index; the rings file holds the ring batches.
-    e.ledger_.attachRowIndex(store->rowIndex());
-    e.persist_rows_ = true;
-    const RingFile& rings = store->rings();
-    if (store->blockCount() == 0) {  // new chain: persist the genesis seed blocks
-        if (rings.count() != 0) {
-            error = "rings file without a block file";
-            return std::nullopt;
-        }
-        for (const auto& b : e.blocks_)
-            if (!store->append(encode(b), error)) return std::nullopt;
-        e.store_ = store;
-        return e;
-    }
+    // The state store (docs/state-store-design.md): the view at the last committed block.
+    auto backend = state::openLmdb(directory + "/state", policy.state_map_bytes, error);
+    if (!backend) return std::nullopt;
+    state::StateView view(backend);
+    const auto light = view.get(state::Table::Meta, kLightKey);
+    Engine e(policy, genesis);  // genesis in memory; its state is copied into an empty store below
     auto readBlock = [&](std::uint64_t index, Block& out) {
         Bytes raw;
         std::string inner;
@@ -1274,42 +1199,94 @@ std::optional<Engine> Engine::open(const std::string& directory, const Policy& p
         }
         return true;
     };
-    std::uint64_t snapshot_height = 0;
-    Bytes state;
-    bool found = false;
-    if (!store->loadSnapshot(snapshot_height, state, found, error)) return std::nullopt;
+    // An empty store starts from genesis: the genesis state, copied table by table, then committed with
+    // its light state (after the genesis blocks are in the block file: rule 3).
+    auto seedStore = [&]() {
+        bool empty = true;
+        for (std::size_t t = 0; t < state::kTables && empty; ++t)
+            view.scanPrefix(static_cast<state::Table>(t), {}, [&](const Bytes&, const Bytes&) { return empty = false; });
+        if (!empty) {
+            error = "state store holds data but no committed state";
+            return false;
+        }
+        for (std::size_t t = 0; t < state::kTables; ++t)
+            e.ledger_.state().scanPrefix(static_cast<state::Table>(t), {}, [&](const Bytes& k, const Bytes& v) {
+                view.put(static_cast<state::Table>(t), k, v);
+                return true;
+            });
+        e.ledger_.useState(std::move(view));
+        e.persistent_state_ = true;
+        e.commitState();
+        return true;
+    };
+    e.ledger_.attachRowIndex(store->rowIndex());  // B3.5: rows live in the store's row index
+    e.persist_rows_ = true;
+    const RingFile& rings = store->rings();
+    if (store->blockCount() == 0) {  // new chain: persist the genesis seed blocks, then the state
+        if (rings.count() != 0) {
+            error = "rings file without a block file";
+            return std::nullopt;
+        }
+        if (light) {  // C6
+            error = "the state store is ahead of the block file (no blocks); restore the block file or delete " +
+                    directory + "/state to rebuild it";
+            return std::nullopt;
+        }
+        for (const auto& b : e.blocks_)
+            if (!store->append(encode(b), error)) return std::nullopt;
+        if (!seedStore()) return std::nullopt;
+        e.store_ = store;
+        return e;
+    }
+    for (std::uint64_t i = 0; i < 2; ++i) {  // the block file starts with this genesis
+        Block b;
+        if (!readBlock(i, b)) return std::nullopt;
+        if (encode(b) != encode(e.blocks_[i])) {
+            error = "genesis mismatch in block file";
+            return std::nullopt;
+        }
+    }
     std::uint64_t next = 2;
-    if (found) {
-        if (snapshot_height < 2 || snapshot_height > store->blockCount()) {
-            error = "snapshot is ahead of the block file";
-            return std::nullopt;
-        }
-        if (!e.decodeState(state, error)) return std::nullopt;
-        e.ledger_.attachRowIndex(store->rowIndex());  // the snapshot names the rows by count and digest
-        if (!e.ledger_.verifyRowIndex(error)) return std::nullopt;
-        Block anchor;
-        if (!readBlock(snapshot_height - 1, anchor)) return std::nullopt;
-        if (blockHash(anchor.header) != e.tip_ || anchor.header.height != snapshot_height) {
-            error = "snapshot does not match the block file";
-            return std::nullopt;
-        }
-        next = snapshot_height;
+    if (!light) {  // C5: an empty (new or deleted) store is rebuilt by replaying every block
+        if (!seedStore()) return std::nullopt;
     } else {
-        for (std::uint64_t i = 0; i < 2; ++i) {
-            Block b;
-            if (!readBlock(i, b)) return std::nullopt;
-            if (encode(b) != encode(e.blocks_[i])) {
-                error = "genesis mismatch in block file";
-                return std::nullopt;
-            }
+        if (!e.decodeState(*light, error)) return std::nullopt;  // C7: another chain or format is refused here
+        e.ledger_.useState(std::move(view));
+        e.persistent_state_ = true;
+        e.ledger_.attachRowIndex(store->rowIndex());  // the state names the rows by count and digest
+        if (!e.ledger_.verifyRowIndex(error)) return std::nullopt;
+        if (e.height_ < 2 || e.height_ > store->blockCount()) {  // C6
+            error = "the state store is ahead of the block file (state at height " + std::to_string(e.height_) +
+                    ", " + std::to_string(store->blockCount()) + " blocks); restore the block file or delete " +
+                    directory + "/state to rebuild it";
+            return std::nullopt;
         }
+        Block anchor;
+        if (!readBlock(e.height_ - 1, anchor)) return std::nullopt;
+        if (blockHash(anchor.header) != e.tip_ || anchor.header.height != e.height_) {
+            error = "the state store does not match the block file";
+            return std::nullopt;
+        }
+        next = e.height_;  // C2: the blocks after the committed state are replayed
+        e.blocks_.push_back(std::move(anchor));  // B3.7: the last block stays in memory (blocks() is never empty)
     }
     // Ring batches: before main block h, the batch with open height h (batches up to the snapshot are
     // in its state; one decided after the last block is applied at the end).
     std::uint64_t ring_next = 0;
     while (ring_next < rings.count() && rings.height(ring_next) <= e.height_) ++ring_next;
+    if (light && ring_next > 0 && rings.height(ring_next - 1) == e.height_) {  // and so does its ring batch (B3.7)
+        Bytes raw;
+        RingBatch batch;
+        std::string inner;
+        if (!rings.read(ring_next - 1, raw, error)) return std::nullopt;
+        if (!decode(raw, batch, policy.limits.max_text, inner) || batch.open_height != e.height_) {
+            error = "rings file corrupt at frame " + std::to_string(ring_next - 1) + ": " + inner;
+            return std::nullopt;
+        }
+        e.ring_batches_.push_back(std::move(batch));
+    }
     if (e.last_ring_batch_ != 0 && (ring_next == 0 || rings.height(ring_next - 1) != e.last_ring_batch_)) {
-        error = "rings file does not reach the snapshot";  // the snapshot's last ring batch must be in the file
+        error = "rings file does not reach the state store";  // the state's last ring batch must be in the file
         return std::nullopt;
     }
     std::optional<RingBatch> replayed_batch;  // T1a: the batch ringBatchFor applied for the next height, if any
@@ -1361,21 +1338,15 @@ Engine Engine::scratch() const {
     self.ring_batches_.swap(ring_history);
     copy.store_.reset();  // dry runs must never touch the store
     copy.persist_rows_ = false;  // nor the row index (rows stay in the copy's memory)
+    copy.persistent_state_ = false;  // nor the state store (the copy's view is in memory)
     return copy;
 }
 
 void Engine::swapHeavy(Heavy& h) {
     blocks_.swap(h.blocks);
     ring_batches_.swap(h.ring_batches);
-    primes_.swap(h.primes);
     std::swap(ledger_, h.ledger);
     std::swap(registry_, h.registry);
-    asset_hashes_.swap(h.asset_hashes);
-    std::swap(asset_tree_, h.asset_tree);
-    asset_dirty_.swap(h.asset_dirty);
-    ring_asset_hashes_.swap(h.ring_asset_hashes);
-    keys_.swap(h.keys);
-    nonces_.swap(h.nonces);
     pending_works_.swap(h.pending_works);
     std::swap(checked_works_, h.checked_works);  // kept by dry runs: it is not state
     std::swap(full_work_checks_, h.full_work_checks);
@@ -1409,23 +1380,12 @@ bool Engine::dryRun(const std::function<bool(Engine&)>& f) const {
     works.swap(self.pending_works_);
     self.store_.reset();
     self.persist_rows_ = false;
+    self.persistent_state_ = false;  // no commit and no trimming of blocks_ inside a dry run (restored with the light members)
     self.ledger_.beginJournal();
     self.registry_.beginJournal();
-    self.undo_.primes.begin();
-    self.undo_.asset_hashes.begin();
-    self.undo_.ring_asset_hashes.begin();
-    self.undo_.keys.begin();
-    self.undo_.nonces.begin();
     auto restore = [&] {
         self.ledger_.rollbackJournal();
         self.registry_.rollbackJournal();
-        self.undo_.primes.rollback(self.primes_);
-        // D21: the tree may hold the dry run's leaves; every key the journal restores is synced again.
-        self.undo_.asset_hashes.forEachKey([&](const Integer& q) { self.asset_dirty_.push_back(q); });
-        self.undo_.asset_hashes.rollback(self.asset_hashes_);
-        self.undo_.ring_asset_hashes.rollback(self.ring_asset_hashes_);
-        self.undo_.keys.rollback(self.keys_);
-        self.undo_.nonces.rollback(self.nonces_);
         self.blocks_.erase(self.blocks_.begin() + static_cast<std::ptrdiff_t>(blocks), self.blocks_.end());
         self.ring_batches_.erase(self.ring_batches_.begin() + static_cast<std::ptrdiff_t>(batches), self.ring_batches_.end());
         self.pending_works_.swap(works);

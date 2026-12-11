@@ -91,12 +91,20 @@ struct Node {
         for (const auto& [a, n] : nonce) { w.text(a); w.varint(n); }
         return w.data();
     }
-    Hash256 digest() const { return sha3(snapshot()); }
-    static Node restore(const Rings& rings, const Bytes& data) {
+    // The ledger's encoding holds only its light part; balances, pools and primes are in its state view
+    // (the state store), which a restart finds on disk: here it is copied across.
+    Hash256 digest() const {
+        Writer w;
+        w.bytes(snapshot());
+        w.hash(ledger.digest());
+        return sha3(w.data());
+    }
+    static Node restore(const Rings& rings, const Bytes& data, const state::StateView& view) {
         Node n(rings);
         Reader r(data, 64);
         std::string error;
         require(n.ledger.decode(r, 256, error), "restart: " + error);
+        n.ledger.useState(state::StateView(view));
         n.nonce.clear();
         std::uint64_t count = 0;
         require(r.varint(count), "restart: nonces");
@@ -287,7 +295,7 @@ RunResult run(const Rings& rings, const std::vector<BlockSpec>& blocks) {
     for (const auto& blk : blocks) {
         const Decisions a = apply(A, rings, blk), b = apply(B, rings, blk), r = ref.apply(blk);
         require(a == b && b == r, "block " + std::to_string(blk.b) + ": nodes decide differently");
-        if (blk.restart) B = Node::restore(rings, B.snapshot());
+        if (blk.restart) B = Node::restore(rings, B.snapshot(), B.ledger.state());
         require(A.digest() == B.digest(), "block " + std::to_string(blk.b) + ": state digests differ");
         res.decisions.push_back(a);
     }
@@ -678,7 +686,13 @@ void unitTests() {
         Writer w; l.encode(w);
         const Bytes data = w.data();
         AssetLedger back;
-        { Reader r(data, 64); require(back.decode(r, 256, error) && r.done() && back == l && back.digest() == l.digest(), "round trip"); }
+        {
+            Reader r(data, 64);
+            require(back.decode(r, 256, error) && r.done(), "round trip: decode");
+            require(!(back == l), "the encoding alone lacks the state view");
+            back.useState(state::StateView(l.state()));
+            require(back == l && back.digest() == l.digest(), "round trip");
+        }
         std::size_t refused = 0, changed = 0;
         for (std::size_t n = 0; n < data.size(); ++n) {
             AssetLedger t;

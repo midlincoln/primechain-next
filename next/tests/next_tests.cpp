@@ -638,17 +638,43 @@ void persistenceTests() {
         mineOne(*e, miners);
         tip = e->tip(); state = e->stateRoot(); height = e->height();
     }
-    require(fs::exists(dir + "/snapshot.dat"), "snapshot written");
+    require(fs::exists(dir + "/state/data.mdb") && !fs::exists(dir + "/snapshot.dat"), "state store written, no snapshot");
+    const std::string behind = (root / "behind").string();
+    fs::copy(dir, behind, fs::copy_options::recursive);  // the chain and its state at `height`
     {
         auto e = Engine::open(dir, policy, genesis, error);
         require(e && e->tip() == tip && e->stateRoot() == state && e->height() == height, "reopen identical: " + error);
-        require(e->blocks().size() < height, "reopen loads the snapshot and replays only the tail");
+        require(e->blocks().size() == 1 && e->blocks().back().header.height == height, "reopen replays nothing: the state store is at the tip");
         mineOne(*e, miners);  // appending continues after reopen
+        mineOne(*e, miners);
         tip = e->tip(); state = e->stateRoot(); height = e->height();
     }
     {
         auto e = Engine::open(dir, policy, genesis, error);
         require(e && e->tip() == tip && e->stateRoot() == state, "reopen after continuing: " + error);
+    }
+    {   // C2: blocks in the block file after the committed state (a crash between append and commit) are replayed.
+        const std::string c2 = (root / "c2-tail").string();
+        fs::copy(dir, c2, fs::copy_options::recursive);
+        fs::remove_all(c2 + "/state");
+        fs::copy(behind + "/state", c2 + "/state", fs::copy_options::recursive);
+        auto e = Engine::open(c2, policy, genesis, error);
+        require(e && e->tip() == tip && e->stateRoot() == state && !e->blocks().empty(), "C2: the tail is replayed: " + error);
+    }
+    {   // C5: a deleted state store is rebuilt from the block file.
+        const std::string c5 = (root / "c5-rebuild").string();
+        fs::copy(dir, c5, fs::copy_options::recursive);
+        fs::remove_all(c5 + "/state");
+        auto e = Engine::open(c5, policy, genesis, error);
+        require(e && e->tip() == tip && e->stateRoot() == state, "C5: rebuilt from the blocks: " + error);
+    }
+    {   // C6: a state store ahead of the block file is refused, with what to do.
+        const std::string c6 = (root / "c6-ahead").string();
+        fs::copy(behind, c6, fs::copy_options::recursive);
+        fs::remove_all(c6 + "/state");
+        fs::copy(dir + "/state", c6 + "/state", fs::copy_options::recursive);
+        require(!Engine::open(c6, policy, genesis, error) && error.find("ahead of the block file") != std::string::npos,
+                "C6: state ahead of the blocks refused: " + error);
     }
     // Interrupted append: an incomplete final frame is dropped, the chain is unchanged.
     const auto size = fs::file_size(dir + "/blocks.dat");
@@ -657,16 +683,13 @@ void persistenceTests() {
         auto e = Engine::open(dir, policy, genesis, error);
         require(e && e->tip() == tip && fs::file_size(dir + "/blocks.dat") == size, "incomplete final frame dropped: " + error);
     }
-    // A damaged complete frame, a damaged snapshot, a different genesis: refused.
-    const std::string copy1 = (root / "c1").string(), copy2 = (root / "c2").string();
-    fs::copy(dir, copy1);
-    fs::copy(dir, copy2);
+    // A damaged complete frame (with the state store deleted, so the frame is read), a different genesis: refused.
+    const std::string copy1 = (root / "c1").string();
+    fs::copy(dir, copy1, fs::copy_options::recursive);
+    fs::remove_all(copy1 + "/state");
     flipByte(copy1 + "/blocks.dat", size - 40);
     require(!Engine::open(copy1, policy, genesis, error) && error.find("corrupt") != std::string::npos,
             "damaged block frame refused: " + error);
-    flipByte(copy2 + "/snapshot.dat", 60);
-    require(!Engine::open(copy2, policy, genesis, error) && error.find("snapshot") != std::string::npos,
-            "damaged snapshot refused: " + error);
     require(!Engine::open(dir, policy, Genesis{}, error), "different validator set refused");
     Policy other = policy;
     other.reward_micro_units = 2000000;

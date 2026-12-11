@@ -25,8 +25,10 @@ enum class Table : std::uint8_t {
     Pools = 4,     // asset id -> leaf index, amount
     LastPaid = 5,  // asset id -> latest row block that paid its holders
     Accounts = 6,  // address -> leaf index, public key, nonce
+    PoolsOpen = 7, // asset id -> (empty): the pools with a nonzero amount (paid out each epoch)
+    Holdings = 8,  // address (length-prefixed) + asset id -> (empty): the assets an address has entries for
 };
-constexpr std::size_t kTables = 7;
+constexpr std::size_t kTables = 9;
 
 // Calls f(key, value) for each key >= from that starts with prefix, in increasing byte order, until f
 // returns false.
@@ -53,9 +55,10 @@ class StateView {
 public:
     StateView();                                     // a new, empty memory backend
     explicit StateView(std::shared_ptr<Backend> backend);
-    // A copy of a view over a memory backend copies the backend: the two are independent. A copy of a
-    // view over LMDB shares the file read-only: it never commits (its changes stay in its layers), and
-    // it sees later commits of the original, so it must not outlive the step it was made for.
+    // A copy is independent of the original: a memory backend is copied, and a view over LMDB is copied
+    // into a new memory backend (a full read, O(state): only tests and the test-only copy mode of dry
+    // runs copy an engine; validators' dry runs push a layer instead). LMDB must not be opened twice in
+    // one process, so a copy never shares the file.
     StateView(const StateView& o);
     StateView& operator=(const StateView& o);
     StateView(StateView&&) noexcept = default;

@@ -13,12 +13,18 @@
 //   last one unless the asset paid something (was below a row) after the last entry's block.
 // - Units held by nobody (the fee pool) earn nothing; rounding remainders are never issued.
 //
+// State store (docs/state-store-design.md): the main-chain primes, the balances (with their R13
+// entries), the payout marks and the pools live in a StateView (memory, or LMDB for a validator), with
+// the balances and pools as append-only Merkle trees; ring records, rows of the open batch and the
+// validator history are small and stay in memory.
+//
 // Pure state, no signatures, no consensus: the Engine (main chain) and the ring batches (B3.5)
 // drive it. Rows of an in-memory ledger live in memory; a ledger with a RowIndex attached (a
 // persistent engine, B3.5) keeps them on disk, with only the rows of the batch being applied in
 // memory until flushRows().
 #include "primechain_next/journal.hpp"
 #include "primechain_next/model.hpp"
+#include "primechain_next/state_store.hpp"
 #include "primechain_next/store.hpp"
 
 #include <map>
@@ -133,8 +139,14 @@ public:
     Amount pool(const AssetId& x) const;                    // validator fee pool, held by nobody
     // Every address with a nonzero balance of x, awards included (for wallets and the awards file).
     std::map<Address, Amount> holders(const AssetId& x) const;
-    std::vector<AssetId> assets() const;            // every asset with a row prime or a history or a pool
-    std::vector<AssetId> movedAssets() const;       // every asset with a history or a pool (no row scan)
+    std::vector<AssetId> assets() const;            // every asset with a row prime or a balance or a pool (a full scan)
+    std::vector<AssetId> heldBy(const Address& a) const;  // assets a has balance entries for (in asset order)
+    std::vector<AssetId> openPools() const;         // assets with a nonzero fee pool (in asset order)
+    bool isMainPrime(const Integer& p) const;
+    std::optional<Integer> nextMainPrime(const Integer& after) const;  // the smallest chain prime > after
+    std::vector<Integer> mainPrimesFrom(const Integer& start, std::size_t n) const;
+    // f(p) for every chain prime p >= start, in increasing order, until f returns false.
+    void scanMainPrimes(const Integer& start, const std::function<bool(const Integer&)>& f) const;
 
     // --- changes in block `height` (never below the last block applied)
     // A transfer's balance part: `debits` (one per asset, the outputs plus the fee of that asset)
@@ -175,11 +187,16 @@ public:
 
     // --- state
     std::uint64_t height() const { return height_; }
-    std::size_t historyEntries() const;
-    Hash256 assetDigest(const AssetId& x) const;    // the histories and pool of one asset
-    Hash256 digest() const;                         // everything
+    std::size_t historyEntries() const;             // a full scan (measurements)
+    // The state store: the view the ledger reads and writes (the Engine also keeps its accounts in it).
+    state::StateView& state() { return state_; }
+    const state::StateView& state() const { return state_; }
+    void useState(state::StateView v) { state_ = std::move(v); }
+    // The light part (heights, ring records, rows of the open batch, validator history): written with
+    // every commit; the rest is in the store.
     void encode(Writer& w) const;
     bool decode(Reader& r, std::size_t max_text, std::string& error);
+    Hash256 digest() const;                         // everything, the store included (a full scan; tests)
     bool operator==(const AssetLedger& o) const;
 
 private:
@@ -194,9 +211,16 @@ private:
     const std::vector<Address>* validatorsAt(std::uint64_t height) const;
     void encodeImpl(Writer& w, bool summary) const;  // summary: rows by count and digest only
 
+    std::optional<MainPrime> mainPrime(const Integer& p) const;
+    History historyOf(const AssetId& x, const Address& a) const;
+    void setHistory(const AssetId& x, const Address& a, const History& h);  // record, holdings and leaf
+    std::optional<std::uint64_t> lastPaid(const AssetId& x) const;
+    void setPool(const AssetId& x, const Amount& v);                        // record, open set and leaf
+    std::vector<Address> holdersOf(const AssetId& x) const;                 // addresses with a record
+
     std::uint64_t height_{0};                         // the last block applied
     std::uint64_t moved_in_{0};                       // the last block in which a balance moved
-    std::map<Integer, MainPrime> main_;
+    state::StateView state_;                          // primes, balances, payout marks, pools
     std::map<std::uint64_t, RingRecord> rings_;
     std::map<std::pair<std::uint64_t, Integer>, Row> rows_;  // all rows, or those not yet flushed to index_
     std::shared_ptr<RowIndex> index_;                        // B3.5: rows on disk (shared with copies)
@@ -205,9 +229,6 @@ private:
     Hash256 rows_sum_{};                                     // sum of the row hashes mod 2^256
     std::uint64_t rows_height_{0};
     std::uint64_t index_height_{0};                          // rows in index_ count up to this block (flushed)
-    std::map<AssetId, std::map<Address, History>> history_;
-    std::map<AssetId, std::uint64_t> last_paid_;      // latest row block that paid holders of the asset
-    std::map<AssetId, Amount> pool_;
     std::vector<std::pair<std::uint64_t, std::vector<Address>>> validators_;
 
     struct Journal {  // B3.8: what a dry run changed, to undo it
@@ -215,15 +236,10 @@ private:
         Hash256 rows_sum{};
         bool rows_external{false};
         std::vector<std::pair<std::uint64_t, std::vector<Address>>> validators;  // small: copied
-        MapUndo<std::map<Integer, MainPrime>> main;
         MapUndo<std::map<std::uint64_t, RingRecord>> rings;
         MapUndo<std::map<std::pair<std::uint64_t, Integer>, Row>> rows;
-        std::map<std::pair<AssetId, Address>, std::optional<History>> history;  // per asset and holder
-        MapUndo<std::map<AssetId, std::uint64_t>> last_paid;
-        MapUndo<std::map<AssetId, Amount>> pool;
     };
-    std::optional<Journal> journal_;
-    void noteHistory(const AssetId& x, const Address& a);
+    std::optional<Journal> journal_;  // the store's part is a layer of the view (pushed and popped)
 };
 
 }  // namespace primechain::next

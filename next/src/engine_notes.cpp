@@ -28,11 +28,11 @@ bool Engine::checkNoteForm(const NoteTx& n, std::string& error) const {
     if (n.signer.empty()) { error = "missing signer"; return false; }
     if (n.nonce == 0) { error = "nonces start at 1"; return false; }
     if (n.fee < Amount::fromRaw(parameter(Param::MinFee))) { error = "fee below minimum"; return false; }
-    if (!primes_.count(n.fee_asset)) { error = "unknown fee asset"; return false; }
+    if (!ledger_.isMainPrime(n.fee_asset)) { error = "unknown fee asset"; return false; }
     for (std::size_t i = 0; i < n.money.size(); ++i) {
         if (i > 0 && !(n.money[i - 1].asset < n.money[i].asset)) { error = "money must be in strictly increasing asset order"; return false; }
         if (n.money[i].amount == Amount{}) { error = "empty amount"; return false; }
-        if (!primes_.count(n.money[i].asset)) { error = "unknown asset " + n.money[i].asset.get_str(); return false; }
+        if (!ledger_.isMainPrime(n.money[i].asset)) { error = "unknown asset " + n.money[i].asset.get_str(); return false; }
     }
     const auto money = moneyTotal(n.money);
     if (!money || (money->raw() >> 100)) { error = "amount overflow"; return false; }
@@ -162,7 +162,6 @@ bool Engine::applyNote(const NoteTx& n, std::string& error) {
     if (r != SpendRefusal::None) throw std::logic_error(std::string("ledger refused a checked note transaction: ") + refusalText(r));
     for (const auto& [x, a] : need_signer) touched.push_back(x);
     setNonce(n.signer, n.nonce);
-    for (const auto& x : touched) refreshAsset(x);
 
     // The note.
     finance_root_cache_.reset();

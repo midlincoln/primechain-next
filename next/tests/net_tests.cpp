@@ -1775,7 +1775,7 @@ void mempoolTest() {
     }
     const Engine& e = node.engine();
     Integer asset;
-    for (const auto& x : e.assets().movedAssets())
+    for (const auto& x : e.assets().assets())
         if (x.isMain() && !(e.assets().owned(x, a) < Amount(100))) asset = x.q;
     require(asset > 0, "Alice holds a main-chain prime");
     // 1. Node::submit outcomes: accepted, duplicate, refused.
@@ -2403,7 +2403,7 @@ void catchupFaultTest(const std::string& binary, std::uint16_t base) {
     fs::create_directories(f.dir + "/chain");
     for (const auto& e : fs::directory_iterator(fork_dirs[0] + "/chain"))
         if (e.path().filename() != "consensus.dat" && e.path().filename() != "certs.dat")
-            fs::copy_file(e.path(), f.dir + "/chain/" + e.path().filename().string());
+            fs::copy(e.path(), f.dir + "/chain/" + e.path().filename().string(), fs::copy_options::recursive);  // files and the state store
     for (std::size_t i = 0; i < 3; ++i) net.start(i);
     Proc miner = startMiner(net, newMinerKey(net, "miner"), "miner", {0, 1, 2}, "127.0.0.2");
     KillOnExit miner_guard{miner};
@@ -3239,7 +3239,8 @@ void catchupSpeedTest(const std::string& binary, std::uint16_t base, std::uint64
     buildChain(net, height);
     for (std::size_t i = 0; i < 3; ++i) net.start(i);
     std::uint64_t store_bytes = 0;
-    for (const auto& e : fs::directory_iterator(net.dirs[0] + "/chain")) store_bytes += fs::file_size(e.path());
+    for (const auto& e : fs::recursive_directory_iterator(net.dirs[0] + "/chain"))  // with the state store
+        if (e.is_regular_file()) store_bytes += e.file_size();
     // A follower from genesis.
     Follower f = makeFollower(net, "speed", static_cast<std::uint16_t>(base + 105), {net.blocksPort(0), net.blocksPort(1), net.blocksPort(2)},
                               std::nullopt);
