@@ -94,7 +94,7 @@ std::uint64_t readU64(const Bytes& in, std::size_t at);
 
 // ---------------------------------------------------------------- append-only Merkle trees in the store
 
-enum class TreeId : std::uint8_t { Balances = 1, Pools = 2, Accounts = 3 };
+enum class TreeId : std::uint8_t { Balances = 1, Pools = 2, Accounts = 3, Primes = 4 };
 
 // The RFC 6962 tree of merkle.hpp (a last node without a sibling is carried up), kept by levels in
 // Table::Tree, with its leaf count in Table::Meta. The root equals merkleRootOfLeafHashes(leaves).
@@ -105,5 +105,20 @@ Hash256 treeRoot(const StateView& v, TreeId id);
 std::optional<Hash256> treeLeaf(const StateView& v, TreeId id, std::uint64_t i);
 // Recomputes the root from the stored leaves alone (verify; O(n)).
 Hash256 treeRootFromLeaves(const StateView& v, TreeId id);
+// `verify` (design section 5), streaming: add() each record's recomputed leaf at its index (it must match
+// the stored leaf, once per index); finish() checks every index was seen and every stored node above the
+// leaves against its children. Memory: one bit per leaf.
+class TreeCheck {
+public:
+    TreeCheck(const StateView& v, TreeId id);
+    bool add(std::uint64_t index, const Hash256& leaf_hash, std::string& error);
+    bool finish(std::string& error) const;
+private:
+    const StateView& v_;
+    TreeId id_;
+    std::uint64_t size_;
+    std::uint64_t count_{0};
+    std::vector<bool> seen_;
+};
 
 }  // namespace primechain::next::state

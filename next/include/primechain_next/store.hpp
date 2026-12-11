@@ -2,7 +2,7 @@
 // D19 persistence: an append-only block file with a height index, plus atomic state snapshots.
 //
 // blocks.dat   frames: 8-byte little-endian length || canonical block || SHA3-256(block)
-// blocks.idx   8-byte little-endian offsets, one per frame (derived; rebuilt when inconsistent)
+// blocks.idx   8-byte little-endian offsets, one per frame (derived; rebuilt when inconsistent; read on demand)
 // snapshot.dat "PCNXSNAP" || version || height || length || state || SHA3-256(state)
 //
 // Opening scans blocks.dat. An incomplete final frame (an interrupted append) is truncated
@@ -110,12 +110,14 @@ private:
 class Store {
 public:
     bool open(const std::string& directory, std::string& error);
-    std::uint64_t blockCount() const { return offsets_.size(); }
+    std::uint64_t blockCount() const { return count_; }
     bool append(const Bytes& block, std::string& error);  // fsynced before returning
     bool read(std::uint64_t index, Bytes& block, std::string& error) const;
     bool writeSnapshot(std::uint64_t height, const Bytes& state, std::string& error);  // temp, fsync, rename
     bool loadSnapshot(std::uint64_t& height, Bytes& state, bool& found, std::string& error) const;
     bool truncatedOnOpen() const { return truncated_; }
+    // Every frame read and checked against its checksum and the index (streaming; for `verify`).
+    bool verifyBlocks(std::string& error) const;
     // B3.5: the rings file and the row index in the same directory.
     RingFile& rings() { return rings_; }
     const RingFile& rings() const { return rings_; }
@@ -123,9 +125,9 @@ public:
     std::uint64_t blockBytes() const { return end_; }
 
 private:
-    bool writeIndex(std::string& error) const;
+    bool offsetOf(std::uint64_t index, std::uint64_t& offset, std::string& error) const;  // from blocks.idx
     std::string dir_;
-    std::vector<std::uint64_t> offsets_;
+    std::uint64_t count_{0};  // frames (the offsets are read from blocks.idx, not kept in memory)
     std::uint64_t end_{0};
     bool truncated_{false};
     RingFile rings_;

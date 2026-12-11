@@ -17,6 +17,13 @@
 #include <set>
 #include <iostream>
 #include <stdexcept>
+#include <random>
+#include <iterator>
+#include <thread>
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "primechain_next/store.hpp"
 
 using namespace primechain::next;
 namespace crypto = primechain::crypto;
@@ -690,12 +697,254 @@ void persistenceTests() {
     flipByte(copy1 + "/blocks.dat", size - 40);
     require(!Engine::open(copy1, policy, genesis, error) && error.find("corrupt") != std::string::npos,
             "damaged block frame refused: " + error);
+    {   // `verify`: a healthy store passes; a balance record changed on disk behind the trees' back is found.
+        const std::string bad = (root / "tampered").string();
+        fs::copy(dir, bad, fs::copy_options::recursive);
+        {
+            auto e = Engine::open(dir, policy, genesis, error);
+            require(e && e->verifyState(error), "verify passes on a healthy store: " + error);
+        }
+        {
+            auto backend = state::openLmdb(bad + "/state", 1ull << 30, error);
+            require(backend != nullptr, "open the copy's state: " + error);
+            state::StateView v(backend);
+            std::optional<std::pair<Bytes, Bytes>> first;
+            v.scanPrefix(state::Table::Balances, {}, [&](const Bytes& k, const Bytes& val) {
+                if (val.size() > 3) first.emplace(k, val);
+                return !first;
+            });
+            require(first.has_value(), "a balance record");
+            first->second.back() ^= 0x01;  // the last byte of its last entry
+            v.put(state::Table::Balances, first->first, first->second);
+            v.commit();
+        }
+        auto e = Engine::open(bad, policy, genesis, error);
+        require(e && !e->verifyState(error) && error.find("tree 1") != std::string::npos, "verify finds the changed record: " + error);
+    }
+    {   // An inner node of the balances tree damaged on disk: found by verify (outside review, finding 1).
+        const std::string bad = (root / "inner").string();
+        fs::copy(dir, bad, fs::copy_options::recursive);
+        {
+            auto backend = state::openLmdb(bad + "/state", 1ull << 30, error);
+            require(backend != nullptr, "open the copy's state: " + error);
+            state::StateView v(backend);
+            require(state::treeSize(v, state::TreeId::Balances) > 2, "a balances tree with inner nodes");
+            Bytes key{static_cast<std::uint8_t>(state::TreeId::Balances), 1};
+            state::appendU64(key, 0);
+            auto node = v.get(state::Table::Tree, key);
+            require(node.has_value(), "inner node (1, 0)");
+            (*node)[0] ^= 0x01;
+            v.put(state::Table::Tree, key, *node);
+            v.commit();
+        }
+        auto e = Engine::open(bad, policy, genesis, error);
+        require(e && !e->verifyState(error) && error.find("level 1") != std::string::npos, "verify finds the damaged inner node: " + error);
+    }
+    {   // A damaged length field in an early block frame is refused, and nothing is cut (finding 5).
+        const std::string bad = (root / "length").string();
+        fs::copy(dir, bad, fs::copy_options::recursive);
+        fs::remove_all(bad + "/state");
+        fs::remove(bad + "/blocks.idx");  // so opening scans the whole file
+        Bytes idx;
+        {
+            std::ifstream in(dir + "/blocks.idx", std::ios::binary);
+            idx.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        std::uint64_t offset = 0;
+        for (int i = 7; i >= 0; --i) offset = (offset << 8) | idx.at(8 * 3 + static_cast<std::size_t>(i));  // frame 3
+        const auto before = fs::file_size(bad + "/blocks.dat");
+        {
+            std::fstream f(bad + "/blocks.dat", std::ios::in | std::ios::out | std::ios::binary);
+            f.seekp(static_cast<std::streamoff>(offset + 6));
+            f.put(static_cast<char>(0x7f));  // the length becomes about 2^55
+        }
+        require(!Engine::open(bad, policy, genesis, error) && error.find("corrupt") != std::string::npos &&
+                    fs::file_size(bad + "/blocks.dat") == before,
+                "a damaged length is refused and the file is not cut: " + error);
+    }
     require(!Engine::open(dir, policy, Genesis{}, error), "different validator set refused");
     Policy other = policy;
     other.reward_micro_units = 2000000;
     require(!Engine::open(dir, other, genesis, error), "different policy refused");
     fs::remove_all(root);
     std::cout << "persistence: PASS (" << checks << " checks)\n";
+}
+
+// State store crash points C1-C4 (docs/state-store-design.md section 5): a child mines blocks with transfers
+// into a persistent engine; the parent kills it with SIGKILL at a random moment (building a block, between
+// the block file append and the state commit, during the commit, after it), reopens the chain and checks it
+// is exactly the in-memory replay of its block file (the reference backend, every block's root compared).
+void persistenceCrashTests(std::uint64_t rounds) {
+    namespace fs = std::filesystem;
+    std::string tmpl = (fs::temp_directory_path() / "pcnext-crash-XXXXXX").string();
+    require(mkdtemp(tmpl.data()) != nullptr, "temp dir");
+    const fs::path root(tmpl);
+    Policy policy;
+    policy.snapshot_interval = 5;  // trims the in-memory blocks often
+    policy.epoch_length = 5;       // fee pools are paid out often
+    std::vector<Miner> payouts(3);
+    Genesis genesis;
+    for (auto& p : payouts) genesis.validators.push_back(makeValidator(policy.network_id, p));
+    const std::vector<Miner> miners{newMiner(), newMiner()};
+    const std::string dir = (root / "chain").string();
+    std::mt19937_64 rng(0xc4a5u);
+    std::uint64_t tails = 0, at_tip = 0, last_height = 0, transfers = 0;
+    for (std::uint64_t round = 0; round < rounds; ++round) {
+        const pid_t child = ::fork();
+        require(child >= 0, "fork");
+        if (child == 0) {
+            try {
+                std::string error;
+                auto e = Engine::open(dir, policy, genesis, error);
+                if (!e) _exit(3);
+                for (std::uint64_t n = 0;; ++n) {
+                    mineOne(*e, miners);
+                    if (e->height() > 40 && n % 2 == 0) {  // transfers: balances, the fee pool and nonces change
+                        const Miner& from = miners[n % 4 == 0 ? 0 : 1];
+                        const Miner& to = miners[n % 4 == 0 ? 1 : 0];
+                        try {
+                            const Integer asset = assetWith(*e, from, 100);
+                            e->submitTransfer(makeTransfer(*e, from, {{asset, Amount(20)}}, {{asset, Amount(19), to.address}}, asset, 1,
+                                                           e->nonce(from.address) + 1),
+                                              error);
+                        } catch (const std::exception&) {
+                        }
+                    }
+                }
+            } catch (...) {
+                _exit(4);
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(round == 0 ? 3000 : 20 + rng() % 400));
+        ::kill(child, SIGKILL);
+        int status = 0;
+        ::waitpid(child, &status, 0);
+        require(WIFSIGNALED(status), "the child was still mining when killed (exit " + std::to_string(WEXITSTATUS(status)) + ")");
+        std::string error;
+        auto e = Engine::open(dir, policy, genesis, error);
+        require(e.has_value(), "reopen after kill " + std::to_string(round) + ": " + error);
+        require(e->height() >= last_height, "never behind an earlier reopen");
+        last_height = e->height();
+        (e->blocks().size() > 1 ? tails : at_tip) += 1;  // more than the tip block: blocks after the commit were replayed (C2)
+        const Hash256 tip = e->tip(), state = e->stateRoot();
+        e.reset();
+        std::vector<Block> blocks;
+        {
+            Store store;
+            require(store.open(dir, error), "store: " + error);
+            for (std::uint64_t i = 0; i < store.blockCount(); ++i) {
+                Bytes raw;
+                Block b;
+                require(store.read(i, raw, error) && decode(raw, b, policy.limits, error), "read block");
+                blocks.push_back(std::move(b));
+            }
+        }
+        auto reference = Engine::replay(policy, genesis, blocks, error);  // memory backend; each block re-derived
+        require(reference && reference->tip() == tip && reference->stateRoot() == state,
+                "round " + std::to_string(round) + ": the reopened chain equals its in-memory replay: " + error);
+        transfers = reference->nonce(miners[0].address) + reference->nonce(miners[1].address);
+    }
+    require(transfers > rounds, "transfers were included");
+    fs::remove_all(root);
+    std::cout << "persistence crash: " << rounds << " kills up to height " << last_height << "; " << tails
+              << " reopened with a block file tail replayed, " << at_tip << " at the tip; " << transfers
+              << " transfers; each equal to the in-memory replay ("
+              << checks << " checks)\n";
+}
+
+// State store stage 7: a long run into a persistent engine (blocks, the state store), with a transfer in
+// every block (random assets, to existing and new addresses), reporting time per block, the program's
+// own memory (RssAnon), mapped file pages (RssFile) and the files' sizes. Resumes from `dir`.
+// Not a ctest entry: primechain-next-tests longrun DIR HEIGHT [EVERY]
+double seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+std::uint64_t statusKiB(const std::string& field) {
+    std::ifstream status("/proc/self/status");
+    std::string key;
+    std::uint64_t value = 0;
+    while (status >> key) {
+        if (key == field) { status >> value; return value; }
+        status.ignore(1 << 10, '\n');
+    }
+    return 0;
+}
+void longRun(const std::string& dir, std::uint64_t target, std::uint64_t every) {
+    namespace fs = std::filesystem;
+    Policy policy;
+    policy.network_id = "longrun";
+    std::vector<Miner> payouts(3);
+    Genesis genesis;
+    for (auto& p : payouts) genesis.validators.push_back(makeValidator(policy.network_id, p));
+    std::string error;
+    // The validators are new on every start, so a resumed run must use the genesis it began with.
+    const std::string gfile = dir + ".genesis";
+    if (fs::exists(gfile)) {
+        std::ifstream in(gfile, std::ios::binary);
+        Bytes raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Reader r(raw, 1 << 20);
+        std::uint64_t n = 0;
+        require(r.varint(n), "genesis file");
+        genesis.validators.assign(n, {});
+        for (auto& v : genesis.validators) {
+            Bytes b;
+            require(r.bytes(b, 1 << 20) && decode(b, v, policy.limits, error), "genesis record: " + error);
+        }
+    } else {
+        Writer w;
+        w.varint(genesis.validators.size());
+        for (const auto& v : genesis.validators) w.bytes(encode(v));
+        std::ofstream out(gfile, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(w.data().data()), static_cast<std::streamsize>(w.data().size()));
+    }
+    const double t_open = seconds();
+    auto e = Engine::open(dir, policy, genesis, error);
+    require(e.has_value(), "open: " + error);
+    std::cout << "open at height " << e->height() << " in " << seconds() - t_open << " s, RssAnon " << statusKiB("RssAnon:")
+              << " KiB" << std::endl;
+    const std::vector<Miner> miners{newMiner(), newMiner()};
+    std::vector<Address> receivers;
+    std::mt19937_64 rng(e->height());
+    double t0 = seconds();
+    std::uint64_t h0 = e->height(), sent = 0, refused = 0;
+    auto bytesOf = [&](const std::string& path) {
+        std::error_code ec;
+        const auto n = fs::file_size(path, ec);
+        return ec ? 0 : static_cast<std::uint64_t>(n);
+    };
+    while (e->height() < target) {
+        mineOne(*e, miners);
+        const std::uint64_t h = e->height();
+        if (h > 60) {  // a transfer: a random asset the miner holds, to three receivers (a new one every 10th block)
+            const Miner& from = miners[h % 2];
+            if (h % 10 == 0 || receivers.size() < 3) receivers.push_back(newMiner().address);
+            const std::uint64_t frontier = e->chainFrontier().get_ui();
+            for (int tries = 0; tries < 8; ++tries) {
+                const Integer asset(nextPrime(5 + rng() % (frontier - 5)));
+                if (asset > frontier || e->balance(from.address, asset) < Amount(100)) continue;
+                std::vector<TransferOutput> outs;
+                for (int k = 0; k < 3; ++k) outs.push_back({asset, Amount(1 + rng() % 20), receivers[rng() % receivers.size()]});
+                Amount total;
+                for (const auto& o : outs) total = *total.add(o.amount);
+                const Transfer t = makeTransfer(*e, from, {{asset, *total.add(Amount(1))}}, outs, asset, 1, e->nonce(from.address) + 1);
+                (e->submitTransfer(t, error) ? sent : refused) += 1;
+                break;
+            }
+        }
+        if (h % every == 0 || h == target) {
+            const double t1 = seconds();
+            std::cout << "height " << h << " ms_per_block " << (h > h0 ? 1000.0 * (t1 - t0) / static_cast<double>(h - h0) : 0.0)
+                      << " rss_anon_kb " << statusKiB("RssAnon:") << " rss_file_kb " << statusKiB("RssFile:") << " hwm_kb "
+                      << statusKiB("VmHWM:") << " blocks_mb " << bytesOf(dir + "/blocks.dat") / 1000000 << " state_mb "
+                      << bytesOf(dir + "/state/data.mdb") / 1000000 << " transfers " << sent << " refused " << refused
+                      << " receivers " << receivers.size() << std::endl;
+            t0 = t1;
+            h0 = h;
+        }
+    }
+    const double tv = seconds();
+    require(e->verifyState(error, true), "verify at the end: " + error);
+    std::cout << "verify ok at height " << e->height() << " in " << seconds() - tv << " s" << std::endl;
 }
 
 // ---------------------------------------------------------------- B3.1: parameter table (D20)
@@ -2444,6 +2693,8 @@ int main(int argc, char** argv) {
         else if (mode == "engine") engineTests();
         else if (mode == "transfers") { transferTests(); distributionTests(); }
         else if (mode == "persistence") persistenceTests();
+        else if (mode == "longrun") longRun(argv[2], std::stoull(argv[3]), argc > 4 ? std::stoull(argv[4]) : 10000);
+        else if (mode == "persistence_crash") persistenceCrashTests(argc > 2 ? std::stoull(argv[2]) : 60);
         else if (mode == "parameters") parameterTests();
         else if (mode == "chain") chainTest(argc > 2 ? std::stoull(argv[2]) : 20000);
         else if (mode == "caps") capsTests();

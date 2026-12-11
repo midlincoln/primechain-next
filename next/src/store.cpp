@@ -2,6 +2,7 @@
 
 #include "primechain_next/merkle.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -99,9 +100,40 @@ bool replaceFile(const std::string& dir, const std::string& name, const Bytes& d
 
 }  // namespace
 
+namespace {
+// One frame of blocks.dat at `pos`: its total size, or 0 when incomplete (an interrupted append);
+// `bad` when complete with a wrong checksum. Reads only that frame.
+// A torn append writes a correct length (the frame is one write), so a length above kMaxFrame is damage:
+// `bad`, never truncated away with the valid frames after it (outside review, 2026-12-11).
+constexpr std::uint64_t kMaxFrame = 64ull << 20;
+std::uint64_t frameAt(int fd, std::uint64_t pos, std::uint64_t file_size, bool& bad) {
+    bad = false;
+    if (file_size - pos < 8) return 0;
+    std::uint8_t header[8];
+    if (::pread(fd, header, 8, static_cast<off_t>(pos)) != 8) return 0;
+    const std::uint64_t length = getU64(header);
+    if (length == 0 || length > kMaxFrame) {
+        bad = true;
+        return 1;  // complete but damaged: the caller refuses
+    }
+    if (file_size - pos - 8 < length + 32) return 0;
+    Bytes body(length);
+    Hash256 stored{};
+    if (::pread(fd, body.data(), length, static_cast<off_t>(pos + 8)) != static_cast<ssize_t>(length) ||
+        ::pread(fd, stored.data(), 32, static_cast<off_t>(pos + 8 + length)) != 32)
+        return 0;
+    bad = sha3(body) != stored;
+    return 8 + length + 32;
+}
+}  // namespace
+
+// State store stage 6: the block offsets are not kept in memory, and opening does not read the whole
+// block file. blocks.idx is trusted when its entries increase and its last frame checks; only the frames
+// after it are scanned (an interrupted append). Older frames are checked by their checksum when read, and
+// in full by verifyBlocks(). An index that does not hold is rebuilt by a streaming scan.
 bool Store::open(const std::string& directory, std::string& error) {
     dir_ = directory;
-    offsets_.clear();
+    count_ = 0;
     truncated_ = false;
     std::error_code ec;
     fs::create_directories(dir_, ec);
@@ -109,7 +141,7 @@ bool Store::open(const std::string& directory, std::string& error) {
         error = "create " + dir_ + ": " + ec.message();
         return false;
     }
-    const std::string path = dir_ + "/blocks.dat";
+    const std::string path = dir_ + "/blocks.dat", idx_path = dir_ + "/blocks.idx";
     if (!fs::exists(path)) {
         const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
         if (fd < 0) {
@@ -118,51 +150,144 @@ bool Store::open(const std::string& directory, std::string& error) {
         }
         ::close(fd);
         end_ = 0;
-        if (!writeIndex(error) || !syncDirectory(dir_, error) || !rings_.open(dir_, error)) return false;
+        if (!replaceFile(dir_, "blocks.idx", {}, error) || !syncDirectory(dir_, error) || !rings_.open(dir_, error)) return false;
         rows_ = std::make_shared<RowIndex>();
         return rows_->open(dir_, error);
     }
-    Bytes data;
-    if (!readFile(path, data, error)) return false;
-    std::size_t pos = 0;
-    while (pos < data.size()) {
-        if (data.size() - pos < 8) break;  // incomplete length: interrupted append
-        const std::uint64_t length = getU64(data.data() + pos);
-        if (length > data.size() || data.size() - pos - 8 < length + 32) break;  // incomplete frame
-        const Bytes body(data.begin() + static_cast<std::ptrdiff_t>(pos + 8),
-                         data.begin() + static_cast<std::ptrdiff_t>(pos + 8 + length));
-        const Hash256 sum = sha3(body);
-        if (std::memcmp(sum.data(), data.data() + pos + 8 + length, 32) != 0) {
-            error = "block file corrupt: checksum mismatch in frame " + std::to_string(offsets_.size());
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        error = "cannot open " + path + ": " + std::strerror(errno);
+        return false;
+    }
+    const std::uint64_t file_size = static_cast<std::uint64_t>(fs::file_size(path, ec));
+    // 1. The index, read in pieces: entries must increase and lie in the file; its last frame must check.
+    std::uint64_t indexed = 0, pos = 0;
+    bool trusted = false;
+    if (const int ifd = ::open(idx_path.c_str(), O_RDONLY | O_CLOEXEC); ifd >= 0) {
+        const auto idx_size = static_cast<std::uint64_t>(fs::file_size(idx_path, ec));
+        trusted = !ec && idx_size % 8 == 0;
+        std::uint64_t previous = 0, last = 0;
+        std::vector<std::uint8_t> buffer(1 << 16);
+        for (std::uint64_t at = 0; trusted && at < idx_size; at += buffer.size()) {
+            const std::uint64_t n = std::min<std::uint64_t>(buffer.size(), idx_size - at);
+            trusted = ::pread(ifd, buffer.data(), n, static_cast<off_t>(at)) == static_cast<ssize_t>(n);
+            for (std::uint64_t k = 0; trusted && k < n; k += 8) {
+                last = getU64(buffer.data() + k);
+                const std::uint64_t entry = (at + k) / 8;
+                trusted = last < file_size && (entry == 0 ? last == 0 : last > previous);
+                previous = last;
+            }
+        }
+        ::close(ifd);
+        indexed = trusted ? idx_size / 8 : 0;
+        if (trusted && indexed > 0) {
+            bool bad = false;
+            const std::uint64_t size = frameAt(fd, last, file_size, bad);
+            if (bad) {
+                ::close(fd);
+                error = "block file corrupt: checksum mismatch in frame " + std::to_string(indexed - 1);
+                return false;
+            }
+            trusted = size != 0;
+            pos = last + size;
+        }
+    }
+    if (!trusted) indexed = 0, pos = 0;  // 2. rebuilt from the start, frame by frame
+    std::vector<std::uint64_t> added;    // offsets of the frames after the trusted index
+    while (pos < file_size) {
+        bool bad = false;
+        const std::uint64_t size = frameAt(fd, pos, file_size, bad);
+        if (size == 0) break;  // incomplete final frame: interrupted append
+        if (bad) {
+            ::close(fd);
+            error = "block file corrupt: checksum mismatch in frame " + std::to_string(indexed + added.size());
             return false;
         }
-        offsets_.push_back(pos);
-        pos += 8 + length + 32;
+        added.push_back(pos);
+        pos += size;
     }
+    ::close(fd);
     end_ = pos;
-    if (pos != data.size()) {  // drop an incomplete final frame left by an interrupted append
+    if (pos != file_size) {  // drop an incomplete final frame left by an interrupted append
         if (::truncate(path.c_str(), static_cast<off_t>(pos)) != 0) {
             error = "truncate " + path + ": " + std::strerror(errno);
             return false;
         }
         truncated_ = true;
     }
-    Bytes index;
-    std::string ignored;
-    bool consistent = fs::exists(dir_ + "/blocks.idx") && readFile(dir_ + "/blocks.idx", index, ignored) &&
-                      index.size() == offsets_.size() * 8;
-    for (std::size_t i = 0; consistent && i < offsets_.size(); ++i)
-        consistent = getU64(index.data() + 8 * i) == offsets_[i];
-    if (!consistent && !writeIndex(error)) return false;  // the block index is derived; rebuilt when inconsistent
+    if (!trusted || !added.empty()) {  // the index is derived: rebuilt, or the missing entries appended
+        if (!trusted) {
+            const int tfd = ::open((idx_path + ".tmp").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+            bool ok = tfd >= 0;
+            Bytes chunk;
+            for (std::size_t k = 0; ok && k < added.size(); ++k) {
+                putU64(chunk, added[k]);
+                if (chunk.size() >= (1 << 16) || k + 1 == added.size()) {
+                    ok = writeAll(tfd, chunk, error);
+                    chunk.clear();
+                }
+            }
+            ok = ok && ::fsync(tfd) == 0;
+            if (tfd >= 0) ::close(tfd);
+            if (!ok || ::rename((idx_path + ".tmp").c_str(), idx_path.c_str()) != 0 || !syncDirectory(dir_, error)) {
+                if (error.empty()) error = "rebuild " + idx_path + ": " + std::strerror(errno);
+                return false;
+            }
+        } else {
+            Bytes entries;
+            for (const auto offset : added) putU64(entries, offset);
+            const int ifd = ::open(idx_path.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC);
+            if (ifd < 0 || !writeAll(ifd, entries, error) || ::fsync(ifd) != 0) {
+                if (ifd >= 0) ::close(ifd);
+                if (error.empty()) error = "append " + idx_path + ": " + std::strerror(errno);
+                return false;
+            }
+            ::close(ifd);
+        }
+    }
+    count_ = indexed + added.size();
     if (!rings_.open(dir_, error)) return false;
     rows_ = std::make_shared<RowIndex>();
     return rows_->open(dir_, error);
 }
 
-bool Store::writeIndex(std::string& error) const {
-    Bytes index;
-    for (const auto offset : offsets_) putU64(index, offset);
-    return replaceFile(dir_, "blocks.idx", index, error);
+bool Store::verifyBlocks(std::string& error) const {
+    const int fd = ::open((dir_ + "/blocks.dat").c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        error = std::string("open blocks.dat: ") + std::strerror(errno);
+        return false;
+    }
+    std::uint64_t pos = 0, n = 0;
+    for (; pos < end_; ++n) {
+        std::uint64_t offset = 0;
+        bool bad = false;
+        const std::uint64_t size = frameAt(fd, pos, end_, bad);
+        if (n >= count_ || !offsetOf(n, offset, error) || offset != pos || size == 0 || bad) {
+            ::close(fd);
+            error = "block file corrupt at frame " + std::to_string(n) + (error.empty() ? "" : ": " + error);
+            return false;
+        }
+        pos += size;
+    }
+    ::close(fd);
+    if (n != count_) {
+        error = "block index lists " + std::to_string(count_) + " frames, the file holds " + std::to_string(n);
+        return false;
+    }
+    return true;
+}
+
+bool Store::offsetOf(std::uint64_t index, std::uint64_t& offset, std::string& error) const {
+    const int ifd = ::open((dir_ + "/blocks.idx").c_str(), O_RDONLY | O_CLOEXEC);
+    std::uint8_t entry[8];
+    const bool ok = ifd >= 0 && ::pread(ifd, entry, 8, static_cast<off_t>(8 * index)) == 8;
+    if (ifd >= 0) ::close(ifd);
+    if (!ok) {
+        error = "block index unreadable at entry " + std::to_string(index);
+        return false;
+    }
+    offset = getU64(entry);
+    return true;
 }
 
 bool Store::append(const Bytes& block, std::string& error) {
@@ -183,11 +308,12 @@ bool Store::append(const Bytes& block, std::string& error) {
         return false;
     }
     ::close(fd);
-    offsets_.push_back(end_);
+    const std::uint64_t offset = end_;
     end_ += frame.size();
-    // Append the new offset to the index (derived data; a stale index is rebuilt on open).
+    ++count_;
+    // Append the new offset to the index (derived data; a missing entry is added on open).
     Bytes entry;
-    putU64(entry, offsets_.back());
+    putU64(entry, offset);
     const int ifd = ::open((dir_ + "/blocks.idx").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
     if (ifd < 0 || !writeAll(ifd, entry, error)) {
         if (ifd >= 0) ::close(ifd);
@@ -199,8 +325,14 @@ bool Store::append(const Bytes& block, std::string& error) {
 }
 
 bool Store::read(std::uint64_t index, Bytes& block, std::string& error) const {
-    if (index >= offsets_.size()) {
+    std::uint64_t offset = 0;
+    if (index >= count_) {
         error = "block index out of range";
+        return false;
+    }
+    if (!offsetOf(index, offset, error)) return false;
+    if (offset >= end_) {
+        error = "block file corrupt at frame " + std::to_string(index) + " (its index entry)";
         return false;
     }
     const int fd = ::open((dir_ + "/blocks.dat").c_str(), O_RDONLY | O_CLOEXEC);
@@ -209,12 +341,13 @@ bool Store::read(std::uint64_t index, Bytes& block, std::string& error) const {
         return false;
     }
     std::uint8_t header[8];
-    bool ok = ::pread(fd, header, 8, static_cast<off_t>(offsets_[index])) == 8;
+    bool ok = ::pread(fd, header, 8, static_cast<off_t>(offset)) == 8;
     const std::uint64_t length = ok ? getU64(header) : 0;
-    block.assign(length, 0);
+    if (length > end_ - offset) ok = false;  // a damaged length must not allocate beyond the file
+    block.assign(ok ? length : 0, 0);
     Hash256 stored{};
-    ok = ok && ::pread(fd, block.data(), length, static_cast<off_t>(offsets_[index] + 8)) == static_cast<ssize_t>(length) &&
-         ::pread(fd, stored.data(), 32, static_cast<off_t>(offsets_[index] + 8 + length)) == 32;
+    ok = ok && ::pread(fd, block.data(), length, static_cast<off_t>(offset + 8)) == static_cast<ssize_t>(length) &&
+         ::pread(fd, stored.data(), 32, static_cast<off_t>(offset + 8 + length)) == 32;
     ::close(fd);
     if (!ok || sha3(block) != stored) {
         error = "block file corrupt at frame " + std::to_string(index);

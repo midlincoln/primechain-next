@@ -3,6 +3,7 @@
 #include "primechain_next/merkle.hpp"
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <stdexcept>
 
@@ -113,6 +114,14 @@ AssetId assetFromKey(const Bytes& k, std::size_t& at) {
     return x;
 }
 
+Hash256 primeLeaf(const Integer& p, std::uint64_t height, const Amount& issued) {
+    Writer w;
+    w.integer(p);
+    w.varint(height);
+    w.amount(issued);
+    return merkleLeafHash(w.data());
+}
+
 Bytes balanceKey(const AssetId& x, const Address& a) {
     Bytes k = assetKey(x);
     k.insert(k.end(), a.begin(), a.end());
@@ -182,10 +191,15 @@ void AssetLedger::touch(std::uint64_t height) {
 bool AssetLedger::addMainPrime(const Integer& p, std::uint64_t height, const Amount& issued, std::string& error) {
     if (height < height_) { error = "main prime: block below the last one applied"; return false; }
     if (mainPrime(p)) { error = "main prime recorded twice"; return false; }
+    // The primes tree (in the state root): one leaf per main prime, appended in block order; the record
+    // never changes. Record: height, issued, leaf index (readers parse the leading fields).
+    const std::uint64_t index = state::treeSize(state_, state::TreeId::Primes);
     Writer w;
     w.varint(height);
     w.amount(issued);
+    w.varint(index);
     state_.put(state::Table::Primes, state::integerKey(p), w.data());
+    state::treeSet(state_, state::TreeId::Primes, index, primeLeaf(p, height, issued));
     touch(height);
     return true;
 }
@@ -655,6 +669,62 @@ std::vector<Address> AssetLedger::holdersOf(const AssetId& x) const {
         return true;
     });
     return out;
+}
+
+bool AssetLedger::verifyState(std::string& error) const {
+    std::size_t held = 0, open = 0;
+    bool ok = true;
+    auto fail = [&](const std::string& why) {
+        error = why;
+        ok = false;
+        return false;
+    };
+    state::TreeCheck primes(state_, state::TreeId::Primes);
+    state_.scanPrefix(state::Table::Primes, {}, [&](const Bytes& k, const Bytes& v) {
+        Integer p;
+        mpz_import(p.get_mpz_t(), k.at(0), 1, 1, 1, 0, k.data() + 1);
+        Reader r(v, kMaxInt);
+        std::uint64_t height = 0, index = 0;
+        Amount issued;
+        if (!r.varint(height) || !r.amount(issued) || !r.varint(index) || !r.done()) return fail("primes: bad record");
+        return ok = primes.add(index, primeLeaf(p, height, issued), error);
+    });
+    if (!ok || !primes.finish(error)) return false;
+    state::TreeCheck balances(state_, state::TreeId::Balances);
+    state_.scanPrefix(state::Table::Balances, {}, [&](const Bytes& k, const Bytes& v) {
+        std::size_t at = 0;
+        const AssetId x = assetFromKey(k, at);
+        const Address a(k.begin() + static_cast<std::ptrdiff_t>(at), k.end());
+        const auto b = readBalance(v);
+        if (!balances.add(b->index, balanceLeaf(x, a, b->entries), error)) return ok = false;
+        const bool holding = state_.get(state::Table::Holdings, holdingKey(a, x)).has_value();
+        if (holding != !b->entries.empty()) return fail("holdings: does not match the balance of " + a);
+        held += holding;
+        return true;
+    });
+    if (!ok || !balances.finish(error)) return false;
+    std::size_t holdings = 0;
+    state_.scanPrefix(state::Table::Holdings, {}, [&](const Bytes&, const Bytes&) { return ++holdings, true; });
+    if (holdings != held) return fail("holdings: entries without a balance"), false;
+    state::TreeCheck pools(state_, state::TreeId::Pools);
+    state_.scanPrefix(state::Table::Pools, {}, [&](const Bytes& k, const Bytes& v) {
+        std::size_t at = 0;
+        const AssetId x = assetFromKey(k, at);
+        Reader r(v, kMaxInt);
+        std::uint64_t index = 0;
+        Amount amount;
+        if (!r.varint(index) || !r.amount(amount) || !r.done()) return fail("pools: bad record");
+        if (!pools.add(index, poolLeaf(x, amount), error)) return ok = false;
+        const bool listed = state_.get(state::Table::PoolsOpen, k).has_value();
+        if (listed != !(amount == Amount{})) return fail("open pools: does not match the pool of " + x.str());
+        open += listed;
+        return true;
+    });
+    if (!ok || !pools.finish(error)) return false;
+    std::size_t listed = 0;
+    state_.scanPrefix(state::Table::PoolsOpen, {}, [&](const Bytes&, const Bytes&) { return ++listed, true; });
+    if (listed != open) return fail("open pools: entries without a pool"), false;
+    return true;
 }
 
 // ---------------------------------------------------------------- rows on disk (B3.5)

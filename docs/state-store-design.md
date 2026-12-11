@@ -165,3 +165,63 @@ would not be noticed until that record is used. Two guards:
 - Effort: several days of work, then the tests above. The testnet keeps running on the current
   build meanwhile; the 1,200 MB cap is about 18 days away (2026-12-29), and the miners can be
   slowed if the work takes longer.
+
+## 9. As built (2026-12-11)
+
+What the code does, where it differs from the sections above, and what is still open.
+
+- **Commit:** `Engine::commitState` after every sealed block, after the block file append (rule 3).
+  The light state (governance, rings, notes, banks, the ledger's light part) is the Meta record
+  `light` in the same transaction. `snapshot.dat` is gone; `snapshot_interval` now only says how
+  often a persistent engine trims the blocks it keeps in memory.
+- **Open:** state at the tip → no replay (the tip block and its ring batch are loaded into
+  memory). C2 → the blocks after the state are replayed. C5 (no `light` record) → the genesis
+  state is seeded and every block is replayed, committing as it goes, so an interrupted rebuild
+  continues. C6 → refused, naming the state directory to delete. C7 → the light state's policy and
+  genesis checks refuse.
+- **Dry runs** push a layer on the ledger's view; no commit happens at a depth above 1 or with
+  `persistent_state_` off (also set off inside dry runs, so they never trim blocks). A copy of an
+  engine (tests, and the test-only copy mode of dry runs) copies an LMDB view into memory: LMDB is
+  never opened twice in one process.
+- **Test 1 (reference comparison)** is done by replay: a block re-derived in memory must encode to
+  the same bytes as the stored block, state root included, so an in-memory replay of a block file
+  written with LMDB compares the two backends at every block (`next_ring_mine_persistence`,
+  `next_persistence_crash`).
+- **Test 2 (crash):** `next_state_crash` (200 kills during LMDB commits) and
+  `next_persistence_crash` (60 kills of a mining engine at random moments; each reopen equals the
+  in-memory replay of its block file; in one run 18 of 60 reopened with a tail to replay, C2).
+  C5 and C6 are staged in `next_persistence`.
+- **`verify`:** `primechain-next-validator verify --config FILE` (node stopped): every tree
+  recomputed from its records, holdings and open pools against balances and pools, the state root
+  against the tip block, and every frame of the block file. The validator runs the same check
+  without the block file at every start (`state store verified ... in N ms` in its log); at large
+  state sizes this should run only after an unclean stop.
+- **Memory status:** `rss_anon_kb` and `rss_file_kb` in `status`.
+- **Block file (stage 6), found while doing it:** opening read the whole `blocks.dat` into memory
+  to check it, a start-up peak of the block file's size (about 600 MB at 1M blocks); the audit
+  missed it. Opening now trusts `blocks.idx` when its entries increase and its last frame checks,
+  scans only the frames after it (streaming), and keeps no offsets in memory (they are read from
+  `blocks.idx`). Older frames are checked by their checksum when read, and all of them by `verify`.
+- **Certificates (stage 6):** the copy of every certificate loaded at open was kept for the life
+  of the process (and later loads returned that stale copy); `load()` now reads `certs.dat`. Still
+  in memory: the 1,000-block window and the checkpoints (one per 1,000 blocks, about 10 MB per
+  million blocks), and `Node::durable()` copies them at every save. Bounded, but it grows with the
+  chain: on the revisit list (memory-audit.md).
+
+### Outside review (2026-12-11) and what changed
+
+A fresh reviewer read the design and the code (not my reasoning). It found no crash window that
+leaves the files inconsistent undetected; it found gaps in `verify` and in fail-stop handling:
+
+| # | Finding | Done |
+|---|---|---|
+| 1 | `verify` compared leaves and the root, never the nodes between: a damaged inner node passed and later forked the validator | `TreeCheck` checks every node of every level against its children, streaming (one bit per leaf; my first version built a map of all leaves, too big at millions) |
+| 2 | `Primes` and `LastPaid` were neither in the root nor checked | `Primes` is now a fourth append-only tree in the state root (one leaf per main prime: prime, height, issued; the record never changes). `LastPaid` is derived from the ring rows (digest in the light state); its check is on the rings revisit list |
+| 3 | a damaged record at start threw past the daemon's handler (abort, no advice) | `Engine::open` and the start check are caught; the message names the state directory to delete |
+| 4 | a commit skipped because a dry-run layer was left open would be silent | fail-stop: a persistent engine throws |
+| 5 | a damaged length field in the block file looked like a torn append and was truncated away with every valid frame after it | a length of 0 or over 64 MB is damage and is refused; only a frame that runs past the end of the file is cut |
+| 6 | `verify` opens the engine (repairs a torn tail, replays a C2 tail) before checking | accepted: those are the same repairs a start does; documented |
+| 7 | older block frames are checked only when read or by `verify` | accepted trade-off (section above) |
+| 8 | `certs.dat` is read whole at each `load()` (small, transient); MDB_TXN_FULL not handled (fail-stop) | noted |
+
+The state root now covers four trees: primes, balances, pools, accounts.

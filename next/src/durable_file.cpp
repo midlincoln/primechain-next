@@ -297,13 +297,51 @@ bool decodeDurable(const Bytes& data, Durable& out, const std::string& network_i
     return true;
 }
 
+namespace {
+// The certificate log's frames from `pos` (an incomplete final frame stops the scan at its start).
+bool parseCertLog(const Bytes& file, const std::string& certs, std::map<InstanceId, Certificate>* out,
+                  std::optional<InstanceId>& last, std::uint64_t& frames, std::size_t& pos, std::string& error) {
+    while (pos < file.size()) {
+        if (file.size() - pos < 16) break;  // an incomplete final frame
+        const std::uint64_t n = getU64(file.data() + pos);
+        const Hash256 lh = sha3(Bytes(file.begin() + static_cast<std::ptrdiff_t>(pos), file.begin() + static_cast<std::ptrdiff_t>(pos + 8)));
+        if (!std::equal(lh.begin(), lh.begin() + 8, file.begin() + static_cast<std::ptrdiff_t>(pos + 8)) || n == 0 || n > kMaxCertFrame) {
+            error = "corrupt certificate log " + certs + ": bad frame length at offset " + std::to_string(pos);
+            return false;
+        }
+        if (file.size() - pos - 16 < n + 32) break;  // an incomplete final frame
+        const Bytes frame(file.begin() + static_cast<std::ptrdiff_t>(pos + 16),
+                          file.begin() + static_cast<std::ptrdiff_t>(pos + 16 + n));
+        const Hash256 fh = sha3(frame);
+        if (!std::equal(fh.begin(), fh.end(), file.begin() + static_cast<std::ptrdiff_t>(pos + 16 + n))) {
+            error = "corrupt certificate log " + certs + ": checksum mismatch at offset " + std::to_string(pos);
+            return false;
+        }
+        Reader r(frame, 64);
+        InstanceId id;
+        Bytes raw;
+        Certificate c;
+        std::string inner;
+        if (!r.varint(id.h) || !r.varint(id.k) || !r.bytes(raw, frame.size()) || !r.done() ||
+            !decode(raw, c, storedLimits(), inner) || c.id != id || (last && !(*last < id))) {
+            error = "corrupt certificate log " + certs + ": bad frame at offset " + std::to_string(pos) + " " + inner;
+            return false;
+        }
+        if (out) (*out)[id] = std::move(c);
+        last = id;
+        ++frames;
+        pos += 16 + n + 32;
+    }
+    return true;
+}
+}  // namespace
+
 bool DurableFile::open(const std::string& directory, const std::string& network_id, bool& found, std::string& error) {
     dir_ = directory;
     network_ = network_id;
     last_.clear();
     last_cert_.reset();
     cert_frames_ = 0;
-    loaded_.clear();
     const std::string state = dir_ + "/" + kStateName, certs = dir_ + "/" + kCertName;
     std::error_code ec;
     const bool has_state = fs::exists(state, ec), has_certs = fs::exists(certs, ec);
@@ -335,40 +373,10 @@ bool DurableFile::open(const std::string& directory, const std::string& network_
         return false;
     }
     last_ = std::move(body);
-    // The certificate log.
+    // The certificate log: checked here, not kept (load() reads it again; state store stage 6).
     if (!readFile(certs, file, error)) return false;
     std::size_t pos = 0;
-    while (pos < file.size()) {
-        if (file.size() - pos < 16) break;  // an incomplete final frame
-        const std::uint64_t n = getU64(file.data() + pos);
-        const Hash256 lh = sha3(Bytes(file.begin() + static_cast<std::ptrdiff_t>(pos), file.begin() + static_cast<std::ptrdiff_t>(pos + 8)));
-        if (!std::equal(lh.begin(), lh.begin() + 8, file.begin() + static_cast<std::ptrdiff_t>(pos + 8)) || n == 0 || n > kMaxCertFrame) {
-            error = "corrupt certificate log " + certs + ": bad frame length at offset " + std::to_string(pos);
-            return false;
-        }
-        if (file.size() - pos - 16 < n + 32) break;  // an incomplete final frame
-        const Bytes frame(file.begin() + static_cast<std::ptrdiff_t>(pos + 16),
-                          file.begin() + static_cast<std::ptrdiff_t>(pos + 16 + n));
-        const Hash256 fh = sha3(frame);
-        if (!std::equal(fh.begin(), fh.end(), file.begin() + static_cast<std::ptrdiff_t>(pos + 16 + n))) {
-            error = "corrupt certificate log " + certs + ": checksum mismatch at offset " + std::to_string(pos);
-            return false;
-        }
-        Reader r(frame, 64);
-        InstanceId id;
-        Bytes raw;
-        Certificate c;
-        std::string inner;
-        if (!r.varint(id.h) || !r.varint(id.k) || !r.bytes(raw, frame.size()) || !r.done() ||
-            !decode(raw, c, storedLimits(), inner) || c.id != id || (last_cert_ && !(*last_cert_ < id))) {
-            error = "corrupt certificate log " + certs + ": bad frame at offset " + std::to_string(pos) + " " + inner;
-            return false;
-        }
-        loaded_[id] = std::move(c);
-        last_cert_ = id;
-        ++cert_frames_;
-        pos += 16 + n + 32;
-    }
+    if (!parseCertLog(file, certs, nullptr, last_cert_, cert_frames_, pos, error)) return false;
     if (pos < file.size()) {  // an interrupted append: drop the partial frame (as the block file does)
         if (::truncate(certs.c_str(), static_cast<off_t>(pos)) != 0) {
             error = "truncate " + certs + ": " + std::strerror(errno);
@@ -383,8 +391,14 @@ bool DurableFile::load(Durable& out, std::string& error) const {
         error = "corrupt consensus state " + dir_ + "/" + kStateName + ": " + error;
         return false;
     }
-    out.certificates = loaded_;
-    return true;
+    // The certificates as they are on disk now (not kept in memory between loads).
+    Bytes file;
+    if (!readFile(dir_ + "/" + kCertName, file, error)) return false;
+    std::optional<InstanceId> last;
+    std::uint64_t frames = 0;
+    std::size_t pos = 0;
+    out.certificates.clear();
+    return parseCertLog(file, dir_ + "/" + kCertName, &out.certificates, last, frames, pos, error);
 }
 
 bool DurableFile::appendCertificates(const Durable& d, std::string& error) {

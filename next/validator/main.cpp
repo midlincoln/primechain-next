@@ -11,6 +11,10 @@
 #include <openssl/crypto.h>
 
 #include <cerrno>
+#include <chrono>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -33,6 +37,7 @@ int usage() {
                  "  observer-key --key FILE                an observer's own key (hybrid, plain file); with observer_key\n"
                  "                                         in a follower's config it signs checkpoints\n"
                  "  reindex --config FILE                  rebuild a stopped follower's index (index = true) from its store\n"
+                 "  verify --config FILE                   check a stopped node's state store against its records and its tip block\n"
                  "  status --config FILE                   status, over the local operator socket\n"
                  "  stop --config FILE                     stop it, over the local operator socket\n"
                  "  version                                the build commit\n";
@@ -130,6 +135,40 @@ int genesis(const std::string& network, const std::string& out, const std::vecto
     return 0;
 }
 
+// State store `verify` (docs/state-store-design.md section 5): the node must be stopped.
+int verifyCommand(const Config& config) {
+    const int lock = ::open((config.data_dir + "/LOCK").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lock < 0 || ::flock(lock, LOCK_EX | LOCK_NB) != 0) {
+        std::cerr << "verify: another process is using " << config.data_dir << " (stop the node first)\n";
+        if (lock >= 0) ::close(lock);
+        return 1;
+    }
+    std::string error;
+    GenesisFile g;
+    int rc = 1;
+    if (!readGenesisFile(config.genesis_path, g, error)) {
+        std::cerr << "verify: " << error << "\n";
+    } else {
+        try {
+            const auto t0 = std::chrono::steady_clock::now();
+            auto e = Engine::open(config.data_dir + "/chain", policyFor(g), g.genesis, error);
+            if (!e) {
+                std::cerr << "verify: cannot open the chain store: " << error << "\n";
+            } else if (!e->verifyState(error, /*block_file=*/true)) {
+                std::cerr << "verify: FAILED at height " << e->height() << ": " << error << "\n";
+            } else {
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                std::cout << "verify: ok at height " << e->height() << ", state root " << hex(e->stateRoot()) << " (" << ms << " ms)\n";
+                rc = 0;
+            }
+        } catch (const std::exception& ex) {
+            std::cerr << "verify: " << ex.what() << "\n";
+        }
+    }
+    ::close(lock);
+    return rc;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -177,6 +216,16 @@ int main(int argc, char** argv) {
             return 1;
         }
         return reindexCommand(config);
+    }
+    if (command == "verify") {  // a validator's or a follower's config; the node must be stopped
+        if (!options.count("config")) return usage();
+        Config config;
+        std::string error;
+        if (!readConfig(options["config"], config, error, false) && !readConfig(options["config"], config, error, true)) {
+            std::cerr << "config: " << error << "\n";
+            return 1;
+        }
+        return verifyCommand(config);
     }
     if (command == "run" || command == "follow" || command == "status" || command == "stop") {
         if (!options.count("config")) return usage();

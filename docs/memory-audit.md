@@ -135,3 +135,11 @@ blocks. Repeat this audit, with numbers, before each of:
 - **lending** (notes) and **banks** in real use;
 - **cash**;
 - and before the **public testnet**.
+
+Carried over from the state store work (2026-12-11), to settle at those revisits:
+
+- the consensus certificates: the 1,000-block window and the checkpoints (about 10 MB per million
+  blocks) stay in memory, and `Node::durable()` copies them at every save;
+- `LastPaid` (R13 payout marks) is derived from ring rows and is not checked by `verify` yet;
+- missed by this audit and fixed: opening read the whole block file into memory (about 600 MB at
+  1M blocks); the certificate copy loaded at open was kept for the life of the process.

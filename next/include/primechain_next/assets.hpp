@@ -174,6 +174,8 @@ public:
     bool flushRows(std::string& error);
     // After attaching: the index holds exactly the rows the state says (count and digest).
     bool verifyRowIndex(std::string& error) const;
+    // State store `verify`: balances and pools trees against their records, holdings and open pools against them.
+    bool verifyState(std::string& error) const;
     std::uint64_t rowCount() const { return row_count_; }
     std::uint64_t rowsHeight() const { return rows_height_; }   // the latest block with a row
     std::size_t rowsInMemory() const { return rows_.size(); }

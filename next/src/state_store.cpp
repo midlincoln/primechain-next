@@ -353,4 +353,43 @@ Hash256 treeRootFromLeaves(const StateView& v, TreeId id) {
     return merkleRootOfLeafHashes(leaves);
 }
 
+TreeCheck::TreeCheck(const StateView& v, TreeId id) : v_(v), id_(id), size_(treeSize(v, id)), seen_(size_, false) {}
+
+bool TreeCheck::add(std::uint64_t index, const Hash256& leaf_hash, std::string& error) {
+    const std::string name = "tree " + std::to_string(static_cast<int>(id_));
+    if (index >= size_ || seen_[index]) {
+        error = name + ": record index " + std::to_string(index) + (index >= size_ ? " past the end" : " used twice");
+        return false;
+    }
+    seen_[index] = true;
+    ++count_;
+    if (node(v_, id_, 0, index) != leaf_hash) {
+        error = name + ": leaf " + std::to_string(index) + " does not match its record";
+        return false;
+    }
+    return true;
+}
+
+bool TreeCheck::finish(std::string& error) const {
+    const std::string name = "tree " + std::to_string(static_cast<int>(id_));
+    if (count_ != size_) {
+        error = name + ": " + std::to_string(count_) + " records for " + std::to_string(size_) + " leaves";
+        return false;
+    }
+    // Every stored node above the leaves, level by level, from the stored level below (streaming).
+    std::uint64_t width = size_;
+    for (std::uint8_t level = 0; width > 1; ++level) {
+        for (std::uint64_t p = 0; 2 * p < width; ++p) {
+            const Hash256 left = node(v_, id_, level, 2 * p);
+            const Hash256 up = 2 * p + 1 < width ? merkleNode(left, node(v_, id_, level, 2 * p + 1)) : left;
+            if (node(v_, id_, static_cast<std::uint8_t>(level + 1), p) != up) {
+                error = name + ": node (level " + std::to_string(level + 1) + ", " + std::to_string(p) + ") does not match its children";
+                return false;
+            }
+        }
+        width = (width + 1) / 2;
+    }
+    return true;
+}
+
 }  // namespace primechain::next::state

@@ -99,7 +99,6 @@ private:
     std::optional<InstanceId> last_cert_;  // the highest certificate in certs.dat
     std::uint64_t cert_frames_{0};
     std::uint64_t writes_{0};
-    std::map<InstanceId, Certificate> loaded_;  // from certs.dat at open
 };
 
 }  // namespace primechain::next::consensus

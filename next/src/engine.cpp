@@ -6,6 +6,7 @@
 #include "primechain_next/merkle.hpp"
 
 #include <algorithm>
+#include <map>
 #include <stdexcept>
 
 namespace primechain::next {
@@ -161,8 +162,8 @@ Hash256 Engine::stateRoot() const {
     w.integer(chain_frontier_);
     w.integer(accepted_frontier_);
     w.hash(validatorEpochDigest());
-    // State store design: three append-only Merkle trees, each by (leaf count, root).
-    for (const auto id : {state::TreeId::Balances, state::TreeId::Pools, state::TreeId::Accounts}) {
+    // State store design: four append-only Merkle trees (primes, balances, pools, accounts), each by (leaf count, root).
+    for (const auto id : {state::TreeId::Primes, state::TreeId::Balances, state::TreeId::Pools, state::TreeId::Accounts}) {
         w.varint(state::treeSize(ledger_.state(), id));
         w.hash(state::treeRoot(ledger_.state(), id));
     }
@@ -912,6 +913,28 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     return block;
 }
 
+bool Engine::verifyState(std::string& error, bool block_file) const {
+    if (block_file && store_ && !store_->verifyBlocks(error)) return false;
+    if (!ledger_.verifyState(error)) return false;
+    state::TreeCheck accounts(ledger_.state(), state::TreeId::Accounts);
+    bool ok = true;
+    ledger_.state().scanPrefix(state::Table::Accounts, {}, [&](const Bytes& k, const Bytes&) {
+        const Address a(k.begin(), k.end());
+        const auto rec = readAccount(ledger_.state(), a);
+        Writer leaf;
+        leaf.text(a);
+        leaf.hash(sha3(rec->key));
+        leaf.varint(rec->nonce);
+        return ok = accounts.add(rec->index, merkleLeafHash(leaf.data()), error);
+    });
+    if (!ok || !accounts.finish(error)) return false;
+    if (!blocks_.empty() && blocks_.back().header.height == height_ && blocks_.back().header.state_root != stateRoot()) {
+        error = "the state root does not match block " + std::to_string(height_);
+        return false;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------- replay and persistence (D19)
 
 namespace {
@@ -920,7 +943,11 @@ const Bytes kLightKey{'l', 'i', 'g', 'h', 't'};
 
 void Engine::commitState() {
     state::StateView& v = ledger_.state();
-    if (v.depth() != 1 || !v.owns()) return;  // a dry run or a read-only copy: nothing reaches the backend
+    if (v.depth() != 1 || !v.owns()) {  // a dry run or a copy: nothing reaches the backend
+        // A persistent engine must commit every block: a layer left pushed would silently stop all commits.
+        if (persistent_state_) throw std::logic_error("state store: a block sealed with a dry-run layer still open");
+        return;
+    }
     if (persistent_state_) v.put(state::Table::Meta, kLightKey, encodeState());
     v.commit();  // LMDB: one synced transaction (crash point C3: all or nothing)
 }

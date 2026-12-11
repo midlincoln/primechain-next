@@ -270,7 +270,10 @@ public:
     // which cannot fill 1 MB with works cheaply; 0 = from the parameter.
     void setRingValueLimitForTesting(std::size_t bytes) { ring_value_limit_for_testing_ = bytes; }
     std::size_t ringValueLimit(std::uint64_t height) const;
-    Bytes stateEncoding() const { return encodeState(); }  // the snapshot encoding (tests compare it)
+    Bytes stateEncoding() const { return encodeState(); }
+    // State store `verify` (design section 5; LMDB has no checksums): every tree recomputed from its records,
+    // the derived tables checked against them, and the state root against the tip block's header.
+    bool verifyState(std::string& error, bool block_file = false) const;  // block_file: also every frame of blocks.dat  // the snapshot encoding (tests compare it)
 
     // A3.2 N4: catch-up by block files. The stored encodings of height h (from the Store; false without
     // persistence or past the tip): its block, and the ring batch applied before it, if any.

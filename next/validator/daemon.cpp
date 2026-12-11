@@ -107,6 +107,25 @@ void logLine(const std::string& text) {
     std::cerr << stamp << ms << " " << text << std::endl;
 }
 
+// State store `verify` at every start (design section 5: LMDB has no checksums). It reads the whole state
+// once: at testnet sizes milliseconds; at large sizes this should run only after an unclean stop.
+bool verifyAtStart(const Engine& e, std::string& error) {
+    const std::uint64_t t0 = nowMs();
+    bool ok = false;
+    try {
+        ok = e.verifyState(error);
+    } catch (const std::exception& ex) {  // a damaged record throws while it is read
+        error = ex.what();
+    }
+    if (!ok) {
+        error = "state store check failed at height " + std::to_string(e.height()) + ": " + error +
+                " (stop, delete the chain's state directory, and start again: it is rebuilt from the block file)";
+        return false;
+    }
+    logLine("state store verified at height " + std::to_string(e.height()) + " in " + std::to_string(nowMs() - t0) + " ms");
+    return true;
+}
+
 std::uint64_t rssKb(const char* field = "VmRSS:") {
     std::ifstream in("/proc/self/status");
     std::string line;
@@ -639,8 +658,14 @@ bool Daemon::startup(std::string& error) {
                 return indexReplayed(e, b, batch);
             };
         }
-        auto engine = Engine::open(chain, policy_, genesis_.genesis, error, replayed);
+        std::optional<Engine> engine;
+        try {
+            engine = Engine::open(chain, policy_, genesis_.genesis, error, replayed);
+        } catch (const std::exception& ex) {  // a damaged state store record
+            error = std::string(ex.what()) + " (stop, delete the chain's state directory, and start again: it is rebuilt from the block file)";
+        }
         if (!engine) { error = "cannot open the chain store: " + error; return false; }
+        if (!verifyAtStart(*engine, error)) return false;
         engine_.emplace(std::move(*engine));
         mode_ = Mode::Follow;
         if (config_.index && !finishIndex(error)) return false;
@@ -667,8 +692,14 @@ bool Daemon::startup(std::string& error) {
         error = "consensus state in " + chain + " but no block file (blocks.dat): refusing to start";
         return false;
     }
-    auto engine = Engine::open(chain, policy_, genesis_.genesis, error);
+    std::optional<Engine> engine;
+    try {
+        engine = Engine::open(chain, policy_, genesis_.genesis, error);
+    } catch (const std::exception& ex) {  // a damaged state store record
+        error = std::string(ex.what()) + " (stop, delete the chain's state directory, and start again: it is rebuilt from the block file)";
+    }
     if (!engine) { error = "cannot open the chain store: " + error; return false; }
+    if (!verifyAtStart(*engine, error)) return false;
     if (has_marker_) {
         // A3.2 N4: a catch-up was under way. The Store is ahead of the consensus state, which is kept (valid
         // up to the marker's fork height): catch up first, then join consensus.
@@ -2356,6 +2387,8 @@ std::string Daemon::statusText() const {
       << "refused_handshakes: " << refused_handshakes_ << "\n"
       << "links_up_total: " << links_up_ << "\n"
       << "rss_kb: " << rssKb() << "\n"
+      << "rss_anon_kb: " << rssKb("RssAnon:") << "\n"   // the program's own memory
+      << "rss_file_kb: " << rssKb("RssFile:") << "\n"   // mapped files (the state store's pages): given back under pressure
       << "peak_rss_kb: " << rssKb("VmHWM:") << "\n"
       << "uptime_ms: " << nowMs() - started_ << "\n";
     std::size_t ready = 0;
