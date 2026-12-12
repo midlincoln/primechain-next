@@ -32,7 +32,7 @@ after notice (rule 5). In that sense the validators are both the "Fed" and the e
 
 | Kind | Parameters | Notice | Step limit | Judged by |
 |---|---|---|---|---|
-| **Money** (marked 💰 below) | 1 main reward, 17 ring prime value, 19 backlog share, 25 rings per epoch (κ) | monetary notice (81, proposed 10,000 blocks) | at most 25% per vote for 1 and 17 (82, proposed) | the Fed's mandate; each vote names the goal it serves |
+| **Money** (marked 💰 below) | 1 main reward, 17 ring prime value, 19 backlog share, 25 rings per epoch (κ), 92 Fed tax, 93 Fed fund target | monetary notice (81, proposed 10,000 blocks) | at most 25% per vote for 1 and 17 (82, proposed) | the Fed's mandate; each vote names the goal it serves |
 | **Technical** | all others (limits, sizes, fees, timeouts) | general notice (11, 100 blocks) | none | keeping validators fast and safe |
 
 ## Not parameters
@@ -54,6 +54,8 @@ so far. The rest is designed or planned.
 | 2 | prime finder's share (composites get the rest) | 50% | D8, engine |
 | 3 | composites per range, at most | 1,024 | D4, engine |
 | 4 | main-chain integer size, at most | 64 bytes | D14, engine |
+| 92 | 💰 **Fed tax**: share of each main reward paid to the Fed fund, taken before the split of 2 (decided 2026-12-12) | to be set (proposed 5%); **at most 10%, a hard bound no vote can pass** | monetary-layer, "The Fed tax" |
+| 93 | 💰 **Fed fund target**: while the fund holds at least this, the tax of 92 is 0 | open (proposed: a share of banks' total reserves, with a fixed minimum) | monetary-layer, "The Fed tax" |
 | | **Transfers** | | |
 | 5 | minimum fee (micro-units), paid by transfers and ring commits | 1 | D16, engine, votable |
 | 6 | outputs per transfer, at most | 1,000 | D16, engine |

@@ -697,8 +697,8 @@ follows it within one limit.
 1. **A limited purse (the founder, 2026-12-05):** the Fed lends only what the Fed fund holds (paid-in
    Fed shares, the Fed's 10% of reserve income, interest earned). It never creates units and does not
    lend out banks' reserves, so one bank's failure never lands on the others. **If the fund is empty,
-   the Fed cannot rescue anyone.** Open for later: whether the protocol again gives a share of rewards
-   to the Fed (as the validators' share did at the start) to fill the purse.
+   the Fed cannot rescue anyone.** The purse is filled by the Fed tax (decided 2026-12-12, see
+   "The Fed tax" below): a voted share of each main reward, at most 10%.
 2. **Borrowing, one transaction signed by the bank only (`FED_BORROW`);** the fund is keyless, so the
    rules decide, not a person:
    - the bank pledges eligible notes to the fund (`NOTE_LIEN`);
@@ -1613,6 +1613,9 @@ ring split is 50/35/15 (entry's miner / upstream / founder), the same for split
 and ramified primes (R11). Not chosen: lower issuance, a rule-based bounty treasury,
 a coupon to all prime holders.
 
+**Changed (founder, 2026-12-12):** up to 10% of each main reward now goes to the Fed fund as the Fed
+tax ("The Fed tax" below), not to validators. Validator income stays as listed above.
+
 ## Shares and BFT independence
 
 Membership stock lets banks influence validators, but consensus must stay
@@ -1639,6 +1642,29 @@ median validator timestamp may be shown for human-facing displays only.
 Example: 1,000,000 micro-units at 1 basis point per 1,000 blocks, due at
 H + 50,000, accrues 5,000 micro-units of interest.
 
+## The Fed tax (decided 2026-12-12)
+
+**Decided (founder, 2026-12-12):** a share of each main reward goes to the Fed fund, to fill the
+discount-window purse. It works like a tax on new issuance: every block pays a little into a fund
+that only the rules can move, so that the Fed can lend in a crisis. A banking system with a full
+purse is more solid than one whose lender of last resort may be empty.
+
+- **The tax rate (parameter 92)** is a money parameter, voted like the reward (monetary notice 81,
+  the Fed's mandate). **No vote can set it above 10%** (a hard bound in code, rule 5). Start: to be
+  set (proposed 5% until lending opens).
+- **It is taken before the D8 split:** the main reward is split into tax, then the prime finder's and
+  the composites' shares of the rest (at 10%: 45 / 45 / 10, as in v1). Total issuance is unchanged:
+  the tax is part of the reward, not new money on top.
+- **It goes to the Fed fund**, the keyless protocol account, not to validators. Validators are paid
+  by fees and services ("Validator income without an issuance share"); the tax is the Fed's
+  purse. **The Fed still never creates units:** the tax is fixed, public issuance decided in
+  advance, never created on demand to cover a rescue.
+- **It stops at a target (parameter 93):** while the Fed fund holds at least the voted target, the
+  tax is 0 and the miners get the full reward; it starts again when lending draws the fund below.
+  How the target is measured is open (proposed: a share of the banks' total reserves, with a
+  fixed minimum so the purse can fill before the first bank opens).
+- **Main chain only.** Rings keep their split (R11, 50/35/15) until rings are revisited.
+
 ## The Fed's reward numbers (2026-11-30)
 
 **Decided (founder, 2026-11-30): the reward is a plain number the validators vote on.** No automatic
@@ -1651,6 +1677,7 @@ can see what issuance will be.
 | value of a new ring prime | 17 | 100,000 micro-units (a tenth of the main reward) | each prime of norm q in an entry of a ring (rule A4); **fixed per ring when it opens** |
 | backlog share | 19 | 10% | ring primes for main-chain primes older than the ring |
 | new rings per epoch (κ) | 25 | to be set | how many rings may open: the other money lever |
+| Fed tax | 92 | to be set (proposed 5%; at most 10%) | each main-chain block, before the D8 split; paid to the Fed fund until it holds the target (93) |
 
 **Main chain and rings are separate numbers.** The ring discount is already in place: a ring prime
 is worth a tenth of a main block, a backlog prime 10% of that, and a ring keeps the value it opened
