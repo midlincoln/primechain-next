@@ -222,6 +222,10 @@ equal shares, remainder by a fixed deterministic rule. This is checked in
 replay. v1's distribution transactions and ops scripts are no longer
 needed. Participation-weighted shares (as in v1) may be added later.
 
+**Changed (2026-12-12):** fees will go to the Fed fund instead, and validators are paid a salary
+from it for work done (`monetary-layer.md`, "The Fed tax and infrastructure pay"). The fee-pool
+payout above is what is built today.
+
 ### D18. Validator records (2026-11-24)
 
 A validator record binds a consensus key to a payout address, signed by

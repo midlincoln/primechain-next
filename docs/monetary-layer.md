@@ -697,8 +697,8 @@ follows it within one limit.
 1. **A limited purse (the founder, 2026-12-05):** the Fed lends only what the Fed fund holds (paid-in
    Fed shares, the Fed's 10% of reserve income, interest earned). It never creates units and does not
    lend out banks' reserves, so one bank's failure never lands on the others. **If the fund is empty,
-   the Fed cannot rescue anyone.** The purse is filled by the Fed tax (decided 2026-12-12, see
-   "The Fed tax" below): a voted share of each main reward, at most 10%.
+   the Fed cannot rescue anyone.** The purse is filled by the Fed tax and all protocol income
+   (decided 2026-12-12, see "The Fed tax and infrastructure pay" below).
 2. **Borrowing, one transaction signed by the bank only (`FED_BORROW`);** the fund is keyless, so the
    rules decide, not a person:
    - the bank pledges eligible notes to the fund (`NOTE_LIEN`);
@@ -1613,8 +1613,10 @@ ring split is 50/35/15 (entry's miner / upstream / founder), the same for split
 and ramified primes (R11). Not chosen: lower issuance, a rule-based bounty treasury,
 a coupon to all prime holders.
 
-**Changed (founder, 2026-12-12):** up to 10% of each main reward now goes to the Fed fund as the Fed
-tax ("The Fed tax" below), not to validators. Validator income stays as listed above.
+**Changed (founder, 2026-12-12):** validators no longer receive fees or the ring share of 2 and 3
+directly. All protocol income, plus a Fed tax of 5% (at most 10%) of each main reward, goes to the
+Fed fund, and validators are paid a salary from it ("The Fed tax and infrastructure pay" below). Items
+1, 2 and 4 above (services and assets) are to be reviewed in the Fed discussion.
 
 ## Shares and BFT independence
 
@@ -1642,28 +1644,57 @@ median validator timestamp may be shown for human-facing displays only.
 Example: 1,000,000 micro-units at 1 basis point per 1,000 blocks, due at
 H + 50,000, accrues 5,000 micro-units of interest.
 
-## The Fed tax (decided 2026-12-12)
+## The Fed tax and infrastructure pay (decided 2026-12-12)
 
-**Decided (founder, 2026-12-12):** a share of each main reward goes to the Fed fund, to fill the
-discount-window purse. It works like a tax on new issuance: every block pays a little into a fund
-that only the rules can move, so that the Fed can lend in a crisis. A banking system with a full
-purse is more solid than one whose lender of last resort may be empty.
+**This is where the Fed's own design starts.** The Fed has not been discussed as a whole yet; what
+follows is agreed as a starting point, and the full Fed discussion comes later.
 
-- **The tax rate (parameter 92)** is a money parameter, voted like the reward (monetary notice 81,
-  the Fed's mandate). **No vote can set it above 10%** (a hard bound in code, rule 5). Start: to be
-  set (proposed 5% until lending opens).
-- **It is taken before the D8 split:** the main reward is split into tax, then the prime finder's and
-  the composites' shares of the rest (at 10%: 45 / 45 / 10, as in v1). Total issuance is unchanged:
-  the tax is part of the reward, not new money on top.
-- **It goes to the Fed fund**, the keyless protocol account, not to validators. Validators are paid
-  by fees and services ("Validator income without an issuance share"); the tax is the Fed's
-  purse. **The Fed still never creates units:** the tax is fixed, public issuance decided in
-  advance, never created on demand to cover a rescue.
-- **It stops at a target (parameter 93):** while the Fed fund holds at least the voted target, the
-  tax is 0 and the miners get the full reward; it starts again when lending draws the fund below.
-  How the target is measured is open (proposed: a share of the banks' total reserves, with a
-  fixed minimum so the purse can fill before the first bank opens).
+### One purse
+
+```
+every main block ──tax (92: 5%, at most 10%)──►  Fed fund (one keyless wallet)
+fees, ring share of 2 and 3 ──────────────────►        │
+                                                       ├──► lending to banks (discount window)
+                                                       └──► pay ──► validators, observers, other infrastructure
+```
+
+**Decided (founder, 2026-12-12):**
+- **The Fed tax (parameter 92)** is a share of each main reward paid to the Fed fund. Start **5%**;
+  **no vote can set it above 10%** (a hard bound in code, rule 5). It is a money parameter (monetary
+  notice 81, the Fed's mandate). It is taken before the D8 split (at 5%: 47.5 / 47.5 / 5); total
+  issuance is unchanged, the tax is part of the reward.
+- **All protocol income lands in one wallet, the Fed fund** (keyless, moved only by the rules):
+  the tax, transfer fees, and the ring upstream share of 2 and 3. Unlike v1, nothing is split
+  between validator wallets directly.
+- **Participants' wallets receive only pay.** The Fed never creates units: everything it pays or
+  lends comes from what the fund holds.
+- **The target (parameter 93) is sized to the banking system's liabilities:** while the fund holds
+  at least the target, the tax is 0 and the miners get the full reward; it starts again when the
+  fund falls below. Before any bank exists the purse simply fills. (How exactly the target follows
+  liabilities is open; proposed: a share of banks' total deposits, with a fixed minimum.)
 - **Main chain only.** Rings keep their split (R11, 50/35/15) until rings are revisited.
+
+### Pay, like a salary (agreed 2026-12-12)
+
+1. **A fixed, voted amount per epoch** for each paid role, the same for every participant in the
+   role. A number, not a share, so it reads as pay and does not grow with issuance.
+2. **Earned, not held:** paid only for work done in the epoch, measured on chain. For validators:
+   signed at least a voted share of the epoch's blocks. A validator that was offline for the epoch
+   is not paid for it.
+3. **Guards, since validators vote their own pay:** a hard ceiling (proposed: all pay together at
+   most half of the fund's income), the monetary notice, and a stated reason under the mandate.
+   Later the board, or the observers (no money stake in policy), may confirm pay votes.
+4. **Pay comes from income, never from the purse's core:** if paying would take the fund below a
+   protected floor, pay waits. Payroll can never empty the lender of last resort.
+5. **Fees go to the Fed fund**, not to validators. This replaces D17's fee-pool payout (built; to be
+   changed in code, fine on a testnet).
+
+**Who is paid (founder, 2026-12-12):** validators first; later observers (the watcher servers that
+sign checkpoints) and other infrastructure (block-file and catch-up servers, explorers). **Open:**
+how their work is measured on chain. Validators' work is visible in certificates; an observer's in
+its signed checkpoints; serving blocks or an explorer leaves no trace on chain yet and needs a
+design of its own before it can be paid. Until then only roles whose work the chain can check are
+paid.
 
 ## The Fed's reward numbers (2026-11-30)
 
@@ -1677,7 +1708,7 @@ can see what issuance will be.
 | value of a new ring prime | 17 | 100,000 micro-units (a tenth of the main reward) | each prime of norm q in an entry of a ring (rule A4); **fixed per ring when it opens** |
 | backlog share | 19 | 10% | ring primes for main-chain primes older than the ring |
 | new rings per epoch (κ) | 25 | to be set | how many rings may open: the other money lever |
-| Fed tax | 92 | to be set (proposed 5%; at most 10%) | each main-chain block, before the D8 split; paid to the Fed fund until it holds the target (93) |
+| Fed tax | 92 | 5% (at most 10%) | each main-chain block, before the D8 split; paid to the Fed fund until it holds the target (93) |
 
 **Main chain and rings are separate numbers.** The ring discount is already in place: a ring prime
 is worth a tenth of a main block, a backlog prime 10% of that, and a ring keeps the value it opened
