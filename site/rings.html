@@ -126,6 +126,46 @@ many rings travel together in a <em>ring batch</em>, a third kind of consensus d
 composite ranges and primes. A prime can always close without a ring batch. Validators can pause one
 ring, or all of them, if a verifier is shown to be faulty.</p>
 
+<h2>One name per prime: units and generators</h2>
+<p><span class="tag built">built</span> A ring prime can be written in many ways. In a ring, a
+<em>unit</em> is a number whose norm is ±1, so it divides 1, like −1 among the ordinary integers.
+Multiplying a generator by a unit gives another generator of the <em>same</em> prime, called an
+associate. Real quadratic rings have infinitely many units. In Q(√17), 4 + √17 has norm
+4² − 17·1² = −1, so it is a unit. Then 2 + √17 (norm −13) and (2 + √17)(4 + √17) = 25 + 6√17
+(norm 13) generate the same prime of norm 13. Multiplying again gives longer and longer numbers for
+the same prime. If assets were named by their generators, one prime could be recorded many times,
+and a miner could pad a row to any length.</p>
+<p>So the chain does not name a ring prime by its generator. It names the prime itself, by a number
+that every generator of it gives the same: a <em>root mod q</em>. Write the ring as numbers
+a + b·ω with ω = (1 + √17)/2, a root of x² − x − 4. For q = 13 that polynomial has two roots mod 13,
+6 and 8 (6² − 6 − 4 = 26 and 8² − 8 − 4 = 52, both multiples of 13), one for each of the two primes
+above 13. A generator a + b·ω belongs to the prime with root r = −a/b mod 13:</p>
+<table>
+<tr><th>Generator</th><th>In the form a + b·ω</th><th>Root −a/b mod 13</th><th>Asset</th></tr>
+<tr><td>2 + √17</td><td>1 + 2ω</td><td>6</td><td>(ring, 13, 0)</td></tr>
+<tr><td>25 + 6√17 (times the unit)</td><td>19 + 12ω</td><td>6</td><td>(ring, 13, 0), the same</td></tr>
+<tr><td>2 − √17 (the conjugate)</td><td>3 − 2ω</td><td>8</td><td>(ring, 13, 1)</td></tr>
+</table>
+<p>Multiplying by a unit never changes the root, so the name does not depend on which associate a
+miner finds. The asset is named <strong>(ring, q, i)</strong>, where i = 0 is the prime with the
+smaller root (or the ramified prime) and i = 1 the one with the larger. Three rules keep the record
+unique and short:</p>
+<ul>
+<li><strong>One row per prime q in each ring.</strong> The row records one generator, for i = 0; the
+conjugate, i = 1, is computed from it. The same prime cannot be recorded twice.</li>
+<li><strong>No padding.</strong> Each real quadratic ring's certificate contains a unit ε ≠ ±1. A
+generator is accepted only if neither multiplying nor dividing it by ε makes it shorter. Here
+2 + √17 is accepted, and 25 + 6√17 is refused because dividing it by 4 + √17 gives 2 + √17. Rings
+like Q(i) have only a few units (±1, ±i), all of the same size, so any of 2 − i, 1 + 2i, −2 + i or
+−1 − 2i is accepted for the prime above 5 with root 2, and all four give that root.</li>
+<li><strong>A size limit</strong> on each coefficient (parameter 65) bounds how large a generator may
+be. Rings whose smallest generators are very large wait until it is raised.</li>
+</ul>
+<p>The validator's check is cheap: multiply out the norm (it must be ±q), compute the root, and
+compare it with the root the row claims. From degree 3 on, rings have more than one fundamental unit,
+and a length cap replaces the no-padding rule <span class="tag designed">designed</span>; names still
+come from roots mod q.</p>
+
 <h2>Rings are like land</h2>
 <p>A ring never closes. Its founder share pays out with every future main-chain prime that splits
 in it. That makes a ring more like land than like a coin. Its founder record works like a title deed:
