@@ -945,7 +945,10 @@ void longRun(const std::string& dir, std::uint64_t target, std::uint64_t every) 
             h0 = h;
         }
     }
-    const double tv = seconds();
+    double tv = seconds();  // the state part alone is what a validator runs at every start
+    require(e->verifyState(error), "state verify at the end: " + error);
+    std::cout << "state verify ok at height " << e->height() << " in " << seconds() - tv << " s" << std::endl;
+    tv = seconds();
     require(e->verifyState(error, true), "verify at the end: " + error);
     std::cout << "verify ok at height " << e->height() << " in " << seconds() - tv << " s" << std::endl;
 }
