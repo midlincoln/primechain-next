@@ -1668,10 +1668,15 @@ fees, ring share of 2 and 3 ─────────────────�
   between validator wallets directly.
 - **Participants' wallets receive only pay.** The Fed never creates units: everything it pays or
   lends comes from what the fund holds.
-- **The target (parameter 93) is sized to the banking system's liabilities:** while the fund holds
-  at least the target, the tax is 0 and the miners get the full reward; it starts again when the
-  fund falls below. Before any bank exists the purse simply fills. (How exactly the target follows
-  liabilities is open; proposed: a share of banks' total deposits, with a fixed minimum.)
+- **The target (parameter 93) is a sum of two parts** (agreed 2026-12-12):
+  - **the lending core**, sized to the banking system's liabilities (an approximation; proposed: a
+    share of banks' total deposits, with a fixed minimum). Pay and dividends never touch it;
+  - **an operating reserve**: a voted number of epochs of pay and dividends (parameter 96), so pay
+    continues through a slow patch.
+
+  While the fund holds at least the target, the tax is 0 and the miners get the full reward (as the
+  real Fed hands its surplus to the Treasury); it starts again when the fund falls below. Before any
+  bank exists the purse simply fills.
 - **Main chain only.** Rings keep their split (R11, 50/35/15) until rings are revisited.
 
 ### Pay, like a salary (agreed 2026-12-12)
@@ -1684,10 +1689,23 @@ fees, ring share of 2 and 3 ─────────────────�
 3. **Guards, since validators vote their own pay:** a hard ceiling (proposed: all pay together at
    most half of the fund's income), the monetary notice, and a stated reason under the mandate.
    Later the board, or the observers (no money stake in policy), may confirm pay votes.
-4. **Pay comes from income, never from the purse's core:** if paying would take the fund below a
-   protected floor, pay waits. Payroll can never empty the lender of last resort.
+4. **Pay comes from income and the operating reserve, never from the lending core:** if paying would
+   take the fund below the lending core, pay waits. Payroll can never empty the lender of last resort.
 5. **Fees go to the Fed fund**, not to validators. This replaces D17's fee-pool payout (built; to be
    changed in code, fine on a testnet).
+
+### The order of payments (agreed 2026-12-12)
+
+Each epoch, the fund's income is used in this order; what is left stays in the purse:
+1. **Pay:** validators, then observers and other infrastructure.
+2. **The dividend on Fed shares** (capped, as at the real Fed, about 6%; parameter 43). The shares
+   are held in the system, so the Fed fund pays it, not individual validators.
+3. **Other compensation**, voted, within the ceiling of point 3 above.
+4. **The rest stays in the purse.**
+
+If income and the operating reserve do not cover 1 to 3, they are paid in that order until they run
+out; what is unpaid is not carried as a debt. Pay comes first because the chain must keep running.
+The lending core is never used for running costs.
 
 **Who is paid (founder, 2026-12-12):** validators first; later observers (the watcher servers that
 sign checkpoints) and other infrastructure (block-file and catch-up servers, explorers). **Open:**

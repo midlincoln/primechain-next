@@ -55,9 +55,10 @@ so far. The rest is designed or planned.
 | 3 | composites per range, at most | 1,024 | D4, engine |
 | 4 | main-chain integer size, at most | 64 bytes | D14, engine |
 | 92 | 💰 **Fed tax**: share of each main reward paid to the Fed fund, taken before the split of 2 (decided 2026-12-12) | 5% (decided 2026-12-12); **at most 10%, a hard bound no vote can pass** | monetary-layer, "The Fed tax and infrastructure pay" |
-| 93 | 💰 **Fed fund target**: while the fund holds at least this, the tax of 92 is 0 | sized to the banks' liabilities; how is open (proposed: a share of banks' total deposits, with a fixed minimum) | monetary-layer, "The Fed tax and infrastructure pay" |
+| 93 | 💰 **Fed fund target**: while the fund holds at least this, the tax of 92 is 0 | the lending core (sized to the banks' liabilities; proposed: a share of total deposits, with a fixed minimum) plus the operating reserve (96) | monetary-layer, "The Fed tax and infrastructure pay" |
 | 94 | 💰 **pay per epoch** for each paid role (validators first; observers and other infrastructure later), paid from the Fed fund's income, never below its floor | to be set; all pay together at most half the fund's income (proposed) | monetary-layer, "The Fed tax and infrastructure pay" |
 | 95 | work needed to be paid (validators: share of the epoch's blocks signed) | to be set | monetary-layer, "The Fed tax and infrastructure pay" |
+| 96 | operating reserve: epochs of pay and dividends the Fed fund keeps on top of the lending core | to be set | monetary-layer, "The Fed tax and infrastructure pay" |
 | | **Transfers** | | |
 | 5 | minimum fee (micro-units), paid by transfers and ring commits | 1 | D16, engine, votable |
 | 6 | outputs per transfer, at most | 1,000 | D16, engine |
