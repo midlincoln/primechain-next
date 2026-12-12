@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rings · PrimeChain Labs</title>
+<meta name="description" content="Miners open certified rings of integers on top of the main chain; each main-chain prime that splits in a ring issues new assets.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a class="here" href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<h1>Rings</h1>
+<p class="lead">The main chain finds primes. Rings are a second layer on top of it. A miner opens a
+ring by proving a fact about it. After that, every main-chain prime that splits in the ring creates
+new assets.</p>
+
+<p><span class="tag built">built</span> in the engine and tested (quadratic rings).
+Rings are not yet in use on the running testnet: the reference wallet and miner cannot open or
+mine a ring yet.</p>
+
+<h2>The idea</h2>
+<p>Ordinary whole numbers have primes: 2, 3, 5, 7, 13 and so on. Mathematicians also study larger
+number systems, called <em>rings of integers</em>. One example is the Gaussian integers, numbers
+of the form a + b·i with i² = −1. Another is the ring built on √17.</p>
+<p>In a larger ring, an ordinary prime can behave in three ways:</p>
+<ul>
+<li><strong>It splits</strong> into two new primes of that ring.</li>
+<li><strong>It stays inert:</strong> it is still prime there.</li>
+<li><strong>It ramifies:</strong> it becomes the square of one new prime. This happens only for the few
+primes that divide the ring's "discriminant".</li>
+</ul>
+<p>PrimeChain Next turns this into money. When a main-chain prime splits or ramifies in an open
+ring, the new primes become new assets on the chain.</p>
+
+<h2>A worked example</h2>
+<p>For a quadratic ring built on √d, an odd prime q splits exactly when d is a square modulo q.
+That means the equation <code>x² ≡ d (mod q)</code> has a solution. Anyone can check this in a moment.</p>
+
+<h3>Gaussian integers, Q(i), with d = −1</h3>
+<ul>
+<li><strong>5 splits:</strong> 2² = 4, and 4 ≡ −1 (mod 5). Indeed 5 = (2 + i)(2 − i).</li>
+<li><strong>13 splits:</strong> 5² = 25 ≡ −1 (mod 13). Indeed 13 = (3 + 2i)(3 − 2i).</li>
+<li><strong>3 and 7 stay inert:</strong> no square is −1 modulo 3 or 7.</li>
+<li><strong>2 ramifies:</strong> 2 = −i·(1 + i)².</li>
+</ul>
+<p>In this ring the odd primes that split are exactly those that leave remainder 1 when divided by 4.</p>
+
+<h3>The ring of Q(√17)</h3>
+<ul>
+<li><strong>13 splits:</strong> 17 ≡ 4 = 2² (mod 13). Indeed (2 + √17)(2 − √17) = 4 − 17 = −13.</li>
+<li><strong>19 splits:</strong> 6² = 36 ≡ 17 (mod 19). Indeed (6 + √17)(6 − √17) = 36 − 17 = 19.</li>
+<li><strong>5 stays inert:</strong> 17 ≡ 2 (mod 5), and the only squares modulo 5 are 1 and 4.</li>
+<li><strong>17 ramifies:</strong> it is √17 squared, up to sign.</li>
+<li><strong>2 splits</strong> by a special rule for 2 (17 leaves remainder 1 when divided by 8):
+((3 + √17)/2)·((3 − √17)/2) = (9 − 17)/4 = −2.</li>
+</ul>
+
+<table>
+<tr><th>Primes up to 61 in Q(√17)</th><th>Behaviour</th><th>Pays?</th></tr>
+<tr><td>2, 13, 19, 43, 47, 53, 59</td><td>split</td><td>yes</td></tr>
+<tr><td>17</td><td>ramified</td><td>yes</td></tr>
+<tr><td>3, 5, 7, 11, 23, 29, 31, 37, 41, 61</td><td>inert</td><td>no</td></tr>
+</table>
+<p>Across all primes, about half split. On average, a ring issues about one "ring prime's worth" of
+new money per main-chain prime.</p>
+
+<h2>Who gets the new money</h2>
+<p>Each new ring prime is worth a fixed number of micro-units, parameter 17. It starts at 100,000
+micro-units, a tenth of the main block reward (1 prime = 1,000,000 micro-units). Take q = 13
+splitting in Q(√17), and suppose 13 was mined after the ring opened. Two new assets appear, one for each new prime. Each receives 100,000
+micro-units, so 200,000 in all. A ramified prime such as 17 counts twice, so it also issues 200,000.</p>
+<p>The split follows rule R11 (50/35/15):</p>
+<table>
+<tr><th>Who</th><th>Share</th><th>For q = 13</th></tr>
+<tr><td>The miner who recorded the row</td><td>50%</td><td>100,000</td></tr>
+<tr><td>Holders of the main-chain prime 13, in proportion to what they hold</td><td>35%</td><td>70,000</td></tr>
+<tr><td>The ring's founder (or whoever the founder's rights were assigned to)</td><td>15%</td><td>30,000</td></tr>
+</table>
+<p>Holders of 13 keep their 13 and also receive units of the new primes. It works like a corporate
+spin-off. The genesis primes 2 and 3 have no holders, so their 35% goes to the Fed fund, the
+protocol's own keyless account (<a href="fed.html">Money &amp; Fed</a>). Primes that were mined before the ring opened (the "backlog")
+pay a reduced share, parameter 19, starting at 10%. The award amounts are not written into
+blocks. Every validator computes them from the recorded rows and the ownership history.</p>
+
+<h2>Opening a ring</h2>
+<p><strong>The certificate.</strong> A ring may open only if it has class number one. Put simply,
+factoring into primes works the same way there as it does for whole numbers. Not every ring
+has this property. In Q(√−5), 6 = 2·3 = (1 + √−5)(1 − √−5) gives two different factorizations,
+so that ring cannot open. A classical theorem of Minkowski means a finite check is enough. For
+Q(√17) the bound is √17/2 ≈ 2.06, so the certificate only needs a generator for the prime 2, plus a
+unit such as 4 + √17. Validators check a certificate exactly. There is no trust and no probability involved.</p>
+<p><strong>Gated by the frontier.</strong> A ring built on discriminant D may open only when
+|D| ≤ F², where F is the largest prime on the main chain. At genesis (F = 3) six rings
+qualify, including Q(i). Q(√17) qualifies once F reaches 5. Larger rings unlock as the main chain
+grows.</p>
+<p><strong>Commit–reveal.</strong> <span class="tag built">built</span> The discoverer first posts a sealed commitment: a hash of
+the certificate, their address and a secret. With it they post a refundable deposit (100,000
+micro-units proposed) and a fee. The reveal must follow within 10 blocks, and the earliest commitment
+wins. Nobody can copy a certificate they saw in transit, because the copy would come later. Losers
+get their deposit back. Unrevealed commitments lose the deposit to the fee pool.</p>
+
+<h2>Mining a ring</h2>
+<p><span class="tag built">built</span> Ring miners go through the main-chain primes in order (2, 3, 5, 7, …).
+For each prime they record whether it splits, ramifies or stays inert. For each prime that pays,
+they also record a generator: a ring number whose "norm" equals ±q, such as 2 + √17 for 13. Work
+comes in <em>segments</em> that end at a point fixed by the arithmetic, for example
+[5, 7, 11 | 13, 17, 19 | 23]. Miners cannot pick where a segment ends, and a copier cannot extend
+someone else's segment.</p>
+<p>Validators never search for anything. They only check: one quick calculation (a Kronecker
+symbol) gives each row's type, and the generator's norm is checked by multiplication. Rows from
+many rings travel together in a <em>ring batch</em>, a third kind of consensus decision next to
+composite ranges and primes. A prime can always close without a ring batch. Validators can pause one
+ring, or all of them, if a verifier is shown to be faulty.</p>
+
+<h2>Rings are like land</h2>
+<p>A ring never closes. Its founder share pays out with every future main-chain prime that splits
+in it. That makes a ring more like land than like a coin. Its founder record works like a title deed:
+the rights can be sold, pledged (liens and leases are designed) or assigned. The validators decide
+how much new "territory" opens:</p>
+<ul>
+<li><strong>κ, new rings per epoch</strong> (parameter 25). The final value is not set yet; the engine
+starts at 100 per epoch.</li>
+<li><strong>Open rings in total</strong>, capped at 50 for now (parameter 66), set from the cost
+measurements below.</li>
+<li><strong>Value of a new ring prime</strong> (parameter 17, 100,000) and the <strong>backlog
+share</strong> (parameter 19, 10%).</li>
+</ul>
+<p>Every accepted ring adds money, so the number of rings accepted is the chain's main monetary
+lever. These money parameters are designed to change only by validator vote, with long notice and
+small steps. A ring keeps the terms it opened with, so a later vote does not change existing rings.
+Under the current rule, a new ring does not reduce the income of older rings.</p>
+
+<h2>What it costs</h2>
+<p>We measured this on one of our validator hosts: 1 virtual CPU, 2 GB of RAM, shared with a live
+v1 validator. These were benchmark runs, not the live network.</p>
+<table>
+<tr><th>Measure</th><th>Result</th></tr>
+<tr><td>Ring work per main block, 50 rings</td><td>about 4.6 ms of CPU (target: at most about 10 ms)</td></tr>
+<tr><td>One row, all costs included</td><td>about 85 µs</td></tr>
+<tr><td>20,000 blocks with 50 rings</td><td>998,582 rows; row index 32.8 MB, rings file 8.4 MB</td></tr>
+<tr><td>Disk per row</td><td>33 bytes in the index, 7–46 in the rings file</td></tr>
+<tr><td>Looking up a row or an award</td><td>10–30 µs, not growing with height</td></tr>
+</table>
+<p>A first round of measurements found costs that grew with the chain's history. Those were fixed
+before the numbers above were taken. Each ring batch now has a cost budget (8,000 units, about 8 ms),
+and a batch over it is refused. One known limit is certificate size. In rings with large
+discriminants, the generators grow, and from about D ≈ 10⁴ the 256 KB certificate limit, not the
+frontier rule, decides which rings can open.</p>
+
+<h2>Beyond quadratic rings</h2>
+<p><span class="tag designed">designed</span> Rings of degree 3 and higher are designed and tested in
+experiments, not in the engine. Each new degree answers a fixed list of questions (its "degree
+sheet") and is added by a validator vote plus a software upgrade, with notice. The cubic checks
+reproduce the 370 cubic fields with |D| ≤ 2,209 known to the PARI/GP library. From degree 4,
+rings can sit inside other rings. A prime can then split again, and the 35% upstream share
+flows down through each level to the main-chain prime.</p>
+
+<div class="new"><h3>What is new</h3>
+<p>New assets come from a mathematical fact: a prime splitting in a certified ring. Every
+validator can check that fact in microseconds. Opening a ring needs an exact proof that the ring
+has unique factorization, and the main chain's own progress decides which rings are eligible. Holders
+of a prime receive spin-off assets each time it splits in a new ring. The number of rings
+accepted acts as the chain's main monetary lever.</p></div>
+
+<h2>Is there anything like it?</h2>
+<p>There is no close equivalent in crypto that we know of. Some partial comparisons:</p>
+<div class="cards">
+<div class="card"><h3>Land and mineral rights</h3><p>A claim, registered once, that earns from
+a resource without end. Unlike land, the "harvest" is certain arithmetic. The risk lies in the
+value of money and the pace of the main chain.</p></div>
+<div class="card"><h3>NFTs</h3><p>Each ring is unique and has an owner record. But a ring cannot be
+minted at will: it exists only if its certificate verifies. And it earns from the chain itself,
+not from resale.</p></div>
+<div class="card"><h3>Stock spin-offs</h3><p>Holders of a prime keep it and receive new assets
+in proportion when it splits. This is the closest analogy for the 35% upstream share.</p></div>
+<div class="card"><h3>Primecoin</h3><p>Primecoin's proof of work finds chains of primes. Our main
+chain is closer to that. Rings have no counterpart there.</p></div>
+</div>
+
+<h2>Status</h2>
+<table>
+<tr><th>Part</th><th>Status</th></tr>
+<tr><td>Certificates and ring arithmetic (quadratic), checked against PARI/GP vectors</td><td><span class="tag built">built</span></td></tr>
+<tr><td>Assets and computed awards; commit–reveal opening; segments and ring batches in consensus; pauses; cost budget and cap on open rings</td><td><span class="tag built">built</span> in the engine, not yet in use on the testnet</td></tr>
+<tr><td>Ring commands in the reference wallet and miner</td><td><span class="tag planned">planned</span></td></tr>
+<tr><td>Final κ and the backlog rule (built as a proposal)</td><td><span class="tag designed">designed</span>, to be agreed</td></tr>
+<tr><td>Liens and leases on rings</td><td><span class="tag designed">designed</span></td></tr>
+<tr><td>Cubic and higher degrees, rings inside rings</td><td><span class="tag designed">designed</span>, tested in experiments</td></tr>
+</table>
+
+<h2>Read more</h2>
+<ul>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/rings-design.md">Rings design (R1–R13)</a></li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/ring-records.md">Ring records: opening, mining, awards</a></li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/extension-certificates.md">Extension certificates (Minkowski bound)</a></li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/degree-sheets.md">Degree sheets: cubic and beyond</a></li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/b3-plan.md">B3 plan: putting rings on chain</a></li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/b3.7-measurements.md">B3.7 measurements</a></li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/protocol-parameters.md">Protocol parameters (ring issuance)</a></li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/monetary-layer.md">Monetary layer: spin-offs, rings are land, the Fed's numbers</a></li>
+</ul>
+
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

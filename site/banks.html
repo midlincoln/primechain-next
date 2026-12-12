@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banks and lending · PrimeChain Labs</title>
+<meta name="description" content="On-chain banks in PrimeChain Next: founding, deposits, reserves held in keyless accounts, loans as promissory notes, freezes, and what is built today.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="banks.html" class="here">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<h1>Banks and lending</h1>
+<p class="lead">In PrimeChain Next a bank is a chain record, not a database. What it owes, what it holds in reserve and every loan it makes are on chain, so anyone can compute its balance sheet at any block. The protocol sets the rules for banks; each bank runs its own software.</p>
+
+<div class="new"><h3>What is new</h3>
+<p>The first bank transactions were built on 2026-12-06 and 2026-12-07: founding, deposits, automatic reserves, redemption with a deadline, freezing and unfreezing, deposit interest, reserve releases, Fed shares and the discount window. Promissory notes, the loan instrument, were built on 2026-12-06. The Basel-style ratios, ring mortgages and deposit insurance are still design.</p></div>
+
+<h2>Why banks, on a chain where anyone can pay anyone?</h2>
+<p>Payments are not the reason. On chain, anyone can send money anywhere. A bank's real services are <strong>loans</strong> and <strong>currency exchange</strong> (see <a href="cash-fx.html">Cash &amp; FX</a>). Taking deposits is each bank's choice. A bank also offers protection a bare address lacks: it knows its customers and can, in the design, recover an account after a lost key.</p>
+
+<h2>Founding a bank</h2>
+<p>Nobody approves a bank. It only has to meet rules that are the same for everyone. <span class="tag built">built</span></p>
+<ul>
+<li><strong>One transaction</strong> (<code>BANK_FOUND</code>) lists the founders, their contributions and the bank's addresses by role: deposit and operations. Every founder and every role address signs. All contributions move in at once, or none do.</li>
+<li><strong>Minimum capital:</strong> the contributions together must reach 1,000 P (parameter 83, a testnet value). No single founder has to.</li>
+<li><strong>Waiting period:</strong> 1,000 blocks of public notice before the bank may take deposits. At the end the chain checks the bank still holds its minimum capital.</li>
+<li><strong>Fed shares:</strong> the bank subscribes 6% of its capital in Fed shares and pays half in to the keyless Fed fund at founding, as member banks do at the US Fed.</li>
+<li><strong>Owners:</strong> shares follow contributions. A default charter applies to every bank today (more than half of shares passes a decision, two thirds closes the bank). Owner votes and charter choices are <span class="tag designed">designed</span>.</li>
+</ul>
+
+<h2>Deposits and reserves</h2>
+<p>A customer deposits by sending primes to a bank's deposit address. The chain credits the customer a "deposit at bank X". The primes now belong to the bank; the customer holds the bank's promise to pay on demand. <span class="tag built">built</span></p>
+<p><strong>Reserves are held by the Fed, in keyless accounts.</strong> Each active bank has a reserve account with no private key. Only the chain's rules move it. In the same transaction as each deposit, the chain moves ρ of it (the reserve ratio, 10% to start) into the reserve account. Every 100 blocks it tops the reserve back up from the bank's operations addresses. A bank that cannot fill it is "short" and takes no new deposits until it can. A bank may withdraw reserves above the required level. <span class="tag built">built</span></p>
+<p><strong>Interest:</strong> each bank sets one yearly rate for its demand deposits. A rise applies at once. A cut applies only after 1,000 blocks of notice, so customers can leave first. The chain credits interest every 100 blocks. <span class="tag built">built</span></p>
+
+<h3>Worked example</h3>
+<p>Three founders put in 400 P, 350 P and 250 P. Total capital is 1,000 P, which meets the minimum. Fed shares subscribed: 6% of 1,000 P = 60 P; half, 30 P, is paid into the Fed fund. The bank's discount-window limit is 10 × 30 P = 300 P.</p>
+<table>
+<tr><th>Event</th><th>Customer</th><th>Bank's addresses</th><th>Reserve account</th></tr>
+<tr><td>Alice deposits 100 P</td><td>100 P deposit</td><td>+90 P</td><td>+10 P (10%)</td></tr>
+<tr><td>Bank sets 2% a year</td><td colspan="3">about 47 micro-units credited per 100-block period on 100 P (a year is 4,204,800 blocks, one every ~7.5 s), roughly 2 P over a year</td></tr>
+<tr><td>Alice redeems 50 P, payable to any address</td><td>50 P deposit, 50 P pending</td><td>bank must pay within 100 blocks</td><td>must stay at 10% of what is owed</td></tr>
+</table>
+<p>The bank may lend most of the 90 P it holds. That is what makes it a fractional-reserve bank, and why the safety rules below matter. Testnet coins have no value; the numbers only show the mechanics.</p>
+
+<h2>When a bank does not pay: freeze and wind-down</h2>
+<p>A redemption must be paid within 100 blocks (parameter 50). If it is not: <span class="tag built">built</span></p>
+<ol>
+<li>The bank is <strong>frozen</strong>: no new deposits.</li>
+<li>The reserve account pays the customer, oldest deadline first.</li>
+<li>If the reserve is not enough, the chain takes the rest from the bank's own capital in its operations addresses. Owners lose before customers.</li>
+<li>Anything still unpaid stays owed and is retried every 100 blocks.</li>
+<li>The bank unfreezes automatically once nothing is overdue.</li>
+</ol>
+<p>This replaced an earlier "withdrawal claim" design, where a customer filed a claim against the bank's private ledger. Because every deposit is now on chain, the chain already knows what is owed. The full wind-down order is to be designed from what failing banks show on the testnet. The starting proposal is: insured depositors, other depositors, other creditors, owners last. <span class="tag planned">planned</span></p>
+
+<h2>Loans are promissory notes</h2>
+<p>A loan is not an entry in an account. It is a <strong>promissory note</strong>, the old "veksel": a signed promise by the borrower to pay whoever holds the note, on a schedule. A bank lends by buying the note. Notes can be passed on, paid early or in part, and are routed to whoever holds them at the time. A missed payment is "overdue", visible to all. <span class="tag built">built</span></p>
+<ul>
+<li><strong>Built:</strong> issue (one payment or a fixed schedule of up to 600), endorse to a new holder with or without recourse, pay, overdue status, and an optional price paid in the same transaction, so neither side goes first.</li>
+<li><strong>Not yet:</strong> floating-rate notes, guarantors, note series for public issues, and claims on endorsers. <span class="tag designed">designed</span></li>
+</ul>
+<p>Anyone may issue and hold notes, not only banks. Each address builds a public payment record, so a good payer can borrow more cheaply without giving a name. Notes are not money and nobody must accept them.</p>
+
+<h2>Ring bonds as collateral: "rings are like land"</h2>
+<p>A ring's founder share is an income stream paid with every main-chain prime, without end. The design treats it like land: it yields rent, can be sold, and can be mortgaged. The owner keeps the ring and its income while paying. If payments are overdue, the lender may take the income until the arrears are paid. After a grace period, the lender can force an auction, not a seizure, and the owner keeps any surplus. <span class="tag designed">designed</span></p>
+<p>Ring liens are not in code yet. Today the discount window accepts only short notes that another, independent bank answers for.</p>
+
+<h2>Safety rules</h2>
+<table>
+<tr><th>Rule</th><th>Start</th><th>Model</th><th>Status</th></tr>
+<tr><td>Reserve ratio ρ on demand deposits</td><td>10% (0% on term deposits)</td><td>US reserve requirement of past decades</td><td><span class="tag built">built</span> (demand deposits)</td></tr>
+<tr><td>Capital ratio k: capital to risk-weighted assets</td><td>8%</td><td>Basel minimum</td><td><span class="tag designed">designed</span></td></tr>
+<tr><td>Leverage ratio ℓ: capital to total assets</td><td>4%</td><td>Basel 3%, US 4–5%</td><td><span class="tag designed">designed</span></td></tr>
+<tr><td>Liquidity, stable funding, concentration</td><td>open</td><td>Basel LCR, NSFR, large exposures</td><td><span class="tag designed">designed</span></td></tr>
+<tr><td>Deposit insurance, paid by banks, capped per customer key</td><td>open</td><td>FDIC, without a government credit line</td><td><span class="tag designed">designed</span>, after the testnet</td></tr>
+</table>
+<p>Since both sides of every balance sheet are on chain, these figures are to be computed by the chain at every block, not reported by the bank. An earlier design had banks publish a "proof of liabilities" (a fingerprint of hidden customer balances). It was dropped once deposits moved on chain: the liabilities are simply visible.</p>
+
+<h2>Privacy</h2>
+<p>On the testnet, amounts and holders are public (level 1). For launch, hidden amounts with proofs (level 2) are the stated direction, covering notes and therefore deposits. The protocol never requires names; a bank asks for them only if its services or its country need them. <span class="tag planned">planned</span></p>
+
+<h2>Protocol rules, bank software</h2>
+<p>As with mining clients, the protocol defines only the on-chain records and the messages a bank's service answers (prices, quotes, term offers), each signed with a service key listed on chain. Customer apps, credit checks, internal books and online banking are each bank's own. The project is to supply reference tools a new bank can start with and replace. <span class="tag designed">designed</span> Consensus never depends on a bank's server.</p>
+
+<h2>How this compares</h2>
+<div class="cards">
+<div class="card"><h3>Traditional banks</h3><p>Same building blocks: capital, reserves, Basel ratios, a lender of last resort. Different visibility: regulators see periodic reports; here everyone sees the same figures from the chain. No central bank can create money to rescue a bank.</p></div>
+<div class="card"><h3>DeFi lending (Aave, Compound)</h3><p>Pooled, account-based and overcollateralized: a borrower locks more than they borrow and is liquidated automatically. Here loans are signed notes between parties, banks judge credit themselves, and loans may be unsecured.</p></div>
+<div class="card"><h3>Stablecoin issuers</h3><p>Reserves usually sit off chain with custodians, checked by periodic attestations. Here a bank's reserves sit on chain in an account no one holds a key to, and its deposits are visible at every block.</p></div>
+</div>
+
+<h2>Read more</h2>
+<ul>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/monetary-layer.md">monetary-layer.md</a>: "Onboarding a bank", "Deposits are notes", "Loans as promissory notes", "Banks, part 1/part 2: as built", "Prudential rules", "A mortgage on a ring".</li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/protocol-parameters.md">protocol-parameters.md</a>: bank parameters and their status.</li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/next-plan.md">next-plan.md</a>: the order of work to the invited testnet.</li>
+</ul>
+
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

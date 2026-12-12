@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Money and the Fed · PrimeChain Labs</title>
+<meta name="description" content="How PrimeChain Next issues money, who sets the numbers, and how its keyless Fed fund collects income, pays the people who run the chain and lends to banks.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html" class="here">Money &amp; Fed</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<h1>Money and the Fed</h1>
+<p class="lead">PrimeChain Next has no fixed issuance schedule. Validators vote a small set of public money numbers, under a written mandate, with long notice and small steps. A keyless "Fed fund" collects the protocol's income, pays the people who run the chain and lends to banks. It never creates money.</p>
+
+<div class="new"><h3>What is new</h3>
+<p>Decided 2026-12-12: a <strong>Fed tax</strong> of 5% of each main-chain reward (never more than 10%) goes to the Fed fund. <strong>All protocol income</strong> now lands in that one fund. Validators, and later other infrastructure, are paid a <strong>salary</strong> from it for work the chain can check. Payments follow a fixed order. The tax stops while the fund holds its <strong>target</strong>: a lending core plus an operating reserve. This is designed, not yet in code.</p></div>
+
+<h2>The unit</h2>
+<p>One prime (written "1 P") is 1,000,000 micro-units. This is fixed. It is a measure, like 1 bitcoin = 100,000,000 satoshi. It is not "what a block pays". If validators vote the block reward down to 800,000 micro-units, a block pays 0.8 P. <span class="tag built">built</span></p>
+
+<h2>Every prime is an asset</h2>
+<p>Wallets hold units of concrete primes: units of 61 (written p61), units of 67, and so on. All micro-units are equal as money. A payment of "10 P" is 10,000,000 micro-units in any mix of primes the sender holds; the wallet picks the mix. <span class="tag built">built</span></p>
+<p>Primes are not equal as holdings. When a prime splits in a newly opened ring (a number field), its holders receive a share of the new ring's issuance. So two holdings with the same face value can carry different future income, like bonds with different coupons. See the <a href="rings.html">Rings</a> page.</p>
+
+<h2>Issuance: voted numbers, not a schedule</h2>
+<p>There is no halving and no decay curve. Issuance is set by a few plain numbers that the validators vote on. The numbers, their limits and every pending change are public.</p>
+<table>
+<tr><th>#</th><th>Number</th><th>Start</th><th>Status</th></tr>
+<tr><td>1</td><td>Main reward per prime</td><td>1,000,000 micro-units</td><td><span class="tag built">built</span></td></tr>
+<tr><td>17</td><td>Value of a new ring prime, fixed per ring when it opens</td><td>100,000 micro-units</td><td><span class="tag built">built</span></td></tr>
+<tr><td>19</td><td>Backlog share, for primes older than the ring</td><td>10%</td><td><span class="tag built">built</span></td></tr>
+<tr><td>25</td><td>κ: new rings per epoch, at most</td><td>to be set</td><td><span class="tag designed">designed</span></td></tr>
+<tr><td>92</td><td>Fed tax, share of each main reward</td><td>5%, never above 10%</td><td><span class="tag designed">designed</span></td></tr>
+</table>
+<p>The engine reads 1, 17 and 19 from its parameter table today. κ has a placeholder value in code; its real starting value is still open.</p>
+<p><strong>Limits, so holders can trust the numbers</strong> <span class="tag designed">designed</span></p>
+<ul>
+<li><strong>Monetary notice:</strong> a change to 1, 17, 19 or 25 takes effect only after a longer notice (proposed 10,000 blocks, to be set to about a week once the block pace is measured). Other parameters use a 100-block notice.</li>
+<li><strong>Small steps:</strong> one vote may move 1 or 17 by at most 25%. Only one change of each may wait at a time.</li>
+<li><strong>Hard bounds in code:</strong> for example the main reward stays between 0 and 10,000,000 micro-units, and the Fed tax at or below 10%. Changing a bound is a protocol upgrade, not a vote.</li>
+<li><strong>Never retroactive:</strong> a block is paid with the numbers in force at its height; a ring keeps the numbers it opened with.</li>
+</ul>
+<p>These limits arrive with the governance tools (step T2 of the plan). A change needs a quorum of validators (two thirds, rounded up). Today all three testnet validators are run by the project; independent validators are the long-term aim.</p>
+
+<h2>The Fed's mandate</h2>
+<p>Validators act as the chain's "Fed". They vote the numbers so the chain can be maintained over the long run. Each vote names the goal it serves: <span class="tag designed">designed</span></p>
+<ol>
+<li><strong>Miners keep mining</strong>, on the main chain and in rings, as prime gaps widen and costs change.</li>
+<li><strong>Validators can keep running the chain</strong>, paid from the Fed fund, not from a share of issuance.</li>
+<li><strong>Money holds its value predictably</strong>: issuance changes slowly and is known in advance.</li>
+</ol>
+<p>A vote that mainly benefits validators must say why it serves these goals.</p>
+
+<h2>The "algebraic Fed"</h2>
+<p>Every accepted ring adds money: each new ring prime issues a fixed value (parameter 17). So the number of rings the validators let open (κ) is the second money lever, next to the main reward. <span class="tag designed">designed</span></p>
+<p>This lever works differently from a central bank's. New ring money reaches existing holders as income, not as cheap credit. Opening more rings therefore raises the income of prime holdings, and with it lending rates. That is the reverse of a conventional easing, and the design notes say it must be understood before κ is set. In the project's own model, accepting 10 rings a year gives supply growth of about 19% in year 11. That is a model, not a forecast.</p>
+
+<h2>The Fed fund and the Fed tax</h2>
+<p>The Fed fund is one keyless account. Nobody holds its key. Only the chain's rules move it. The account exists in code; banks already pay Fed shares into it, and discount-window loans come out of it. <span class="tag built">built</span></p>
+<p>From 2026-12-12 the design routes <strong>all protocol income</strong> to it: the Fed tax, transfer fees, and the ring share that would go to holders of the genesis primes 2 and 3 (which have no holders). Today's code still pays transfer fees to validators every 100-block epoch; that will change. <span class="tag designed">designed</span></p>
+
+<h3>Worked example: one block with the 5% tax</h3>
+<p>A block closes with prime p. The gap before p holds 19 composite numbers.</p>
+<table>
+<tr><th>Step</th><th>Micro-units</th></tr>
+<tr><td>Main reward (parameter 1)</td><td>1,000,000</td></tr>
+<tr><td>Fed tax, 5%, taken first</td><td>50,000 to the Fed fund</td></tr>
+<tr><td>Left for the miners</td><td>950,000</td></tr>
+<tr><td>Prime finder, 50%</td><td>475,000</td></tr>
+<tr><td>Composite miners, 50%, per composite: 475,000 ÷ 19</td><td>25,000 each</td></tr>
+</table>
+<p>Total issuance is unchanged: the tax is part of the reward, not extra money. While the fund holds at least its target, the tax is 0 and miners split the full 1,000,000 (500,000 and 500,000).</p>
+
+<h3>The target</h3>
+<p>The target (parameter 93) has two parts. The <strong>lending core</strong> is sized to the banking system's liabilities (proposed: a share of total bank deposits, with a fixed minimum). Running costs never touch it. The <strong>operating reserve</strong> is a voted number of epochs of pay and dividends, so pay continues through a slow patch. Before any bank exists, the fund simply fills. <span class="tag designed">designed</span></p>
+
+<h3>Pay, like a salary</h3>
+<ul>
+<li>A fixed, voted amount per epoch for each paid role. A number, not a share, so it does not grow with issuance.</li>
+<li>Paid only for work done and visible on chain. A validator must have signed a voted share of the epoch's blocks. An offline validator is not paid.</li>
+<li>Because validators vote their own pay, there is a ceiling (proposed: all pay together at most half of the fund's income), the monetary notice, and a stated reason under the mandate.</li>
+<li>Validators come first. Observers (servers that sign checkpoints) and other infrastructure follow once the chain can measure their work.</li>
+</ul>
+
+<h3>Order of payments, each epoch</h3>
+<ol>
+<li>Pay: validators, then observers and other infrastructure.</li>
+<li>The capped dividend on Fed shares (about 6%, as at the US Fed).</li>
+<li>Other voted compensation, within the ceiling.</li>
+<li>The rest stays in the fund.</li>
+</ol>
+<p>If income and the operating reserve run short, payments stop in that order. What is unpaid is not carried as a debt. The lending core is never used for running costs. <span class="tag designed">designed</span></p>
+
+<h2>The discount window</h2>
+<p>The Fed lends to banks under <strong>Bagehot's rule</strong> (1873): in a crisis, lend freely, at a penalty rate, against good collateral. Ours adds one limit: <strong>a limited purse</strong>. The fund lends only what it holds. It never creates units and never lends out one bank's reserves to another. If the fund is empty, the Fed cannot rescue anyone. <span class="tag built">built</span></p>
+<p>As built (2026-12-07): a bank pledges short notes that <em>another</em> bank answers for. Each counts at what it still owes minus a 20% haircut. Loans last at most 345,600 blocks. A bank may borrow at most 10 times its paid-in Fed shares. The rate is the chain's own interbank rate plus 2%, at least 5% and at most 20% a year, fixed at borrowing. If the bank does not repay, the pledged notes pass to the fund and the bank is frozen. Ring-secured collateral (30% haircut) is designed but not yet accepted. Details are on the <a href="banks.html">Banks</a> page.</p>
+
+<h2>How this compares</h2>
+<table>
+<tr><th></th><th>Issuance</th><th>Who decides</th><th>Surplus and lending</th></tr>
+<tr><td><strong>PrimeChain Next</strong></td><td>Voted numbers with notice, step limits and hard bounds</td><td>Validators, under a written mandate</td><td>Keyless fund; tax pauses at the target; lends only what it holds</td></tr>
+<tr><td><strong>US Federal Reserve</strong></td><td>Creates reserves when it buys assets or lends</td><td>FOMC and Board of Governors</td><td>Member banks hold Reserve Bank stock (6% of capital and surplus, half paid in) with a capped dividend; most earnings are remitted to the Treasury; the discount window can lend newly created reserves</td></tr>
+<tr><td><strong>Bitcoin</strong></td><td>Fixed schedule: 50 BTC per block at the start, halved every 210,000 blocks, total near 21 million</td><td>Nobody; changing it would need broad consensus on new software</td><td>No central fund and no lender of last resort</td></tr>
+<tr><td><strong>MakerDAO (now also branded Sky)</strong></td><td>DAI is minted against overcollateralized deposits</td><td>Governance-token holders vote on fees, collateral types and debt ceilings</td><td>Protocol surplus and buffers; positions are liquidated when collateral falls</td></tr>
+</table>
+<p>Our design borrows the US Fed's member stock and capped dividend, and its habit of handing back surplus: here the "Treasury" is the miners, who get the full reward once the fund is full. It differs from the Fed in one central way: <strong>it cannot create money to lend</strong>. It differs from Bitcoin in that issuance can change, but only slowly, in public and within bounds. Unlike token-vote governance, votes are cast by the validators, one vote each, and holding coins gives no vote.</p>
+
+<h2>Read more</h2>
+<ul>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/monetary-layer.md">monetary-layer.md</a>: "The Fed tax and infrastructure pay", "The Fed's reward numbers", "The discount window". The newest section (2026-12-12) may reach the main branch after this page.</li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/protocol-parameters.md">protocol-parameters.md</a>: every number, its start value and status.</li>
+<li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/main-chain-design.md">main-chain-design.md</a>: D8 (block rewards), D16 (transfers and fees), D17 (epoch payouts).</li>
+</ul>
+
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

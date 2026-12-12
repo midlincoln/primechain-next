@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security · PrimeChain Labs</title>
+<meta name="description" content="How PrimeChain Next protects keys, agreement and state: hybrid post-quantum signatures, two-phase BFT consensus, a crash-tested state store, and what v1 taught.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a class="here" href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<h1>Security</h1>
+<p class="lead">Standard, well-reviewed building blocks, combined so that one broken algorithm or one
+crashed server does not break the chain. And a plain statement of what the current setup cannot
+survive.</p>
+
+<h2>Signatures: two schemes at once</h2>
+<p>Every signature in PrimeChain Next uses <strong>ML-DSA-65</strong>, the lattice-based signature
+standardised by NIST as FIPS 204 (formerly Dilithium). It is designed to resist attacks by quantum
+computers. <span class="tag built">built</span></p>
+<p>Wallet keys go one step further: they are <strong>hybrid</strong>. A hybrid key holds an ML-DSA-65 key
+and an <strong>Ed448</strong> key (an elliptic-curve scheme, RFC 8032). A signature is valid only if
+both halves check. A forger must break both: a flaw found in lattices is not enough, and a quantum
+computer that breaks elliptic curves is not enough either. The extra cost is 57 bytes of key and 114
+bytes of signature, about 3% of a transfer. Both halves come from one 24-word backup phrase. Hybrid
+addresses start with <code>pchy2_</code>; older ML-DSA-only addresses keep working and can move to a
+hybrid address with one signed migration. Observer keys are hybrid too.
+<span class="tag built">built</span></p>
+<p>Validator consensus keys are plain ML-DSA-65 today. Moving them to hybrid keys is agreed.
+<span class="tag designed">designed</span></p>
+<p>Why hybrid: in late 2026, discussion among cryptographers lowered long-term confidence in structured
+lattices, without any practical break. The project's answer is "hybrid, never post-quantum only", and
+scheme agility: every key names its scheme, so the chain can add a new one and let holders move by a
+deadline. Ed448 replaced Ed25519 before any network used it, after advisories about 256-bit curves. Moving
+from ML-DSA-65 to the stronger ML-DSA-87 is on hold until the details of those reports are public. A hash-only emergency
+scheme (SLH-DSA, FIPS 205) and a rescue path for funds not moved in time are planned.
+<span class="tag planned">planned</span></p>
+
+<h3>How this compares</h3>
+<p>Bitcoin and Ethereum accounts use ECDSA (Bitcoin also Schnorr) on the secp256k1 curve; Ethereum's
+proof-of-stake validators sign with BLS. Tendermint/CometBFT chains use Ed25519 by default. All of these
+are elliptic-curve schemes that a large enough quantum computer could break. Their small signatures are a
+real advantage: an ML-DSA-65 signature is 3,309 bytes, against 64 bytes for Ed25519. PrimeChain Next
+pays that size from the start rather than migrating later.</p>
+
+<h2>Agreement: two-phase BFT consensus</h2>
+<p>Validators agree on each decision in rounds of two votes, following the Tendermint algorithm
+(Buchman, Kwon and Milosevic, 2018). The proposer proposes; validators <em>prevote</em>; a quorum of
+prevotes for one value <em>locks</em> it; then validators <em>precommit</em>, and a quorum of precommits
+decides. A lock can be released only by proof that a later round had a quorum for another value. The
+quorum is ⌈2n/3⌉. Any quorum of validators can decide, not a fixed committee. Each vote is written to
+disk before it is sent, and signs a domain that names the network, the validator set, the position, the
+round and the phase, so a vote cannot be replayed elsewhere. Two conflicting votes from one validator are
+kept as evidence. <span class="tag built">built</span></p>
+<p>This design came from an audit of v1's consensus against PBFT. v1 locked a validator as soon as it
+signed once. A model test showed the result: with one validator down, the two honest, online validators
+could stall until the third came back. Next's two-phase rules decide without it in the same scenario.
+Both rule sets were checked in model tests with random message loss, delays and crashes, with no
+conflicting decisions. A test with four validators and one equivocator also found none.</p>
+
+<h3>The validator set and what it can survive</h3>
+<p>The testnet runs three validators, all run by the founder, which is stated openly. With a quorum of 2
+of 3, the chain survives <strong>one crashed or offline validator, not one dishonest one</strong>. A model
+test shows a dishonest third validator could make the other two decide different values. The evidence
+of that would be in the certificates, but it would still happen. Surviving one dishonest validator needs
+four independent ones, with no protocol change. <span class="tag built">built</span></p>
+<p>The path to independence: new validators admitted by vote, each with its own operator, server and
+keys; one seat per party; the founder keeps one seat once four independent validators exist. Each
+validator has a hot consensus key on the server and a cold payout key kept offline. A stolen server can
+sign bad votes but cannot take funds. <span class="tag built">built</span> (two keys per validator,
+adding and removing validators by vote) · <span class="tag designed">designed</span> (admission
+policy, and replacing a lost hot key with the cold key)</p>
+<p>Meanwhile anyone can run a <strong>follower</strong> that checks every block, proof and certificate
+itself. An <strong>observer</strong> is a follower that also signs checkpoints of what it checked, so
+outsiders can compare. <span class="tag built">built</span></p>
+
+<h3>Compared with other BFT chains</h3>
+<p>CometBFT (formerly Tendermint Core) uses the same two-phase algorithm, with voting power weighted by
+stake, and tolerates up to one third of voting power acting dishonestly. PrimeChain Next gives one vote
+per validator and no stake weighting; its set is small and chosen by vote. Bitcoin, by contrast, needs
+no admission at all, and an attacker needs roughly half the hash power. Fewer, known validators mean
+fast, final blocks and almost no energy, but more trust in a small group. We say so first.</p>
+
+<h2>The state store</h2>
+<p>Each validator keeps the current state (balances, accounts, fee pools, the list of primes) in an LMDB
+database on disk, committed once per block in one atomic transaction. The state is summarised by a
+<strong>state root</strong> built from four append-only Merkle trees, and that root is in every agreed
+block header. Each block, a validator recomputes the root from what changed and compares. A damaged record
+on a changed path shows up at once. <span class="tag built">built</span> (running on testnet 3)</p>
+<p>The rules: the block file is written and synced before the store commits; nothing touches the store
+before a block is sealed; a store that is ahead of its block file, or belongs to another chain, refuses to
+start. Tests killed the process 200 times during database commits and 60 times at random moments while
+mining. Each restart reached the same state root as a clean replay. A <code>verify</code> command
+recomputes every node of every tree and checks every block on disk. An outside reviewer read the design
+and code and found gaps in <code>verify</code>, now fixed. <span class="tag built">built</span></p>
+<p>LMDB has no checksums of its own. The per-block root check and <code>verify</code> are the guard.</p>
+
+<h2>Catch-up and safety faults</h2>
+<p>A node that falls behind fetches blocks in chunks and checks each one before applying it: the
+mathematics, the hash chain, and the certificate against the validator set of that height. It keeps
+partial progress and tries another peer if one fails. A fresh node syncing from genesis is a required
+test. Local blocks without a certificate that conflict with a certified chain are rolled back, and the
+old data is kept. <span class="tag built">built</span></p>
+<p>Two <em>certified</em> chains that conflict mean a quorum signed both, or old keys leaked. That is a
+<strong>safety fault</strong>. The node rolls back nothing. It halts, logs <code>SAFETY FAULT</code>,
+and saves the evidence of both chains for the operators. Testnets 1 and 2 ran over 236,000 blocks between them with
+no safety fault. <span class="tag built">built</span></p>
+
+<h2>Boring cryptography, on purpose</h2>
+<p>The project uses standard parts only: SHA3-256 for hashing, ML-DSA-65 (FIPS 204) and Ed448 (RFC 8032)
+for signatures, Merkle trees in the shape of RFC 6962, 24-word backups in the BIP-39 encoding, OpenSSL,
+GMP for exact integers, and pinned copies of mldsa-native and LMDB. Primality is proved with Pratt
+certificates, a 1975 method; validators never rely on probable-prime tests. Every message has a version
+and a size limit checked before it is decoded. Links between validators are authenticated but not yet
+encrypted, since everything on the chain is public and every message is signed.</p>
+
+<h2>What v1 taught</h2>
+<table>
+  <tr><th>v1 problem</th><th>Next's answer</th></tr>
+  <tr><td>A lock on first signature stalled the chain with one validator down</td><td>Two-phase votes with a justified unlock</td></tr>
+  <tr><td>One block could be finalised with different vote evidence, giving two record hashes</td><td>Block identity is the header hash; the certificate sits outside it</td></tr>
+  <tr><td>A lost validator kept being assigned and stalled the chain</td><td>Any quorum decides; a silent proposer is skipped after 3 missed turns</td></tr>
+  <tr><td>One key both signed and received rewards</td><td>Hot consensus key, cold payout key</td></tr>
+  <tr><td>Peer sync failed on bad or missing data</td><td>Certified blocks only, verified before use, retried elsewhere</td></tr>
+  <tr><td>State rebuilt per request, memory exhaustion</td><td>One incremental state, now on disk</td></tr>
+</table>
+<p>Next's own testnets taught too: work per block grew with the chain on testnet 1, and memory on
+testnet 2. Each time the fix shipped as a fresh testnet. Testnets are disposable; design quality is not.</p>
+
+<div class="new"><h3>What is new</h3>
+<p><strong>New:</strong> hybrid ML-DSA + Ed448 keys for users from a chain's first testnet, with both
+halves from one seed; a state root made entirely of append-only Merkle trees, crash-tested at every commit
+point; and a written, tested account of what the current validator set can and cannot survive.</p>
+<p><strong>Not new:</strong> the consensus algorithm (Tendermint), the signature schemes (NIST and IETF
+standards), Merkle trees, LMDB. Using known parts is the point: the new ideas are in the mathematics,
+not in the cryptography.</p></div>
+
+<h2>Read more</h2>
+<ul>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/round-change-audit.md">Round-change audit</a>: v1 consensus against PBFT</li>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/main-chain-design.md">Main-chain design</a>: fault model (D13), keys (D10), consensus (A3)</li>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/validator-policy.md">Validator policy</a></li>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/next-plan.md">Plan</a>: the section "Security: never stuck with one signature scheme"</li>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/v1-lessons.md">Lessons from v1</a></li>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/state-store/docs/state-store-design.md">State-store design</a> (branch <code>state-store</code>)</li>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/validator-program.md">Validator program</a>: catch-up, safety faults, observers</li>
+</ul>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

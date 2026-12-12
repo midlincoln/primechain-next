@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status and roadmap · PrimeChain Labs</title>
+<meta name="description" content="What is built, running and measured in PrimeChain Next, and what comes next.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a class="here" href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<h1>Status and roadmap</h1>
+<p class="lead">What is built, what is running, what was measured, and what comes next.
+Updated 12 December 2026.</p>
+
+<h2>The testnet</h2>
+<table>
+<tr><th>Network</th><td><code>pcnext-testnet-3</code>, running since 11 December 2026</td></tr>
+<tr><th>Validators</th><td>3, run by the founder (a fixed, invited set; independent validators come later)</td></tr>
+<tr><th>Pace</th><td>about 28,000 blocks a day</td></tr>
+<tr><th>Safety faults</th><td>none, in this or the two earlier testnets</td></tr>
+</table>
+<p>Testnets are reset from genesis whenever the design improves; test coins have no value and do not
+carry over. Testnet 1 ran about three days (over 200,000 blocks); testnet 2 about a day (36,157
+blocks); testnet 3 moved the validator state to disk.</p>
+
+<h2>Built</h2>
+<table>
+<tr><th>Part</th><th>Status</th></tr>
+<tr><td>Main chain: one block per prime, composite ranges, checked closing primes, replay</td><td><span class="tag built">built</span></td></tr>
+<tr><td>Two-phase BFT consensus, certificates, equivocation evidence, restart</td><td><span class="tag built">built</span></td></tr>
+<tr><td>Networking: validator links, public port, catch-up from block files, follower mode</td><td><span class="tag built">built</span></td></tr>
+<tr><td>Protocol parameters: every number in one voted, versioned table</td><td><span class="tag built">built</span></td></tr>
+<tr><td>Rings in the engine: quadratic certificates, opening, mining, issuance, pausing</td><td><span class="tag built">built</span> (no ring opened on the testnet yet)</td></tr>
+<tr><td>Wallet, explorer, index and query socket, status file</td><td><span class="tag built">built</span></td></tr>
+<tr><td>Promissory notes, part 1: issue, endorse, pay, overdue</td><td><span class="tag built">built</span></td></tr>
+<tr><td>Banks, parts 1 and 2: founding, deposits, redemption, reserves, freezes, interest</td><td><span class="tag built">built</span></td></tr>
+<tr><td>State store: validator state on disk, Merkle state root, <code>verify</code></td><td><span class="tag built">built</span></td></tr>
+</table>
+
+<h2>Measured</h2>
+<p>A stress test built a chain of <strong>1,000,000 blocks</strong>, each carrying a signed transfer
+to new addresses, inside a 300 MB memory limit:</p>
+<table>
+<tr><th>Result</th><td>all blocks accepted, 887,095 transfers, none refused; full verification passed</td></tr>
+<tr><th>Validator's own memory</th><td>27 MB at one million blocks</td></tr>
+<tr><th>Restart</th><td>0.05 seconds, with no replay of the chain</td></tr>
+<tr><th>Disk</th><td>4.1 GB of blocks and 2.8 GB of state (a worst case: every block full of transfers)</td></tr>
+</table>
+
+<h2>Next</h2>
+<table>
+<tr><td>Governance and validator commands</td><td><span class="tag designed">designed</span></td></tr>
+<tr><td>The Fed fund, the Fed tax and pay for validators and infrastructure</td><td><span class="tag designed">designed</span></td></tr>
+<tr><td>The discount window and the rest of banking (prudential ratios, wind-down)</td><td><span class="tag designed">designed</span></td></tr>
+<tr><td>An invited testnet with outside observers</td><td><span class="tag planned">planned</span></td></tr>
+<tr><td>Cash notes, as the first upgrade after launch</td><td><span class="tag designed">designed</span></td></tr>
+<tr><td>Higher-degree rings, privacy, other evidence (class groups, curves)</td><td><span class="tag planned">planned</span></td></tr>
+<tr><td>Carrying over balances from the first PrimeChain testnet</td><td><span class="tag designed">designed</span></td></tr>
+</table>
+<p>The full plan: <a href="https://github.com/midlincoln/primechain-next/blob/main/docs/next-plan.md">next-plan.md</a>.</p>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

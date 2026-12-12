@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Main chain (ℤ) · PrimeChain Labs</title>
+<meta name="description" content="How the PrimeChain Next main chain works: one block per prime, proofs that the integers between primes are composite, rewards, transfers and two-phase BFT consensus.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a class="here" href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<h1>Main chain (ℤ)</h1>
+<p class="lead">Mining as mathematics: the main chain walks along the whole numbers in order. Each
+block ends at the next prime, and miners prove that every number in between is composite.</p>
+
+<h2>One block per prime</h2>
+<p>The chain starts with the primes 2 and 3 in its genesis. From then on, block number <em>h</em>
+closes at the <em>h</em>-th prime. Block 3 closes at 5 and covers the single composite 4. Block 190
+closes at 1151, because 1151 is the 190th prime. The block height is the prime's index.
+<span class="tag built">built</span></p>
+<p>A block holds two kinds of evidence:</p>
+<ul>
+  <li><strong>Composite ranges.</strong> A miner submits a run of consecutive numbers, all composite,
+  and for each one a divisor: a number <em>d</em> with 1 &lt; <em>d</em> &lt; <em>n</em> that divides
+  <em>n</em>. A validator checks each claim with one division. A range never contains a prime, and holds
+  at most 1,024 composites (parameter 3).</li>
+  <li><strong>The closing prime.</strong> A separate submission gives the prime <em>p</em> and a
+  <em>Pratt certificate</em>: a short proof that <em>p</em> is prime, which anyone can check from its own
+  content. It is a proof, not a probability.</li>
+</ul>
+<p>When ranges cover every number between the previous prime and <em>p</em>, the closing prime seals the
+block. All numbers are exact integers up to 64 bytes (parameter 4).</p>
+
+<h2>A worked example: block 190</h2>
+<p>The primes 1129 and 1151 are neighbours: no prime lies between them. So block 190 must prove that the
+21 numbers 1130, 1131, …, 1150 are composite, and that 1151 is prime.</p>
+<table>
+  <tr><th>Number</th><th>Divisor given</th><th>Check</th></tr>
+  <tr><td>1130</td><td>2</td><td>1130 = 2 × 565</td></tr>
+  <tr><td>1131</td><td>3</td><td>1131 = 3 × 377</td></tr>
+  <tr><td>1133</td><td>11</td><td>1133 = 11 × 103</td></tr>
+  <tr><td>1139</td><td>17</td><td>1139 = 17 × 67</td></tr>
+  <tr><td>1147</td><td>31</td><td>1147 = 31 × 37</td></tr>
+  <tr><td>…</td><td>…</td><td>one division each, 21 in all</td></tr>
+</table>
+<p>For the prime, the certificate uses the factors of 1151 − 1 = 1150 = 2 × 5² × 23 and a witness, for
+example 17. The check: 17<sup>1150</sup> leaves remainder 1 when divided by 1151, but
+17<sup>1150/2</sup>, 17<sup>1150/5</sup> and 17<sup>1150/23</sup> do not. By a theorem of Lucas, that
+can only happen if 1151 is prime. For large primes, the factors of <em>p</em> − 1 come with
+certificates of their own, nested inside the same proof. <span class="tag built">built</span></p>
+<p>Suppose miner Y proved 1130–1140 (11 composites), miner Z proved 1141–1150 (10 composites), and miner X
+found 1151. The rewards are below.</p>
+
+<h2>Rewards: finder and composites</h2>
+<p>Every block issues one main reward (parameter 1: 1,000,000 micro-units). Half goes to the prime
+finder, half to the composites (parameter 2: 50%). The composite half is paid per composite: each range
+miner gets an equal share for each number it proved. The remainder of the division goes to the finder.
+<span class="tag built">built</span></p>
+<p>A <strong>Fed tax</strong> (parameter 92) has been decided: 5% of each main reward goes to the Fed
+fund, a keyless wallet moved only by the protocol's rules, before the 50/50 split. No vote can set it
+above 10%. Total issuance does not change; the tax is part of the reward. While the fund is at its target
+(parameter 93), the tax is zero. <span class="tag designed">designed</span> See
+<a href="fed.html">Money &amp; Fed</a>.</p>
+<table>
+  <tr><th>Block 190</th><th>Today, 50/50</th><th>With a 5% Fed tax</th></tr>
+  <tr><td>Fed fund</td><td>0</td><td>50,000</td></tr>
+  <tr><td>Per composite</td><td>500,000 ÷ 21 = 23,809</td><td>475,000 ÷ 21 = 22,619</td></tr>
+  <tr><td>Y (11 composites)</td><td>261,899</td><td>248,809</td></tr>
+  <tr><td>Z (10 composites)</td><td>238,090</td><td>226,190</td></tr>
+  <tr><td>X (finder, plus remainder)</td><td>500,011</td><td>475,001</td></tr>
+  <tr><td>Total</td><td>1,000,000</td><td>1,000,000</td></tr>
+</table>
+<p>Every number on this page is a protocol parameter. It has a starting value and can be changed by a
+validator vote, with notice, never backwards in time. Reward numbers need a longer notice and may move at
+most 25% per vote (proposed). <span class="tag built">built</span> (the voted table) ·
+<span class="tag designed">designed</span> (the extra rules for money parameters)</p>
+
+<h2>Competing miners</h2>
+<p>Miners race for the same numbers. The rule is simple and does not depend on who is closer to a
+validator: among competing ranges for the same position, the one reaching furthest wins. A miner signs a
+range and is paid for whatever tail of it is still new when it is accepted. Overlapping work that lost
+earns nothing. There is no lottery and no timestamp. <span class="tag built">built</span></p>
+
+<h2>The frontier</h2>
+<p>The chain tracks two frontiers. The <strong>chain frontier</strong> is the last prime that closed a
+block. The <strong>accepted frontier</strong> is the last composite accepted in the open gap. Every new
+range must start right after the accepted frontier. Nobody chooses which numbers to work on: mathematics
+fixes the next one. <span class="tag built">built</span></p>
+
+<h2>Transfers, fees and memos</h2>
+<p>Coins move by signed transfers. One transfer can pay up to 1,000 receivers (parameter 6) with one
+nonce, so a bulk payment is a single transaction. Inputs must equal outputs plus the fee. The minimum fee
+is 1 micro-unit (parameter 5). A transfer may carry a memo of up to 64 bytes (parameter 80), such as an
+invoice number, so an exchange can use one deposit address for everyone. Memos are public and permanent.
+Transfers ride in the block's closing-prime decision, so a transfer is final when its block closes.
+<span class="tag built">built</span></p>
+<p>Today fees collect in a pool that is paid out to the validators every 100 blocks.
+<span class="tag built">built</span> The agreed change sends fees to the Fed fund instead, and pays
+validators a fixed salary from it for work they can be shown to have done.
+<span class="tag designed">designed</span></p>
+
+<h2>Consensus: a fixed set of validators</h2>
+<p>Miners provide the mathematics. A small set of validators puts it in order. Each decision (a range or a
+closing prime) runs in rounds of two votes, as in Tendermint: a proposer proposes, validators
+<em>prevote</em>, and a quorum of prevotes locks the value; then they <em>precommit</em>, and a quorum of
+precommits decides it. The quorum is ⌈2n/3⌉ (2 of 3 today). The proposer rotates, and a validator that
+misses three turns in a row is skipped. Timeouts start at 1 second and double, up to 60 seconds. A decided
+block is final: there are no forks to wait out. <span class="tag built">built</span></p>
+<p>The testnet runs three validators, all operated by the founder. That tolerates one crashed validator,
+not one dishonest one; tolerating one dishonest validator needs four independent ones. Validators join or
+leave by a vote of the current set. <a href="security.html">Security</a> has the details.</p>
+
+<h2>Time is block height</h2>
+<p>Block headers carry no clock time. Every deadline and notice period on the chain is counted in blocks:
+a parameter change waits 100 blocks, an epoch is 100 blocks. Since blocks follow the primes, the chain's
+clock is the count of primes found. This avoids disputes about whose clock is right. The cost is that
+blocks have no fixed length in seconds: if nobody mines, no block closes and transfers wait.
+<span class="tag built">built</span></p>
+
+<h2>How this compares</h2>
+<div class="cards">
+  <div class="card"><h3>Bitcoin</h3><p>Miners search for a hash below a target. The work secures the
+  chain but has no other use, and its difficulty is set to keep blocks about ten minutes apart. Finality
+  is probabilistic: a block becomes safer as more blocks follow it. Anyone may mine.</p></div>
+  <div class="card"><h3>Primecoin (2013)</h3><p>Proof of work by finding chains of primes (Cunningham
+  and bi-twin chains) tied to the block hash, using probable-prime tests. Like Bitcoin, the work itself
+  secures the chain.</p></div>
+  <div class="card"><h3>Proof-of-stake chains</h3><p>Validators are chosen by the coins they lock up,
+  and earn rewards for it. Many reach fast finality with BFT voting. No mining at all.</p></div>
+  <div class="card"><h3>PrimeChain Next</h3><p>Miners find mathematical facts, each proved, not just
+  likely. A fixed, voted validator set orders them, with instant finality. Rewards go to the
+  mathematics, not to stake or hash power.</p></div>
+</div>
+<p>The trade is real. In Bitcoin and Primecoin, burned energy secures the order of blocks and anyone can
+join. Here the mathematics does not secure the order; the validators do. That gives finality and almost
+no energy cost, but more trust in a small group until independent validators join.</p>
+
+<div class="new"><h3>What is new</h3>
+<p><strong>New:</strong> a chain whose blocks are the primes in order, where every integer between them
+is proved composite with an explicit divisor and every prime carries a complete, self-contained proof. The
+chain is a growing, checkable record of the integers. Rewards are split between the prime and the
+composites, and clock time is replaced by prime count.</p>
+<p><strong>Not new:</strong> "useful work" about primes (Primecoin did it in 2013); Pratt certificates
+(1975); two-phase BFT voting (Tendermint, after PBFT); a validator-ordered ledger with transfers, fees and
+memos. These are deliberate, well-known parts.</p></div>
+
+<h2>Read more</h2>
+<ul>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/main-chain-design.md">Main-chain design</a>: decisions D1–D21 and consensus</li>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/protocol-parameters.md">Protocol parameters</a>: every number and how it changes</li>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/monetary-layer.md">Monetary layer</a>: the Fed fund and rewards</li>
+  <li><a href="https://github.com/midlincoln/primechain-next/blob/main/docs/foundations-notes.md">Foundations notes</a>: energy, useful work and the price of removing proof of work</li>
+</ul>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Software · PrimeChain Labs</title>
+<meta name="description" content="The reference clients of PrimeChain Next: validator, follower, miner, wallet and explorer, what each does today and what is planned.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a class="here" href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<h1>Software</h1>
+<p class="lead">The reference clients for PrimeChain Next: one validator program, a miner, a wallet and an explorer. They are small C++ command-line programs that run on small servers. Anyone may write their own, because everything they send is a documented wire message.</p>
+
+<div class="new"><h3>What is new</h3>
+<p>The whole network runs on small cloud servers with 1 vCPU and 2 GB of RAM. Validator state lives on disk in a state store, committed with every block, so a validator's memory stays flat as the chain grows: in a one-million-block test the process used about 27 MB. A validator restarts without replaying the chain.</p>
+<p>Anyone can check the chain without trusting a server: a follower verifies every block itself, and independent observers sign checkpoints that the explorer compares against your own copy.</p>
+</div>
+
+<h2>The programs</h2>
+<p>There are four programs. The miner, wallet and explorer never link validator code (the engine, the store or consensus). They talk to a validator or a follower over its public port, using the formats in <a href="https://github.com/midlincoln/primechain-next/blob/main/docs/wire-format.md">wire-format.md</a>.</p>
+<table>
+<tr><th>Program</th><th>What it is for</th><th>Status</th></tr>
+<tr><td><code>primechain-next-validator</code></td><td>runs a validator or a follower</td><td><span class="tag built">built</span></td></tr>
+<tr><td><code>primechain-next-miner</code></td><td>mines composite ranges and primes on the main chain</td><td><span class="tag built">built</span></td></tr>
+<tr><td><code>primechain-next-wallet</code></td><td>keys, balances, payments, notes, banks, the FX desk</td><td><span class="tag built">built</span></td></tr>
+<tr><td><code>primechain-next-explorer</code></td><td>blocks, primes, addresses, checkpoints, from your own follower</td><td><span class="tag built">built</span></td></tr>
+<tr><td>Mobile wallets</td><td>phone wallets for everyday payments</td><td><span class="tag planned">planned</span></td></tr>
+<tr><td>Web explorer</td><td>a website over the same data</td><td><span class="tag planned">planned</span></td></tr>
+</table>
+
+<h2>The validator daemon <span class="tag built">built</span></h2>
+<p>One program, with subcommands. One thread runs one event loop: consensus first, then links to other validators, then public traffic.</p>
+<ul>
+<li><code>init</code> makes a data directory with new keys and a signed validator record.</li>
+<li><code>genesis</code> builds the genesis file from the validators' records.</li>
+<li><code>run</code> runs the validator. A validator that falls behind catches up by itself.</li>
+<li><code>status</code> and <code>stop</code> talk to the running program over a <strong>local control socket</strong>, readable only by its own user. Operator commands never go over the network.</li>
+<li><code>verify</code> checks a stopped node's state store: every tree is recomputed from its records, the state root is compared with the tip block, and every frame of the block file is checked. A lighter check runs at every start.</li>
+</ul>
+<p>Damaged files refuse to start, with the file and the reason named. Nothing is recreated silently. See <a href="https://github.com/midlincoln/primechain-next/blob/main/docs/validator-program.md">validator-program.md</a>.</p>
+
+<h2>Follower mode <span class="tag built">built</span></h2>
+<p><code>primechain-next-validator follow</code> runs a node with no voting key. It downloads the chain from genesis, checks every block and its certificate itself, and keeps following new blocks. It serves a local public port for your miner and wallet, and forwards their submissions to a validator. This is how a miner or a wallet gets its own verified copy of the chain, as v1 miners kept a local copy.</p>
+<p>In tests, a follower caught up 3,000 blocks at about 66 blocks a second with a peak of 22 MB of memory, and caught up a 24-hour test chain of 11,588 blocks in about four minutes.</p>
+
+<h3>Block-file catch-up port <span class="tag built">built</span></h3>
+<p>Validators serve the chain as block files on a separate port (9341 on the testnet servers; 9339 is the public port and 9340 is for validator links). Block files are public data, so anyone may connect. Each height comes with its seal, the signed proof that the validators decided it. The port has per-client limits, and a peer that serves a bad block is dropped.</p>
+
+<h2>Index, query socket and status file <span class="tag built">built</span></h2>
+<p>A follower with <code>index = true</code> keeps an index of the chain: who received what, when, rewards, memos. It answers on a <strong>local query socket</strong> (<code>query.sock</code>). The wallet's history commands and the explorer read from it. The index is never chain state: it can be rebuilt from the stored blocks, and a rebuild matches the incremental index byte for byte. Validators refuse to keep an index, so they stay lean.</p>
+<p>With <code>status_json = PATH</code>, the follower also writes a <strong>status file</strong> a web page can serve as it is: height, frontier, last prime and who found it, blocks in the last hour and day, validators in step, fee pool, coins issued and top miners of the day.</p>
+
+<h2>Signed observer checkpoints <span class="tag built">built</span></h2>
+<p>An <strong>observer</strong> is a follower run by a known, independent party with its own key. It never votes. Every 100 blocks (by default) it signs one line: the height, the block hash and the state root. Anyone can run <code>primechain-next-explorer checkpoint</code> on observers' files. It checks every signature and compares each signed height with your own follower. It reports agreement, conflicts between observers, and the last block everyone agrees on. Collecting observers' files and a registry of observer keys are not built yet.</p>
+
+<h2>The reference miner <span class="tag built">built</span></h2>
+<p>The miner asks for the chain's status, builds the next piece of work and submits it: a range of composite numbers with the smallest divisor of each, or, once the gap is covered, the next prime with its proof. It can list several validators or followers and moves on when one fails. It is a reference, not a fast miner: it uses simple small-number arithmetic and stops at numbers of 2<sup>40</sup>. Mining in rings is not in the miner yet <span class="tag designed">designed</span>. See <a href="https://github.com/midlincoln/primechain-next/blob/main/docs/miner-and-wallet.md">miner-and-wallet.md</a>.</p>
+
+<h2>The CLI wallet <span class="tag built">built</span></h2>
+<ul>
+<li><strong>Keys.</strong> A new key comes from 24 backup words, shown once. Each address is hybrid: every transfer carries a post-quantum ML-DSA-65 signature and a classical Ed448 signature, and both must check. The key file is locked with a passphrase.</li>
+<li><strong>Payments.</strong> <code>transfer</code> pays from any mix of your primes in one signed transfer, and shows the plan first. A <strong>memo</strong> of up to 64 bytes can ride along; it is public and permanent.</li>
+<li><strong>Bulk payments.</strong> <code>bulk-send</code> keeps v1's name: one receiver, any mix of primes, plan only until you add <code>--execute</code>. <code>send-many</code> pays a whole CSV list and never pays a line twice, even if you run it again.</li>
+<li><strong>History.</strong> <code>history</code>, <code>tx</code>, <code>pending</code>, <code>rewards</code>, and watch-only addresses with no key on the machine.</li>
+<li><strong>Money layer.</strong> Commands for promissory notes, banks and the FX desk (see <a href="banks.html">Banks</a> and <a href="cash-fx.html">Cash and FX</a>).</li>
+</ul>
+<p>The full command list: <a href="https://github.com/midlincoln/primechain-next/blob/main/docs/t1b-commands.md">t1b-commands.md</a>.</p>
+
+<h2>A short session</h2>
+<p>Defaults such as the network, the follower's address and the key file can go in <code>~/.primechain-next/wallet.conf</code>. Here they are written out once. Values in capitals are placeholders.</p>
+<pre><code># run your own verified copy of the chain, with an index
+$ primechain-next-validator follow --config follower.conf
+$ primechain-next-validator status --config follower.conf
+
+# make a key (24 backup words, shown once) and see its address
+$ primechain-next-wallet keygen --key me.key
+$ primechain-next-wallet address --key me.key
+
+# balance, then a payment with a memo (the plan is shown first)
+$ primechain-next-wallet balance --network ID --connect 127.0.0.1:9339 --key me.key
+$ primechain-next-wallet transfer --network ID --connect 127.0.0.1:9339 \
+    --key me.key --to ADDRESS --amount 2.5 --memo "rent Dec"
+
+# what the chain looks like, from your own follower
+$ primechain-next-explorer status --query DATA_DIR/query.sock --network ID
+$ primechain-next-explorer pratt 6131 --query DATA_DIR/query.sock --network ID
+
+# mine through the follower
+$ primechain-next-miner mine --network ID --key miner.key --connect 127.0.0.1:9339</code></pre>
+<p>The explorer's <code>pratt</code> command prints the full proof that a prime is prime, built from records on the chain and checked before it is shown.</p>
+
+<h2>Resources</h2>
+<p>The testnet runs three validators on small cloud servers with 1 vCPU and 2 GB of RAM each. Since testnet 3, balances, accounts and the prime list live in an on-disk state store, committed with every block. The state root is built from four append-only Merkle trees. Memory no longer grows with the number of holders. Two parts still grow slowly with the chain (about 10 MB per million blocks of kept certificates), and they are on the list for the next memory audit.</p>
+<p>The state store is on a development branch that runs testnet 3. Its design note is not yet on the main branch.</p>
+
+<h2>Licence</h2>
+<p>The code in the <code>next/</code> folder is MIT licensed. The licence for the documents and experiments is not chosen yet. Reviews and pull requests are welcome; please ask before contributing outside <code>next/</code>. Code: <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>, with a local three-validator testnet for your own machine in <a href="https://github.com/midlincoln/primechain-next/blob/main/docs/local-testnet.md">local-testnet.md</a>.</p>
+
+<h2>Planned <span class="tag planned">planned</span></h2>
+<ul>
+<li>Mobile wallets, and wallet features such as QR codes and address labels.</li>
+<li>A web explorer over the follower's index and status file.</li>
+<li>Proofs for answers from remote servers, so a light wallet need not run a follower.</li>
+<li>Offline signing, governance commands for validators, and a ring client that opens and mines rings.</li>
+</ul>
+
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

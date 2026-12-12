@@ -1,0 +1,50 @@
+/* PrimeChain Labs site: one stylesheet, no scripts, no external fonts. */
+:root {
+  --bg: #0f1115; --panel: #161a21; --line: #262c36;
+  --text: #e8e8e8; --muted: #9aa3b2; --link: #7fb4ff; --accent: #e3b341;
+  --built: #3fb950; --designed: #d29922; --planned: #8b949e;
+}
+* { box-sizing: border-box; }
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: var(--bg); color: var(--text); line-height: 1.65; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+header.site { border-bottom: 1px solid var(--line); background: var(--panel); }
+header.site .bar { max-width: 960px; margin: 0 auto; padding: 14px 24px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 22px; }
+header.site .brand { font-weight: 700; color: var(--text); font-size: 1.05rem; margin-right: auto; }
+header.site .brand span { color: var(--accent); }
+header.site nav a { color: var(--muted); font-size: 0.92rem; margin-right: 14px; white-space: nowrap; }
+header.site nav a:hover, header.site nav a.here { color: var(--text); }
+
+main { max-width: 760px; margin: 0 auto; padding: 48px 24px 72px; }
+h1 { font-size: 2.1rem; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.02em; }
+h2 { font-size: 1.35rem; margin: 44px 0 10px; }
+h3 { font-size: 1.08rem; margin: 28px 0 6px; }
+p.lead { color: var(--muted); font-size: 1.12rem; margin: 0 0 32px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; background: var(--panel); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 0.88rem; line-height: 1.5; }
+pre code { background: none; padding: 0; }
+blockquote { margin: 20px 0; padding: 4px 18px; border-left: 3px solid var(--accent); color: var(--muted); }
+hr { border: 0; border-top: 1px solid var(--line); margin: 40px 0; }
+
+table { width: 100%; border-collapse: collapse; margin: 16px 0 24px; font-size: 0.93rem; }
+th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 600; }
+
+/* Status labels: every feature says honestly how far it is. */
+.tag { display: inline-block; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; padding: 1px 8px; border-radius: 10px; border: 1px solid; vertical-align: middle; margin-left: 6px; }
+.tag.built { color: var(--built); border-color: var(--built); }
+.tag.designed { color: var(--designed); border-color: var(--designed); }
+.tag.planned { color: var(--planned); border-color: var(--planned); }
+
+/* "What is new" box and comparison cards. */
+.new { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: 14px 18px; margin: 24px 0; }
+.new h3 { margin-top: 0; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 20px 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+.card h3 { margin: 0 0 6px; font-size: 1rem; }
+.card p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+.card a.more { display: inline-block; margin-top: 8px; font-size: 0.9rem; }
+
+footer.site { border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
+footer.site .bar { max-width: 960px; margin: 0 auto; padding: 20px 24px; }

@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cash and FX · PrimeChain Labs</title>
+<meta name="description" content="Digital cash notes with blind signatures, issued in small capped tranches, and bank FX desks that trade primes against bitcoin and USDT on Tron.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="banks.html">Banks</a>
+    <a class="here" href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<h1>Cash and FX</h1>
+<p class="lead">Two ways money moves at the edges of PrimeChain Next: private digital cash notes that pass from hand to hand, and foreign-exchange desks at banks that trade primes against bitcoin and USDT. The FX desk is in code on the testnet. Cash is designed, and stays closed at launch.</p>
+
+<div class="new"><h3>What is new</h3>
+<p>Chaum-style blind-signed cash, with the risk capped by design: notes come in small tranches, each with its own key and its own limit. The chain itself can prove a forgery: if more notes of one kind are spent than were ever signed, that kind freezes in the same block. Every note is fully backed by coins in a public vault, and anyone can redeem a note on chain.</p>
+<p>On the FX side, the chain caps each bank's currency risk: a trade that would take a bank's open position past 20% of its capital is refused.</p>
+</div>
+
+<p>Amounts on this page are in primes (P). One prime is 1,000,000 micro-units. Testnet coins have no value.</p>
+
+<h2>Cash: digital notes</h2>
+
+<p>A cash note is a signed serial number worth a fixed amount. It moves between wallets off chain, by QR code, message or NFC, like a banknote passes between people. Nobody on the chain sees who paid whom. The chain only records that a serial was used, so it cannot be spent twice.</p>
+
+<p>Do not confuse cash notes with the <em>promissory notes</em> on the <a href="banks.html">Banks</a> page. Those are loans, recorded on chain by name. Cash notes are bearer notes.</p>
+
+<h3>How a note is made <span class="tag designed">designed</span></h3>
+<p>Notes use <strong>RSA blind signatures</strong>, the method David Chaum published in 1982, following the published standard for blind RSA (RFC 9474). Keys are at least 3,072 bits. The wallet hides ("blinds") a random serial, has it signed, then removes the blinding. The signer never sees the serial, so nobody can link a note to the person who got it.</p>
+<p>Each <strong>kind</strong> of note (one series and one denomination) has its own key. That key is shared so that 2 of 3 validators must sign (threshold RSA). On the testnet one party will generate and split the keys, openly; a key ceremony on chain comes later (<a href="https://github.com/midlincoln/primechain-next/blob/main/docs/ceremonies.md">ceremonies.md</a>).</p>
+
+<h3>The rules <span class="tag designed">designed</span></h3>
+<ul>
+<li><strong>Fully backed.</strong> Every note is backed 100% by coins in an on-chain vault, one keyless vault per kind.</li>
+<li><strong>Banks buy, anyone redeems.</strong> Only banks buy notes from the vault, at par. Anyone can turn a note back into coins directly on chain, at par. Nobody can block a redemption.</li>
+<li><strong>A one-time key per note.</strong> A bare serial could be stolen in transit, so each note carries its own one-time key, which must sign its use.</li>
+<li><strong>Refresh.</strong> A digital note can be copied. So whoever receives one swaps it for a fresh note at once. The validators check the old note, mark its serial spent and blind-sign a new one. No coins move; a small fee is paid. The first use of a serial wins; any later copy is refused.</li>
+<li><strong>Denominations.</strong> Four to start: 1,000, 10,000, 100,000 and 1,000,000 micro-units (0.001, 0.01, 0.1 and 1 P). Fees are paid separately, so notes stay round.</li>
+<li><strong>Tranches.</strong> Each kind has its own small limit (at most 1% of supply when cash opens, as proposed), and all cash together has a limit (at most 5%). A broken key puts only its own kind at risk.</li>
+</ul>
+
+<h3>Freeze on proof of forgery <span class="tag designed">designed</span></h3>
+<p>The chain counts notes signed and notes spent, per kind. If more are spent than were signed, that is proof of forgery, and the kind freezes in the same block, with no vote. Validators can also freeze a kind by emergency vote on suspicion, such as a leaked key. A redemption speed limit per kind (proposed: at most 5% of a kind per 1,000 blocks) leaves a forger only a small slice before the freeze.</p>
+<p>After a freeze, holders register their notes during a presentation window. The kind's remaining backing is then paid out pro rata, at most at par. Forged and honest notes look the same, so holders of that one kind share the loss. No other kind is touched.</p>
+
+<h3>Closed at launch <span class="tag built">built</span></h3>
+<p>Cash is switched off by its own parameters. The total cash limit (parameter 37) and the limit per kind (parameter 38) are in the code's parameter table at zero. Denominations, minimum key size, deadlines and the swap fee (parameters 39–42) are set in the design. Opening cash takes a validator vote with notice. Note issuing itself is not in code yet. See <a href="https://github.com/midlincoln/primechain-next/blob/main/docs/protocol-parameters.md">protocol-parameters.md</a>.</p>
+
+<h3>The post-quantum version <span class="tag planned">planned</span></h3>
+<p>The rest of PrimeChain Next signs with post-quantum keys. RSA cash does not, and we say so: a large quantum computer could forge RSA notes. The loss is bounded by the cash limits. Payer privacy does not depend on RSA, since the blinding hides the serial perfectly.</p>
+<p>The main candidate to replace it is a <strong>note pool with STARK proofs</strong>: the structure of Zcash's Orchard pool without its elliptic curves. Notes are leaves of a hash tree on chain. A spender proves "my note is in the tree" without saying which one, and publishes a nullifier so it cannot be spent twice. It rests on hash functions, so there is no signing key to break or steal. Proof sizes are not measured yet, and other candidates stay open. Every note has a version and a series, so a new scheme arrives as a new series and holders swap before a deadline, with no chain restart.</p>
+
+<h2>FX desks at banks</h2>
+
+<p>There is no exchange listing at launch. A bank's FX desk is the way in and out. The desk trades primes against crypto only: no fiat money, no bank transfers. The first pairs are <strong>BTC</strong> and <strong>USDT on Tron</strong>. Banks trade their own bitcoin; they do not hold customers' bitcoin. It is a dealer market: each bank sets its own prices, and there is no shared order book.</p>
+
+<h3>Locked trades and fills <span class="tag built">built</span></h3>
+<ul>
+<li><strong>The customer sells BTC.</strong> They send bitcoin to the bank. The bank pays primes on chain in an <code>fx-trade</code> record that names the Bitcoin transaction.</li>
+<li><strong>The customer buys BTC.</strong> They lock the quoted primes on chain, in a keyless FX account. The bank sends the bitcoin and posts an <code>fx-fill</code> naming its transaction, within 240 blocks (about 30 minutes). The primes go to the bank only after a dispute window of 2,880 blocks (about 6 hours). With no fill in time, the customer takes the primes back.</li>
+<li><strong>Position limit.</strong> Per bank and currency, net position = bought − sold. The larger of all longs and all shorts, valued in primes, must stay within 20% of the bank's capital. A trade that would breach it is refused. A trade that reduces the position is always allowed.</li>
+<li><strong>Reference price.</strong> Positions are valued at the median of the latest 16 settled trades across all banks. A bank supplies at most 2 of the 16, and a new sample must lie within half to double the median, so a bank cannot move the price with fake trades.</li>
+</ul>
+<p>Quotes are signed by the bank. A short session with the wallet's desk tool looks like this (IDs and amounts are placeholders):</p>
+<pre><code># the bank signs a quote: customer buys N satoshi for X primes, valid to height H
+$ primechain-next-wallet fx-quote --network ID --key ops.key --bank BANK \
+    --currency BTC --side buy --primes X --amount N --until H --out quote.bin
+
+# the customer checks the quote and locks the primes
+$ primechain-next-wallet fx-buy --network ID --connect HOST:PORT \
+    --query follower/query.sock --key me.key --quote quote.bin
+
+# the bank sends the bitcoin, then records the payment
+$ primechain-next-wallet fx-fill --network ID --connect HOST:PORT \
+    --key ops.key --bank BANK --trade TRADE --other-tx TXID
+
+# open trades, positions and valuation prices
+$ primechain-next-wallet fx-orders --query follower/query.sock --network ID --bank BANK</code></pre>
+
+<h3>Disputes <span class="tag built">built</span> <span class="tag designed">designed</span></h3>
+<p>A customer can post <code>fx-dispute</code> with the signed quote as evidence. The locked primes then stay locked until the bank refunds. Disputes are recorded and public today. Settling them is designed but not built: observers will check the other chain, and a confirmed dispute will return the primes and freeze the bank's FX.</p>
+
+<h3>Observers of other chains <span class="tag designed">designed</span></h3>
+<p>The chain cannot see Bitcoin or Tron. So banks register their bitcoin and Tron addresses on chain, and observers attest their balances in signed checkpoints, by hand at first. If holdings fall short of the bank's position, its FX freezes. When there are no recent trades, observers attest a reference price from the banks' published prices.</p>
+
+<h3>Later <span class="tag planned">planned</span></h3>
+<p>Each bank's own network service for live prices, quotes and orders (the bank protocol); new currencies by validator vote; and trust-free trades with hash-and-time-locked swaps. Details: <a href="https://github.com/midlincoln/primechain-next/blob/main/docs/monetary-layer.md">monetary-layer.md</a>.</p>
+
+<h2>How this compares</h2>
+<div class="cards">
+<div class="card"><h3>Chaum's ecash and DigiCash</h3><p>The same blind-signature idea. DigiCash ran one central mint and went bankrupt in 1998. Here, notes are backed by a public on-chain vault, signing is shared among validators, and anyone can redeem on chain.</p></div>
+<div class="card"><h3>GNU Taler</h3><p>Blind-signed coins, denominations and a refresh step, like ours. Taler hides the payer but keeps the merchant's income visible, and its exchange is a regulated operator. Here, the vault, spent serials and limits live on a public chain.</p></div>
+<div class="card"><h3>Zcash shielded pools</h3><p>A note tree with nullifiers and hidden amounts, built on elliptic-curve proofs, which are not post-quantum. Our planned pool borrows the structure, uses hash-based STARK proofs, fixed denominations and no hidden amounts, and keeps a cash limit, since a proof-system flaw would be invisible inside a pool.</p></div>
+<div class="card"><h3>Exchanges and stablecoin on-ramps</h3><p>A centralized exchange holds its customers' coins and runs one order book. Here, banks trade their own holdings, customers keep their own keys, the chain caps each bank's currency risk, and every trade is public. Known risk: USDT can be frozen by its issuer.</p></div>
+</div>
+
+
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

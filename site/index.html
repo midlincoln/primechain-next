@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrimeChain Labs</title>
+<meta name="claude:search" content="Preview of the PrimeChain Labs website: a dark, text-led multi-page site explaining a blockchain where mining is mathematics, with pages on the main chain, number-field rings, money and the Fed, banks, cash and FX, security, software and project status. Readers browse sections with status tags showing what is built, designed or planned.">
+<meta name="description" content="PrimeChain Next: a blockchain where mining is mathematics, with rings, banks and a rule-based Fed.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<h1>A blockchain where mining is mathematics</h1>
+<p class="lead">PrimeChain Next is a blockchain in testnet. Its blocks are primes, its miners do
+verifiable arithmetic instead of guessing hashes, and its money comes with the institutions a real
+economy needs: banks, notes and a rule-based Fed.</p>
+
+<div class="cards">
+  <div class="card"><h3>One block per prime</h3><p>Every block is closed by the next prime number. Miners prove that whole ranges of integers in between are composite. Anyone can check the work.</p><a class="more" href="main-chain.html">Main chain &rarr;</a></div>
+  <div class="card"><h3>Rings as land</h3><p>Miners open rings of integers of number fields. How each prime splits in a ring issues new money to the miner and to the holders of that prime.</p><a class="more" href="rings.html">Rings &rarr;</a></div>
+  <div class="card"><h3>An algebraic Fed</h3><p>Issuance numbers are public and voted, never created on demand. A Fed fund, filled by a small tax on new issuance, lends to banks in a crisis and pays the people who run the network.</p><a class="more" href="fed.html">Money &amp; Fed &rarr;</a></div>
+  <div class="card"><h3>Banks on chain</h3><p>Banks take deposits as notes, keep reserves with the Fed, and follow capital rules written into the protocol. Loans are promissory notes.</p><a class="more" href="banks.html">Banks &rarr;</a></div>
+  <div class="card"><h3>Cash and FX</h3><p>Private digital cash notes, issued in small capped amounts, and bank FX desks that connect the chain to outside money.</p><a class="more" href="cash-fx.html">Cash &amp; FX &rarr;</a></div>
+  <div class="card"><h3>Built to be boring where it matters</h3><p>Post-quantum hybrid keys, a two-phase BFT consensus, and a state store that every validator can verify against the chain.</p><a class="more" href="security.html">Security &rarr;</a></div>
+</div>
+
+<h2>The goals</h2>
+<ol>
+  <li><strong>A compact chain:</strong> one block per prime.</li>
+  <li><strong>Mining in ranges:</strong> miners submit whole ranges of composites, not single numbers.</li>
+  <li><strong>A clean, fast protocol:</strong> one in-memory engine, a fixed validator set with a
+    two-phase consensus, and a state that stays small and checkable as the chain grows.</li>
+  <li><strong>An evidence layer:</strong> mathematics that is verified on chain becomes the ground
+    for new assets: rings first, other number-theoretic objects later.</li>
+</ol>
+
+<h2>Where it stands</h2>
+<p>Testnet 3 has been running since 11 December 2026 on three validators. The main chain, consensus,
+networking, wallet, explorer, rings in the engine, notes and the first parts of banking are built and
+tested. The Fed fund and validator pay are designed and not yet built. Each feature on this site is
+marked <span class="tag built">built</span>, <span class="tag designed">designed</span> or
+<span class="tag planned">planned</span>, so you can see exactly how far it is.</p>
+<p><a href="status.html">Status and roadmap &rarr;</a></p>
+
+<h2>Read the design</h2>
+<p>Everything here comes from the project's design documents, which are public with the code:
+<a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>.
+The engine in <code>next/</code> is MIT licensed. News and deep dives appear in
+<a href="frontier/index.html">PrimeChain Frontier</a>.</p>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>
