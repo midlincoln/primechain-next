@@ -316,6 +316,8 @@ struct AnswerWriter {
             }
             w.varint(b.fx_disputes);
             w.varint(b.fx_claims);
+            w.text(b.endpoint);
+            w.bytes(b.service_key);
         }
         w.varint(a.redemptions.size());
         for (const auto& e : a.redemptions) {
@@ -550,7 +552,8 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
                 if (!r.varint(c) || !r.amount(p.bought) || !r.amount(p.sold)) return false;
                 b.fx.emplace_back(c, p);
             }
-            if (!r.varint(b.fx_disputes) || !r.varint(b.fx_claims)) return false;
+            if (!r.varint(b.fx_disputes) || !r.varint(b.fx_claims) || !r.text(b.endpoint, kMaxText) || !r.bytes(b.service_key, kMaxServiceKey))
+                return false;
             a.banks.push_back(std::move(b));
         }
         if (!readCount(r, n) || n > kMaxPage) return false;

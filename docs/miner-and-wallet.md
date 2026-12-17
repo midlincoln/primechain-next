@@ -147,6 +147,7 @@ The explorer shows one note with `note ID` and lists notes in `block H --full`.
 | `fx-fill --bank ID --trade ID --other-tx TXID`, `fx-refund --bank ID --trade ID` | (operations key) fill or refund a locked trade |
 | `fx-dispute --quote FILE [--trade ID \| --other-tx TXID]` | (customer) dispute a filled trade, or a payment the bank never answered |
 | `fx-orders --query PATH --bank ID` | a bank's open FX trades, its positions and the valuation prices |
+| `bank-service --bank ID --endpoint HOST:PORT --service-key FILE` (or `--none`) | (operations key) where the bank's service answers and the key that signs its answers (only the public key goes on chain); `banks` shows them |
 | `bank-rate --bank ID --rate PCT` | (operations key) set the yearly deposit rate; a rise applies at once, a cut after parameter 61 blocks |
 | `banks [--bank ID] [--key K \| --address A] --query PATH` | banks, your deposits, pending redemptions |
 

@@ -243,7 +243,7 @@ const char* noteKindText(NoteKind k) {
 const char* bankKindText(BankKind k) {
     return k == BankKind::Found ? "found" : k == BankKind::Redeem ? "redeem" : k == BankKind::Settle ? "settle" : k == BankKind::Reserve ? "reserve"
          : k == BankKind::Release ? "release" : k == BankKind::Rate ? "rate" : k == BankKind::Borrow ? "fed-borrow" : k == BankKind::Repay ? "fed-repay"
-         : k == BankKind::FxTrade ? "fx-trade" : k == BankKind::FxFill ? "fx-fill" : "fx-dispute";
+         : k == BankKind::FxTrade ? "fx-trade" : k == BankKind::FxFill ? "fx-fill" : k == BankKind::Service ? "service" : "fx-dispute";
 }
 
 const char* refusedSectionText(RefusedSection s) {
@@ -466,6 +466,7 @@ int block() {
         if (t.kind == BankKind::Reserve) std::cout << ": " << primeText(money) << " P to the reserve";
         if (t.kind == BankKind::Release) std::cout << ": " << primeText(money) << " P out of the reserve";
         if (t.kind == BankKind::Rate) std::cout << ": deposit rate " << t.rate << " basis points a year";
+        if (t.kind == BankKind::Service) std::cout << (t.name.empty() ? std::string(": service withdrawn") : ": service at " + t.name);
         if (t.kind == BankKind::Borrow) std::cout << ": borrow " << primeText(t.amount) << " P from the Fed against " << t.notes.size() << " note(s)";
         if (t.kind == BankKind::Repay) std::cout << ": repays Fed loan " << hex(t.loan).substr(0, 16) << " from the operations addresses";
         if (t.kind == BankKind::FxTrade) {  // the public price history: real trades, with the price they imply

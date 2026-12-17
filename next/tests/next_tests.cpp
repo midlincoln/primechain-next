@@ -2460,6 +2460,52 @@ void banksTests() {
     mineOne(e, miners);
     require(e.banks().banks.at(id).rate == 800 && e.banks().banks.at(id).next_rate_at == 0, "a rise applies and drops the cut");
 
+    // 8a. The bank's service record (reference-bank.md, 2026-12-17): set by an operations address, checked on
+    // arrival, replaced, withdrawn.
+    {
+        const Miner service = newMiner();
+        auto serviceTx = [&](const std::string& endpoint, const Bytes& key) {
+            BankTx t = makeBank(e, O, BankKind::Service, ++o_nonce, a);
+            t.bank = id;
+            t.name = endpoint;
+            t.evidence = key;
+            signBank(e, t, O, everyone);
+            return t;
+        };
+        for (const auto& [endpoint, key, why] : std::vector<std::tuple<std::string, Bytes, std::string>>{
+                 {"bank.example:9450", {}, "both an endpoint and a key"},
+                 {"", service.key.public_key, "both an endpoint and a key"},
+                 {"bank.example", service.key.public_key, "host:port"},
+                 {"bank.example:0", service.key.public_key, "host:port"},
+                 {"bank.example:70000", service.key.public_key, "host:port"},
+                 {"bank example:9450", service.key.public_key, "host:port"}}) {
+            const BankTx bad = serviceTx(endpoint, key);
+            --o_nonce;
+            std::string reason;
+            const bool ok = e.submitBank(bad, reason);
+            require(!ok && reason.find(why) != std::string::npos, "service record refused (" + endpoint + "): " + reason);
+        }
+        require(e.submitBank(serviceTx("bank-a.example:9450", service.key.public_key), error), "service: " + error);
+        mineOne(e, miners);
+        require(e.banks().banks.at(id).endpoint == "bank-a.example:9450" && e.banks().banks.at(id).service_key == service.key.public_key,
+                "the service record is in the bank table");
+        // Only an operations address sets it: a customer's is included as refused (fee paid, nothing set).
+        BankTx stranger = makeBank(e, C1, BankKind::Service, ++c1_nonce, big);
+        stranger.bank = id;
+        stranger.name = "evil.example:9450";
+        stranger.evidence = C1.key.public_key;
+        signBank(e, stranger, C1, everyone);
+        require(e.submitBank(stranger, error), "form ok: " + error);
+        mineOne(e, miners);
+        require(e.nonce(C1.address) == c1_nonce && e.banks().banks.at(id).endpoint == "bank-a.example:9450", "a customer cannot set it");
+        require(e.submitBank(serviceTx("", {}), error), "withdraw: " + error);
+        mineOne(e, miners);
+        require(e.banks().banks.at(id).endpoint.empty() && e.banks().banks.at(id).service_key.empty(), "withdrawn");
+        require(e.submitBank(serviceTx("10.0.0.7:9450", service.key.public_key), error), "set again: " + error);
+        mineOne(e, miners);
+        require(e.banks().banks.at(id).endpoint == "10.0.0.7:9450", "set again");
+    }
+
     // 8b. The automatic reserve and its top-up (the founder, 2026-12-07). 10% of every deposit went to the
     // reserve at once, and the top-ups at the boundaries kept it at rho through the interest.
     {

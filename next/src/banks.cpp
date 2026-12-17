@@ -190,6 +190,8 @@ void encode(Writer& w, const BankTable& t) {
         }
         w.varint(b.fx_disputes);
         w.varint(b.fx_claims);
+        w.text(b.endpoint);
+        w.bytes(b.service_key);
     }
     w.varint(t.redemptions.size());
     for (const auto& [id, r] : t.redemptions) {
@@ -303,7 +305,9 @@ bool decode(Reader& r, BankTable& t, std::size_t max_text) {
             FxPosition p;
             if (!r.varint(c) || !r.amount(p.bought) || !r.amount(p.sold) || !b.fx.emplace(c, p).second) return false;
         }
-        if (!r.varint(b.fx_disputes) || !r.varint(b.fx_claims)) return false;
+        if (!r.varint(b.fx_disputes) || !r.varint(b.fx_claims) || !r.text(b.endpoint, kMaxBankName) ||
+            !r.bytes(b.service_key, kMaxServiceKey))
+            return false;
         if (!t.banks.emplace(id, std::move(b)).second) return false;
     }
     if (!r.varint(n) || n > r.remaining()) return false;

@@ -583,6 +583,8 @@ bool answerBanks(const QueryEnv& env, const query::BanksRequest& q, Answer& out,
         e.fx.assign(b.fx.begin(), b.fx.end());
         e.fx_disputes = b.fx_disputes;
         e.fx_claims = b.fx_claims;
+        e.endpoint = b.endpoint;
+        e.service_key = b.service_key;
         if (!q.address.empty())
             if (const auto d = b.deposits.find(q.address); d != b.deposits.end()) e.deposit = d->second;
         return e;

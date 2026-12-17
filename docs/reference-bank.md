@@ -38,6 +38,12 @@ nobody can pose as a bank.
 It adds a record kind and changes no old block, so it needs no reset: the validators are upgraded one at a
 time, before anyone uses it (no activation height).
 
+**Built 2026-12-17:** bank transaction kind 12 reuses two fields (`name` holds the endpoint, `evidence` the
+service key), so no other transaction's encoding changes. Checked on arrival: both or neither, host:port
+with a port from 1 to 65535, a key of at most 4 KB. Only an operations address of the bank may set it
+(otherwise included as refused). Wallet: `bank-service`; `banks` shows the endpoint and the key's
+fingerprint; the explorer names it. Test: `next_banks`.
+
 ## The other chains: test networks on the testnet
 
 On a PrimeChain test network, **BTC means Bitcoin signet and USDT means USDT on Tron's Nile testnet.**

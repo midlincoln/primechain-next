@@ -340,6 +340,8 @@ struct BankEntry {
     std::vector<std::pair<std::uint64_t, FxPosition>> fx;  // the FX desk: per currency, bought and sold
     std::uint64_t fx_disputes{0};                    // disputes of its filled FX trades
     std::uint64_t fx_claims{0};                      // disputes with no locked trade (unverified)
+    std::string endpoint;                            // the bank's service (reference-bank.md); empty: none
+    Bytes service_key;
     bool operator==(const BankEntry&) const = default;
 };
 struct RedemptionEntry {

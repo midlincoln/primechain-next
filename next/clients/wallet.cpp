@@ -118,6 +118,8 @@ int usage() {
                  "  bank-reserve --network ID --connect HOST:PORT --key OPS --bank ID --amount X [--yes]\n"
                  "  bank-release --network ID --connect HOST:PORT --key OPS --bank ID --amount X [--asset P] [--yes]\n"
                  "                                        take primes out of the reserve, down to parameter 62 of deposits\n"
+                 "  bank-service --network ID --connect HOST:PORT --key OPS --bank ID (--endpoint HOST:PORT --service-key FILE | --none) [--yes]\n"
+                 "                                        where the bank's service answers, and the key that signs its answers\n"
                  "  bank-rate --network ID --connect HOST:PORT --key OPS --bank ID --rate PCT [--yes]\n"
                  "                                        set the yearly deposit rate; a cut applies after parameter 61 blocks\n"
                  "  fed-borrow --network ID --connect HOST:PORT --key OPS --bank ID --notes ID[,ID] --amount X [--yes]\n"
@@ -1586,6 +1588,7 @@ const char* bankKindName(BankKind k) {
     case BankKind::FxTrade: return "fx-trade";
     case BankKind::FxFill: return "fx-fill";
     case BankKind::FxDispute: return "fx-dispute";
+    case BankKind::Service: return "service";
     }
     return "?";
 }
@@ -1726,6 +1729,10 @@ void printBankTx(const BankTx& b, std::ostream& os) {
     if (b.kind == BankKind::Settle) os << "  pay redemption " << hex(b.redemption) << " from the bank's operations addresses\n";
     if (b.kind == BankKind::Reserve) os << "  move " << primeText(moneyTotal(b.money)) << " P into the reserve account\n";
     if (b.kind == BankKind::Release) os << "  take " << primeText(moneyTotal(b.money)) << " P out of the reserve account\n";
+    if (b.kind == BankKind::Service) {
+        if (b.name.empty()) os << "  withdraw the bank's service (no endpoint, no service key)\n";
+        else os << "  the bank's service answers at " << b.name << ", signing with service key " << hex(sha3(b.evidence)).substr(0, 16) << "\n";
+    }
     if (b.kind == BankKind::Rate) os << "  set the deposit rate to " << rateText(b.rate) << " a year (a cut applies after parameter 61 blocks)\n";
     if (b.kind == BankKind::Borrow) {
         os << "  borrow " << primeText(b.amount) << " P from the Fed fund, pledging:\n";
@@ -1988,6 +1995,23 @@ int bankCommand(BankKind kind) {
         std::cout << "  owed to the Fed: " << primeText(fedLoanOwed(l->loan, ans->height + 1)) << " P in the next block ("
                   << rateText(l->loan.rate) << " a year for the blocks used), due by height " << l->loan.due << "\n";
         std::vector<NoteMoney> none;  // fix 5: as a settlement
+        if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        break;
+    }
+    case BankKind::Service: {
+        // reference-bank.md: --endpoint HOST:PORT --service-key FILE (only its public key goes on chain), or --none.
+        if (flag("none")) {
+            if (!opt("endpoint").empty() || !opt("service-key").empty()) { std::cerr << what << ": --none takes no endpoint or key\n"; return 64; }
+        } else {
+            KeyPair s;
+            if (opt("endpoint").empty() || !loadKey(opt("service-key"), opt("service-passphrase-file"), s, error, true)) {
+                std::cerr << what << ": --endpoint HOST:PORT and --service-key FILE are needed (or --none)" << (error.empty() ? "" : ": " + error) << "\n";
+                return 64;
+            }
+            b.name = opt("endpoint");
+            b.evidence = s.public_key;
+        }
+        std::vector<NoteMoney> none;
         if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
         break;
     }
@@ -2741,6 +2765,8 @@ int banksList() {
             for (const auto& r : b.roles)
                 std::cout << "  " << (r.role == BankRole::Deposit ? "deposit to: " : "operations: ") << r.address << "\n";
             std::cout << "  reserve account: " << b.reserve << "\n";
+            if (!b.endpoint.empty())
+                std::cout << "  service: " << b.endpoint << ", key " << hex(sha3(b.service_key)).substr(0, 16) << "\n";
             std::cout << "  Fed shares paid in: " << primeText(b.fed_shares) << " P" << (b.reserve_short ? "; SHORT of its reserve: takes no deposits until filled" : "") << "\n";
             std::cout << "  deposit rate: " << rateText(b.rate) << " a year";
             if (b.next_rate_at != 0) std::cout << ", lowered to " << rateText(b.next_rate) << " at height " << b.next_rate_at;
@@ -2877,6 +2903,7 @@ int main(int argc, char** argv) {
         if (command == "bank-reserve") return bankCommand(BankKind::Reserve);
         if (command == "bank-release") return bankCommand(BankKind::Release);
         if (command == "bank-rate") return bankCommand(BankKind::Rate);
+        if (command == "bank-service") return bankCommand(BankKind::Service);
         if (command == "fed-borrow") return bankCommand(BankKind::Borrow);
         if (command == "fed-repay") return bankCommand(BankKind::Repay);
         if (command == "fx-buy" || command == "fx-pay" || command == "fx-fill" || command == "fx-refund" || command == "fx-dispute")

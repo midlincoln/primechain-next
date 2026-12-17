@@ -51,13 +51,14 @@ bool Engine::checkBankForm(const BankTx& b, std::string& error) const {
     if (b.kind != BankKind::Borrow && !b.notes.empty()) { error = "only a Fed loan pledges notes"; return false; }
     if (b.kind != BankKind::Repay && b.loan != Hash256{}) { error = "only a repayment names a loan"; return false; }
     const bool fx = b.kind == BankKind::FxTrade || b.kind == BankKind::FxFill || b.kind == BankKind::FxDispute;
+    const bool service = b.kind == BankKind::Service;
     if (!fx && (b.currency != 0 || b.side != 0 || b.other_amount != Amount{} || b.quote != Hash256{} || b.other_tx != Hash256{} ||
-                b.trade != Hash256{} || !b.evidence.empty())) {
+                b.trade != Hash256{} || (!service && !b.evidence.empty()))) {
         error = "only FX transactions name FX fields";
         return false;
     }
     const bool found = b.kind == BankKind::Found;
-    if (!found && (!b.name.empty() || !b.founders.empty() || !b.roles.empty() || !b.cosigners.empty())) {
+    if (!found && ((!service && !b.name.empty()) || !b.founders.empty() || !b.roles.empty() || !b.cosigners.empty())) {
         error = "only a founding names founders, roles and co-signers";
         return false;
     }
@@ -123,6 +124,27 @@ bool Engine::checkBankForm(const BankTx& b, std::string& error) const {
         if (b.bank == Hash256{} || b.money.empty()) { error = "a reserve release names the bank and the money"; return false; }
         if (b.amount != Amount{} || !b.payee.empty() || b.redemption != Hash256{}) { error = "a reserve release names only the money"; return false; }
         break;
+    case BankKind::Service: {
+        // reference-bank.md (2026-12-17): the endpoint (host:port) and the service key, or both empty (no service).
+        if (b.bank == Hash256{}) { error = "a service record names the bank"; return false; }
+        if (b.amount != Amount{} || !b.payee.empty() || b.redemption != Hash256{} || !b.money.empty()) {
+            error = "a service record names only the endpoint and the service key";
+            return false;
+        }
+        if (b.name.empty() != b.evidence.empty()) { error = "a service record names both an endpoint and a key, or neither"; return false; }
+        if (b.evidence.size() > kMaxServiceKey) { error = "service key too long"; return false; }
+        if (!b.name.empty()) {
+            const auto colon = b.name.rfind(':');
+            const std::string host = colon == std::string::npos ? "" : b.name.substr(0, colon);
+            const std::string port = colon == std::string::npos ? "" : b.name.substr(colon + 1);
+            const bool printable = std::all_of(b.name.begin(), b.name.end(), [](char c) { return c > ' ' && c < 127; });
+            unsigned long n = 0;
+            const bool digits = !port.empty() && port.size() <= 5 && std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; });
+            if (digits) n = std::stoul(port);
+            if (!printable || host.empty() || !digits || n == 0 || n > 65535) { error = "the endpoint must be host:port"; return false; }
+        }
+        break;
+    }
     case BankKind::Rate:
         if (b.bank == Hash256{}) { error = "a rate change names the bank"; return false; }
         if (b.amount != Amount{} || !b.payee.empty() || b.redemption != Hash256{} || !b.money.empty()) {
@@ -291,6 +313,9 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
     }
     case BankKind::Rate:
         if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank sets its rate"; return false; }
+        break;
+    case BankKind::Service:
+        if (!isOperations(b.bank, b.signer)) { error = "only an operations address of the bank sets its service"; return false; }
         break;
     case BankKind::Borrow: {
         // The discount window (monetary-layer.md, sketch of 2026-12-05; numbers agreed 2026-12-07). Open to a
@@ -575,6 +600,12 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         ++bank.fx_disputes;
         const FxLock& l = banks_.fx_locks.at(b.trade);
         setFxDue(banks_, b.trade, l.due, true);  // held until the bank refunds; who settles disputes is decided later
+        break;
+    }
+    case BankKind::Service: {
+        Bank& bank = banks_.banks.at(b.bank);
+        bank.endpoint = b.name;
+        bank.service_key = b.evidence;
         break;
     }
     case BankKind::Rate: {

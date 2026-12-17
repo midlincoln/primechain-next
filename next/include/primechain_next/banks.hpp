@@ -61,6 +61,10 @@ struct Bank {
     std::map<std::uint64_t, FxPosition> fx;            // the FX desk: per currency, what it bought and sold
     std::uint64_t fx_disputes{0};                      // disputes of its filled FX trades (public; recorded only)
     std::uint64_t fx_claims{0};                        // disputes with no locked trade: unverified claims (anyone can post one)
+    // The bank's service (reference-bank.md, 2026-12-17): where its bank protocol answers, and the key that signs
+    // the answers. Set by a Service transaction of an operations address; empty: none.
+    std::string endpoint;
+    Bytes service_key;
     bool operator==(const Bank&) const = default;
 };
 

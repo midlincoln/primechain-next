@@ -445,7 +445,7 @@ bool readHashes(Reader& r, std::vector<Hash256>& out, std::size_t max) {
 bool readBank(Reader& r, BankTx& b, const Limits& l) {
     std::uint8_t kind = 0;
     std::uint64_t count = 0;
-    if (!expectTag(r, kBankTag, b.version) || !r.text(b.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 11 ||
+    if (!expectTag(r, kBankTag, b.version) || !r.text(b.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 12 ||
         !r.text(b.signer, l.max_text) || !r.hash(b.bank) || !r.text(b.name, kMaxBankName) || !r.varint(count) ||
         count > kMaxBankFounders || count > r.remaining())
         return false;

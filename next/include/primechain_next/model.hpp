@@ -331,7 +331,7 @@ constexpr std::size_t kMaxNoteMoney = 64;      // assets in one payment or price
 //   Repay   - (part 2) an operations address repays `loan` (exactly what is owed); the pledges end.
 // Depositing is a transfer of main-chain primes to an active bank's deposit address (engine.cpp).
 enum class BankKind : std::uint8_t { Found = 1, Redeem = 2, Settle = 3, Reserve = 4, Release = 5, Rate = 6, Borrow = 7, Repay = 8,
-                                     FxTrade = 9, FxFill = 10, FxDispute = 11 };
+                                     FxTrade = 9, FxFill = 10, FxDispute = 11, Service = 12 };
 enum class BankRole : std::uint8_t { Deposit = 1, Operations = 2 };
 
 struct BankFounder {
@@ -359,7 +359,7 @@ struct BankTx {
     BankKind kind{BankKind::Found};
     Address signer;
     Hash256 bank{};                       // redeem, settle, reserve
-    std::string name;                     // found: optional, at most 64 bytes
+    std::string name;                     // found: optional, at most 64 bytes; service: the endpoint, host:port (empty: none)
     std::vector<BankFounder> founders;    // found: the first is the signer
     std::vector<BankRoleAddress> roles;   // found: at least one of each role, distinct addresses
     Amount amount;                        // redeem
@@ -376,7 +376,8 @@ struct BankTx {
     Hash256 quote{};                      // fx trade, dispute: the hash of the bank's signed quote
     Hash256 other_tx{};                   // fx trade (customer sells), fill, dispute: the other chain's transaction ID
     Hash256 trade{};                      // fx fill, dispute: the locked trade (fill with no other_tx: a refund)
-    Bytes evidence;                       // fx dispute: the signed quote and anything else, at most kMaxFxEvidence bytes
+    Bytes evidence;                       // fx dispute: the signed quote and anything else, at most kMaxFxEvidence bytes;
+                                          // service: the service key, an ML-DSA public key (empty with no endpoint)
     Integer fee_asset;
     Amount fee;
     std::uint64_t nonce{0};
@@ -407,6 +408,7 @@ std::uint64_t fxDecimals(std::uint64_t c);    // 8 for BTC, 6 for USDT
 const char* fxCurrencyName(std::uint64_t c);  // "BTC", "USDT-TRON"
 
 constexpr std::size_t kMaxBankFounders = 64, kMaxBankRoles = 64, kMaxBankName = 64;
+constexpr std::size_t kMaxServiceKey = 4096;  // a bank's service key (an ML-DSA-65 public key is 1,952 bytes)
 constexpr std::uint64_t kMaxBankRate = 10000;  // 100% a year
 
 Hash256 certificateHash(std::uint64_t type, std::uint64_t version, const Bytes& certificate);

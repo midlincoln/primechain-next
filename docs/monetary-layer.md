@@ -670,7 +670,7 @@ it (unsecured loans, dollar desks). The
 banks. Each bank lists its **endpoint** (host:port) in its bank record; a follower lists all active banks
 and their endpoints, so wallets find banks from the chain.
 
-**Identity:** the bank record also lists a **service key**, a hot key used only to sign the service's
+**Identity (the record built 2026-12-17, bank transaction Service, kind 12; see [reference-bank.md](reference-bank.md)):** the bank record also lists a **service key**, a hot key used only to sign the service's
 answers (the owners' control stays offline). On connecting, the bank sends `BANK_HELLO` (bank ID,
 service key, protocol version, features), signed; the client checks it against the bank record on
 chain, so nobody can impersonate a bank.
