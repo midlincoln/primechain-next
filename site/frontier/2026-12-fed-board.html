@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The board of the algebraic Fed · PrimeChain Frontier</title>
-<meta name="description" content="Who can change the rules of a chain made of primes? On PrimeChain Next it is a board of validators, one vote each. Who sits on it, how a vote works, the votes we have taken, and what is on the table.">
+<meta name="description" content="Who can change the rules of a chain made of primes? On PrimeChain Next it is a board of validators, one vote each. Who sits on it, how a vote works, the votes we have taken, what is on the table, and how the banks connect to the Fed.">
 <link rel="canonical" href="https://primechainlabs.com/frontier/2026-12-fed-board.html">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="PrimeChain Labs">
 <meta property="og:title" content="The board of the algebraic Fed">
-<meta property="og:description" content="Who can change the rules of a chain made of primes? On PrimeChain Next it is a board of validators, one vote each. Who sits on it, how a vote works, the votes we have taken, and what is on the table.">
+<meta property="og:description" content="Who can change the rules of a chain made of primes? On PrimeChain Next it is a board of validators, one vote each. Who sits on it, how a vote works, the votes we have taken, what is on the table, and how the banks connect to the Fed.">
 <meta property="og:url" content="https://primechainlabs.com/frontier/2026-12-fed-board.html">
 <meta property="og:image" content="https://primechainlabs.com/frontier/img/fed-board.png">
 <meta property="og:image:width" content="1536">
@@ -43,7 +43,7 @@
 <p class="lead">Every currency has somebody who can change its rules. For the dollar it is the Federal
 Reserve. For bitcoin, in practice, nobody. On PrimeChain Next it is a small board that votes in public,
 one vote per member, and every vote is written into the chain. This is who sits on it, how it votes,
-and what is on its table.</p>
+what is on its table, and how it connects to the banks through the Fed fund.</p>
 <p><em>PrimeChain Frontier, 17 December 2026</em></p>
 
 <h2>Why a chain needs a board</h2>
@@ -65,6 +65,14 @@ existing ones, after the newcomer signs that it is ready with both of its keys. 
 voted out. The aim is a board of independent validators. Before the testnet opens to the public, we
 still have to design how their keys are kept apart, how misconduct is punished, and how a lost
 validator is recovered.</p>
+<p>The plan copies the shape of the Fed's Board of Governors: seven seats, fourteen-year terms, one seat
+coming up every two years, and no second full term. We appoint the first board with staggered terms of
+two to fourteen years, as the Fed's first board was appointed in 1936. After that, the banks nominate
+candidates for each seat that comes up, weighted by their Fed shares (more on those below), with a cap
+per bank so that no single bank carries a nomination. Who confirms the nominees is still open. There
+is also arithmetic behind the number seven. A board of three survives one member crashing but not one
+member cheating. Four can withstand one dishonest member, and seven can withstand two. We aim for at least
+four independent members when the chain goes live, and seven later.</p>
 
 <h2>How a vote works</h2>
 <p>A proposal is a small signed message. For a change of a number it names the number, its value now,
@@ -76,7 +84,8 @@ counted, the proposal is stale and fails. It also carries:</p>
 <li>a fingerprint of the board that is voting, so a proposal written for one board cannot be passed by another.</li>
 </ul>
 <p>Votes travel and are recorded like any other transaction. A proposal passes when two thirds of the
-board, rounded up, have signed it: two of three today, seven of ten later. It then waits out a notice
+board, rounded up, have signed it: two of three today, five of seven once the board has its planned
+seven seats. It then waits out a notice
 period and takes effect from a fixed block height. Nothing is retroactive. A block is paid by the numbers
 in force at its own height, and a ring keeps the terms it opened with.</p>
 <p>Every number also has hard limits written into the software. A vote that breaks one is refused,
@@ -135,6 +144,54 @@ for primes grows as fast, the real return on holding them is negative: the lever
 holders, but by itself it does not make primes a store of value.</p>
 <p>We want this understood before anyone sets &kappa; for real, so for now it is a placeholder. The
 figures come from a model, not a forecast.</p>
+
+<h2>The banks and the Fed</h2>
+<p>The board sets the numbers. The Fed fund is where they meet money: one account that nobody holds a
+key to, moved only by the chain's rules. <a href="../banks.html">Banks</a> are its members, as
+commercial banks are members of the Federal Reserve System. Here is how the two layers connect. Each
+item is marked <em>live</em> (running on testnet 5) or <em>designed</em> (agreed, not yet in code).</p>
+<ul>
+<li><strong>Joining.</strong> Nobody approves a bank. Its founders pay in at least 1,000 P of capital
+and wait 1,000 blocks of public notice. <em>Live.</em></li>
+<li><strong>Fed shares.</strong> At founding a bank subscribes for Fed shares worth 6% of its capital
+and pays half of that, 3%, into the Fed fund. That is the US member-bank rule. <em>Live.</em> The
+shares are held at par, cannot be sold, are refunded when the bank leaves, and pay a capped dividend of
+about 6% out of the Fed's income, after the validators' pay. <em>Designed.</em> Fed shares give no vote
+on the numbers, only weight in nominating board members.</li>
+<li><strong>Reserves.</strong> When a customer deposits, 10% of the deposit moves in the same
+transaction to the bank's reserve account, which also has no key. Every 100 blocks the chain tops the
+reserve up from the bank's operating money. A bank that cannot top it up takes no new deposits until it
+can. A bank can take out only what exceeds the requirement. <em>Live.</em></li>
+<li><strong>Missed payments.</strong> A bank has 100 blocks to pay a withdrawal. If it does not, the
+chain pays the customer from the reserve, then from the bank's operating money, and freezes the bank
+until it is settled. <em>Live.</em></li>
+<li><strong>Interest on reserves.</strong> Reserves are held in primes, so they earn ring income like
+any other holding. The Fed keeps 10% of that income and passes 90% to the bank as interest on reserves.
+So the board's &kappa; reaches bank reserves too: more rings, more income on reserves. <em>Designed.</em></li>
+<li><strong>The interbank rate.</strong> Banks lend to each other by buying each other's short notes.
+The chain computes a reference rate as the median of those actual loans, like SOFR, built from
+trades, not, like the old LIBOR, from what banks say they would charge. <em>Live.</em></li>
+<li><strong>The discount window.</strong> The Fed lends to banks under Bagehot's rule of 1873: in a
+crisis, lend freely, at a penalty rate, against good collateral. A bank pledges notes that another bank
+answers for, counted at what they still owe less a 20% haircut. It may borrow up to ten times its
+paid-in Fed shares, for at most 345,600 blocks (planned as 30 days). The rate is the interbank rate
+plus 2%, at least 5% and at most 20% a year, fixed when the loan is made. Interest is owed only for the
+blocks the money was used, with a minimum of about a day. <em>Live.</em></li>
+<li><strong>Default on the Fed.</strong> If the loan is not repaid on time, the chain collects it from
+the bank's operating money. If that is not enough, it freezes the bank and moves the pledged notes to
+the loan's own keyless account. Payments on those notes go to the fund until the debt is paid, and then
+whatever is left goes back to the bank. We ran exactly this in a drill on 17 December.
+<em>Live.</em></li>
+</ul>
+<p>The point where we differ most from the real Fed is the purse. The Fed fund holds the paid-in Fed
+shares and the interest on its loans, and the design adds the Fed tax, all other protocol income and its
+10% of reserve income. It lends only what it holds and never creates money. The US Fed can create
+reserves to lend in a panic. Ours cannot: if the fund is empty, it rescues no one. That is a deliberate
+choice. A lender of last resort with a limited purse makes banks keep their own reserves, and it means
+one bank's failure is never paid for by printing money for everyone.</p>
+<p>Still missing on the banking side: capital and liquidity ratios in the style of the Basel rules, a 25%
+limit on a bank's exposure to any other single bank (both designed), deposit insurance (after the testnet), and the rules
+for winding down a failed bank (open).</p>
 
 <h2>What the board may not do</h2>
 <p>A board that votes on money needs limits, and especially one that will one day vote on its own pay.
