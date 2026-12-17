@@ -108,7 +108,14 @@ drills taught ([bank-drill-2026-12-15.md](docs/bank-drill-2026-12-15.md)): bank 
 in before the founding, a bank's settlements and Fed repayments can be any size, a transaction
 refused at inclusion is recorded in the block, and ring income beyond a debt returns to the
 owner. A ring mortgage's grace and auction are 1,200 blocks each there, so that the drills can
-run them (the protocol's values are 30 days and a week). The genesis file is in
+run them (the protocol's values are 30 days and a week).
+
+**Testnet 5 (2026-12-17).** Testnet 4 ran about 20 hours (45,045 blocks); the first outside miner
+joined it and closed most blocks. Testnet 5 (`pcnext-testnet-5`) adds the Fed loan rules agreed
+after its bank drill ([bank-drill-2026-12-16.md](docs/bank-drill-2026-12-16.md)): a loan owes
+interest for the blocks used, and past its deadline the chain collects it itself. Validators now
+admit to their waiting lists only what the sender can pay, with limits per sender and per list
+([memory-audit.md](docs/memory-audit.md)). The genesis file is in
 [testnets/](testnets/README.md). If Next becomes the public
 chain, v1 holder balances are meant to carry over through a published snapshot or swap;
 the details (height, eligible balances, reserves, procedure) will be published before
