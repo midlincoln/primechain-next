@@ -803,7 +803,7 @@ foreign exchange works today: customers choose a dealer.
 
 | Record | Signed by | Fields | Effect |
 |---|---|---|---|
-| `FX_TRADE` | the payer of primes (bank or customer) | pair, side, the other leg's amount, quote ID, the other chain's transaction ID (zero if not yet paid), the prime transfer | moves or locks the primes; updates the bank's position |
+| `FX_TRADE` | the payer of primes (bank or customer) | pair, side, the other leg's amount, quote ID, the other chain's transaction ID (zero if not yet paid), the prime transfer (when the bank pays, since 2026-12-17: the amount only, and the chain takes the primes from the operations addresses, as for settlements) | moves or locks the primes; updates the bank's position |
 | `FX_FILL` | the bank | the `FX_TRADE` it fills, the other chain's transaction ID | records the bank's payment on the other chain |
 
 **Customer sells BTC (or USDT):**

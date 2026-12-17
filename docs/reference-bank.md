@@ -128,6 +128,62 @@ Customers: us, Kaito, anyone with faucet coins.
 4. **Customer buys** (watch locks, send coins, fill, refund).
 5. **The drill** above, with outside customers.
 
+## Step 3: the customer sells (agreed by the founder 2026-12-17, with the limits below)
+
+**The flow.** `fx-request` (built) gives a quote; the customer's `fx-order` sends `FX_ORDER` with their
+prime address and a refund address on the other chain; the server answers `ORDER_ACK` with where to pay,
+the exact amount and a payment deadline; the desk watches the other chain and, once the payment is
+confirmed, pays the primes with `FX_TRADE` (side sells) naming the payment's transaction. `fx-status`
+shows the order (`ORDER_STATUS`, built).
+
+1. **The bank's other-chain keys are made in ordinary wallets, not by the service.** The operator makes a
+   signet wallet (Sparrow or Electrum) and gives the desk its extended public key; a TronLink wallet on
+   Nile gives one receiving address. In step 3 the service only watches: no Bitcoin or Tron private key on
+   the server. (Step 4, sending coins, needs a hot wallet; decided then.)
+2. **Matching a payment to its order.** Bitcoin: a fresh address per order, derived from the extended
+   public key (BIP84, index = order number; pure Python, tested on the BIP vectors). Tron: the one
+   address, and each open order gets a unique exact amount: the quoted amount less 1 to 999 micro-USDT
+   (the customer pays a fraction of a cent less; the bank absorbs it).
+3. **A payment deadline apart from the quote.** A quote binds for 8 blocks, too short to pay in Bitcoin.
+   The order holds the quoted price until a deadline set by the bank (testnet: about 60 minutes for BTC,
+   15 for USDT, counted in our blocks). The price holds if the payment is **seen** before the deadline;
+   the primes are paid once it is **confirmed** (1 Bitcoin confirmation on the testnet; Tron: solidified).
+   The wallet's own quote-expiry check gives way to the order's deadline for the bank's `fx-pay`.
+4. **Late, short or extra payments** go to the operators' queue with the facts. In step 3 the operator
+   refunds by hand from the bank's wallet or offers a new quote; step 4 automates refunds.
+5. **Who pays, and the limits (decision 6).** Up to a per-trade and a daily limit the desk pays at once
+   with the service's hot operations key. Above them the order waits: a treasurer pays it with their own
+   operations key (the desk shows the exact `fx-pay` command), and above a second limit a second operator
+   must approve first. The desk sees the payment in the follower's index and marks the order paid.
+6. **Never paying twice (drill scenario 8).** Every order moves through recorded states (ordered, seen,
+   confirmed, paying, paid; or late, wrong, expired) in the desk's database, written before each step.
+   Before paying, the desk checks the chain for an `FX_TRADE` already naming that payment. One payment on
+   the other chain pays one order, once.
+7. **The position limit.** Before acknowledging an order the desk checks the bank's open position on chain
+   (`fx-orders --json`) plus its other open orders, so the chain does not refuse the payment later.
+8. **The 64-coin limit (a chain change).** An `FX_TRADE` carries at most 64 coins, about 30 P of mined
+   coins, so a customer could sell no more than that. Proposed, as fix 5 did for settlements: when the
+   customer sells, the trade names the amount of primes and no coins, and the chain pays it from the
+   bank's operations addresses. Today an `FX_TRADE` without coins is refused, so no old block changes: a
+   rolling upgrade, one validator at a time.
+
+**Customer side:** `fx-order --quote FILE --refund-address ADDR` (shows where and how much to pay, keeps
+the order) and `fx-status --order ID`. Their Bitcoin and Tron side is any signet or Nile wallet.
+
+**Test:** unit tests for derivation and matching (with recorded API answers); then drill scenarios 1, 3
+(sell side), 4 and 8 live on testnet 5 with faucet coins, us and Kaito as customers.
+
+**Limits agreed for the drill:** 20 P per trade and 200 P a day paid automatically; above 100 P a second
+operator approves first, and the approver may not also pay.
+
+**Built 2026-12-17:** `FX_TRADE` by amount (the customer sells; the chain pays from the operations
+addresses; the list form stays valid; test `next_banks`). Desk: `btcaddr.py` (BIP32 public derivation and
+BIP84 addresses, checked on the BIP84 vector), `chains.py` (mempool.space and TronGrid watchers), orders
+with the states above, the watcher thread, automatic payment through the wallet's `fx-pay --order`,
+`orders`, `order`, `paid`, `resolve` in the console (tests: `next_bank_desk`, with a fake chain and
+recorded payments). Wallet: `fx-order` (keeps the bank's signed acknowledgement with `--out`, the
+customer's evidence) and `fx-status`.
+
 ## Decided (the founder, 2026-12-17)
 
 1. **Language of the service.** Recommended: **Python**. It is the bank's software, not consensus;

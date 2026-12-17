@@ -296,7 +296,8 @@ struct Server {
             if (q.network != cfg.network || q.bank != cfg.bank || q.signer != service_address) return refuse("not a quote of this bank's service");
             if (q.until < currentHeight()) return refuse("the quote expired at height " + std::to_string(q.until));
             if (r->customer.empty() || r->other_address.empty()) return refuse("an order names the customer's addresses");
-            if (!desk({{"op", "order"}, {"quote_id", hex(bp::quoteId(q))}, {"customer", r->customer}, {"other_address", r->other_address}},
+            if (!desk({{"op", "order"}, {"quote_id", hex(bp::quoteId(q))}, {"customer", r->customer}, {"other_address", r->other_address},
+                       {"height", std::to_string(currentHeight())}},
                       d, error))
                 return refuse(error);
             bp::OrderAck ack;

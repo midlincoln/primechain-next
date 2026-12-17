@@ -3456,6 +3456,35 @@ void banksRealTests() {
     require(e.submitBank(pay, error), "the bank pays: " + error);
     mineOne(e, miners);
     require(fxPrice(e.banks(), kFxBtc) == ps(100), "a price sample: 10 P for 0.1 BTC is 100 P per coin");
+    {   // Step 3 (agreed 2026-12-17): the bank pays by amount, no money list; the chain takes the primes from
+        // the operations addresses, so more than 64 mined coins can be paid at once.
+        require(gather(O.address, ps(40), kMaxNoteMoney, nullptr).size() == kMaxNoteMoney, "40 P is more than 64 holdings");
+        BankTx byamt = makeBank(e, O, BankKind::FxTrade, e.nonce(O.address) + 1, feeAsset(O.address, {}));
+        byamt.bank = id;
+        byamt.currency = kFxBtc;
+        byamt.side = kFxCustomerSells;
+        byamt.other_amount = Amount(40000000);  // 0.4 BTC for 40 P: 100 P per coin, as the first sample
+        byamt.quote[0] = 3;
+        byamt.other_tx[0] = 3;
+        byamt.payee = C2.address;
+        BankTx zero = byamt;  // neither a list nor an amount
+        signBank(e, zero, O, everyone);
+        require(!e.submitBank(zero, error) && error.find("names its primes") != std::string::npos, "no primes refused: " + error);
+        BankTx lockless = byamt;  // a customer's lock always carries its money
+        lockless.side = kFxCustomerBuys;
+        lockless.payee.clear();
+        lockless.other_tx = Hash256{};
+        lockless.amount = ps(40);
+        signBank(e, lockless, O, everyone);
+        require(!e.submitBank(lockless, error) && error.find("names its primes") != std::string::npos, "a lock by amount refused: " + error);
+        byamt.amount = ps(40);
+        signBank(e, byamt, O, everyone);
+        const Amount before = e.mainBalance(C2.address);
+        require(e.submitBank(byamt, error), "the bank pays by amount: " + error);
+        mineOne(e, miners);
+        require(e.mainBalance(C2.address) == *before.add(ps(40)), "C2 was paid 40 P from the operations addresses");
+        require(fxPrice(e.banks(), kFxBtc) == ps(100), "the payment by amount is a price sample at 100 P per coin");
+    }
     // C1 buys 0.1 BTC: 10 P locked from more than 16 assets (the old limit), filled, then undisputed.
     BankTx buy = makeBank(e, C1, BankKind::FxTrade, e.nonce(C1.address) + 1, Integer(2));
     buy.bank = id;

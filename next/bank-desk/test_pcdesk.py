@@ -12,6 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcdesk  # noqa: E402
+import chains  # noqa: E402
 
 ME = pwd.getpwuid(os.getuid()).pw_name
 
@@ -108,6 +109,191 @@ class DeskTest(unittest.TestCase):
 
     def desk_in_thread(self):
         pcdesk.Desk(self.cfg).serve()
+
+
+ZPUB = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs"
+
+
+class FakeChain:
+    def __init__(self):
+        self.h, self.paid, self.states, self.fail = 100, [], {}, False
+
+    def height(self):
+        return self.h
+
+    def position(self, name):
+        return 0, None, 1000 * pcdesk.MICRO
+
+    def pay(self, quote, customer, txid, order):
+        if self.fail:
+            raise RuntimeError("no connection")
+        h = f"{len(self.paid):064x}"
+        self.paid.append((customer, txid, order))
+        self.states[h] = "pending"
+        return h
+
+    def tx_state(self, h):
+        return self.states.get(h, "unknown")
+
+
+class FakeWatcher:
+    def __init__(self):
+        self.by_address = {}
+
+    def payments(self, address):
+        return self.by_address.get(address, [])
+
+
+class OrderTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.cfg = {"db": os.path.join(self.dir.name, "desk.db"), "socket": os.path.join(self.dir.name, "desk.sock"),
+                    "btc": {"xpub": ZPUB, "hrp": "tb", "deadline_blocks": 50}, "usdt": {"address": "TBANK", "deadline_blocks": 20},
+                    "limits": {"auto_trade": 20, "auto_day": 30, "second_approval": 100}}
+        self.chain, self.btc, self.usdt = FakeChain(), FakeWatcher(), FakeWatcher()
+        self.desk = pcdesk.Desk(self.cfg, self.chain, {"BTC": self.btc, "USDT": self.usdt})
+        self.desk.add_operator(None, "alice", ME, "admin")
+        self.desk.add_operator(("alice", "admin"), "tina", "tina-unix", "treasurer")
+        self.desk.add_operator(("alice", "admin"), "tom", "tom-unix", "treasurer")
+        self.desk.set_price(("alice", "admin"), "BTC", 50_000 * pcdesk.MICRO, 2.0, 10**8, 10**8)
+        self.desk.set_price(("alice", "admin"), "USDT", pcdesk.MICRO // 2, 2.0, 10**12, 10**12)
+        self.n = 0
+
+    def tearDown(self):
+        self.desk.db.close()
+        self.dir.cleanup()
+
+    def quote(self, currency, primes, other, until=200):
+        self.n += 1
+        qid = f"{self.n:064x}"
+        self.desk.handle({"op": "quoted", "id": qid, "quote": "ab" * 10, "currency": str(currency), "side": "sell",
+                          "primes": str(primes), "other": str(other), "until": str(until)})
+        return qid
+
+    def order(self, qid):
+        a = self.desk.handle({"op": "order", "quote_id": qid, "customer": "pchy2_customer", "other_address": "tb1qrefund",
+                              "height": str(self.chain.h)})
+        self.assertEqual(a["ok"], "1", a)
+        return a
+
+    def state(self, oid):
+        return self.desk.db.execute("select state from orders where id=?", (oid,)).fetchone()[0]
+
+    def test_btc_sale_paid_automatically(self):
+        a = self.order(self.quote(1, 10 * pcdesk.MICRO, 20_000))
+        self.assertEqual(a["deposit"], "tb1qcr8te4kr609gcawutmrza0j4xv80jy8zmfp6l0")  # index 0 of the BIP84 vector
+        self.assertEqual((a["amount"], a["until"]), ("20000", "150"))
+        self.desk.watch_once()
+        self.assertEqual(self.state(a["order"]), "ordered")
+        self.btc.by_address[a["deposit"]] = [chains.Payment("aa" * 32, 20_000, 0, False)]
+        self.desk.watch_once()
+        self.assertEqual(self.state(a["order"]), "seen")
+        self.btc.by_address[a["deposit"]] = [chains.Payment("aa" * 32, 20_000, 1, True)]
+        self.desk.watch_once()
+        self.assertEqual(self.state(a["order"]), "submitted")
+        self.assertEqual(self.chain.paid, [("pchy2_customer", "aa" * 32, a["order"])])
+        self.chain.states[f"{0:064x}"] = "included"
+        self.desk.watch_once()
+        self.assertEqual(self.state(a["order"]), "paid")
+        st = self.desk.handle({"op": "status", "order": a["order"]})
+        self.assertEqual((st["state"], st["other_tx"], st["prime_tx"]), ("paid", "aa" * 32, f"{0:064x}"))
+        # The next order gets the next address; the same quote cannot be ordered twice.
+        b = self.order(self.quote(1, pcdesk.MICRO, 2_000))
+        self.assertNotEqual(b["deposit"], a["deposit"])
+        self.assertEqual(self.desk.handle({"op": "order", "quote_id": f"{1:064x}", "customer": "pchy2_c", "other_address": "x",
+                                           "height": "100"})["ok"], "0")
+
+    def test_limits_and_two_people(self):
+        # 25 P: over the automatic 20 P -> waits for a treasurer, who pays by hand.
+        a = self.order(self.quote(1, 25 * pcdesk.MICRO, 50_000))
+        self.btc.by_address[a["deposit"]] = [chains.Payment("bb" * 32, 50_000, 1, True)]
+        self.desk.watch_once()
+        self.desk.watch_once()
+        self.assertEqual(self.state(a["order"]), "waiting")
+        self.assertEqual(self.chain.paid, [])
+        self.desk.manual_paid(("tina", "treasurer"), a["order"], "cc" * 32)
+        self.chain.states["cc" * 32] = "included"
+        self.desk.watch_once()
+        self.assertEqual(self.state(a["order"]), "paid")
+        # 150 P: over the second limit -> approval by one treasurer, paid by another.
+        b = self.order(self.quote(1, 150 * pcdesk.MICRO, 300_000))
+        self.btc.by_address[b["deposit"]] = [chains.Payment("dd" * 32, 300_000, 1, True)]
+        self.desk.watch_once()
+        self.desk.watch_once()
+        self.assertEqual(self.state(b["order"]), "approval")
+        with self.assertRaises(pcdesk.DeskError):
+            self.desk.manual_paid(("tina", "treasurer"), b["order"], "ee" * 32)  # not approved yet
+        aid = self.desk.db.execute("select id from approvals where action='fx-pay'").fetchone()[0]
+        self.desk.decide(("tina", "treasurer"), aid, True)
+        self.assertEqual(self.state(b["order"]), "waiting")
+        with self.assertRaises(pcdesk.DeskError):
+            self.desk.manual_paid(("tina", "treasurer"), b["order"], "ee" * 32)  # the approver may not pay
+        self.desk.manual_paid(("tom", "treasurer"), b["order"], "ee" * 32)
+        self.assertEqual(self.state(b["order"]), "submitted")
+        # The daily automatic limit (30 P): 15 P is paid, the next 16 P waits.
+        c = self.order(self.quote(1, 15 * pcdesk.MICRO, 30_000))
+        d = self.order(self.quote(1, 16 * pcdesk.MICRO, 32_000))
+        self.btc.by_address[c["deposit"]] = [chains.Payment("f1" * 32, 30_000, 1, True)]
+        self.btc.by_address[d["deposit"]] = [chains.Payment("f2" * 32, 32_000, 1, True)]
+        self.desk.watch_once()
+        self.desk.watch_once()
+        self.assertEqual((self.state(c["order"]), self.state(d["order"])), ("submitted", "waiting"))
+
+    def test_usdt_unique_amounts_late_wrong_expired(self):
+        a = self.order(self.quote(2, 10 * pcdesk.MICRO, 20_000_000))
+        b = self.order(self.quote(2, 10 * pcdesk.MICRO, 20_000_000))
+        self.assertEqual((a["deposit"], b["deposit"]), ("TBANK", "TBANK"))
+        self.assertEqual((a["amount"], b["amount"]), ("19999999", "19999998"))  # unique: 1 and 2 micro-USDT less
+        # b is paid on time, a's amount arrives after the deadline.
+        self.usdt.by_address["TBANK"] = [chains.Payment("b1" * 32, 19_999_998, 1, True)]
+        self.desk.watch_once()
+        self.desk.watch_once()
+        self.assertEqual(self.state(b["order"]), "submitted")
+        self.chain.h = 125
+        self.usdt.by_address["TBANK"].append(chains.Payment("a1" * 32, 19_999_999, 0, False))
+        self.desk.watch_once()
+        self.assertEqual(self.state(a["order"]), "late")
+        # A BTC order paid the wrong amount; another never paid and expires.
+        self.chain.h = 100
+        c = self.order(self.quote(1, pcdesk.MICRO, 2_000))
+        e = self.order(self.quote(1, pcdesk.MICRO, 2_000))
+        self.btc.by_address[c["deposit"]] = [chains.Payment("c1" * 32, 1_999, 1, True)]
+        self.desk.watch_once()
+        self.assertEqual(self.state(c["order"]), "wrong")
+        self.chain.h = 201
+        self.desk.watch_once()
+        self.assertEqual(self.state(e["order"]), "expired")
+        self.desk.resolve(("tina", "treasurer"), c["order"], "refunded 1999 sat to tb1qrefund by hand")
+        self.assertEqual(self.state(c["order"]), "resolved")
+        self.assertEqual(len(self.chain.paid), 1)  # only b was paid
+
+    def test_restart_while_paying_never_pays_twice(self):
+        a = self.order(self.quote(1, pcdesk.MICRO, 2_000))
+        self.btc.by_address[a["deposit"]] = [chains.Payment("ab" * 32, 2_000, 0, False)]
+        self.desk.watch_once()
+        self.assertEqual(self.state(a["order"]), "seen")
+        self.btc.by_address[a["deposit"]] = [chains.Payment("ab" * 32, 2_000, 1, True)]
+        self.desk.set_state(a["order"], "paying")  # as if the desk stopped while the wallet ran
+        self.desk.watch_once()
+        self.assertEqual(self.state(a["order"]), "check")
+        self.desk.watch_once()
+        self.assertEqual(self.chain.paid, [])
+        # A wallet failure is recorded, not retried.
+        self.chain.fail = True
+        b = self.order(self.quote(1, pcdesk.MICRO, 2_000))
+        self.btc.by_address[b["deposit"]] = [chains.Payment("ac" * 32, 2_000, 1, True)]
+        self.desk.watch_once()
+        self.desk.watch_once()
+        self.assertEqual(self.state(b["order"]), "failed")
+
+    def test_orders_refused(self):
+        buy = self.quote(1, pcdesk.MICRO, 2_000)
+        self.desk.db.execute("update quotes set side='buy' where id=?", (buy,))
+        r = lambda q, h=100: self.desk.handle({"op": "order", "quote_id": q, "customer": "pchy2_c", "other_address": "x", "height": str(h)})
+        self.assertIn("fx-buy", r(buy)["reason"])
+        self.assertIn("expired", r(self.quote(1, pcdesk.MICRO, 2_000, until=50))["reason"])
+        self.assertIn("did not give", r("ff" * 32)["reason"])
+        self.assertIn("position", r(self.quote(1, pcdesk.MICRO, 2 * 10**8))["reason"])  # over 1 BTC before any price
 
 
 if __name__ == "__main__":

@@ -171,13 +171,21 @@ bool Engine::checkBankForm(const BankTx& b, std::string& error) const {
         break;
     case BankKind::FxTrade: {
         if (b.bank == Hash256{} || !fxCurrencyKnown(b.currency) || (b.side != kFxCustomerBuys && b.side != kFxCustomerSells) ||
-            b.other_amount == Amount{} || (b.other_amount.raw() >> 63) || b.quote == Hash256{} || b.money.empty()) {
+            b.other_amount == Amount{} || (b.other_amount.raw() >> 63) || b.quote == Hash256{}) {
             error = "an FX trade names the bank, a known currency, a side, both amounts and the quote";
+            return false;
+        }
+        // Reference bank step 3 (agreed 2026-12-17), as fix 5 for settlements: when the customer sells, the
+        // trade may name the amount of primes and no money, and the chain pays it from the bank's operations
+        // addresses (a list of at most 64 mined coins carried only about 30 P). The list form stays valid.
+        const bool by_amount = b.side == kFxCustomerSells && b.money.empty();
+        if (by_amount ? (b.amount == Amount{} || (b.amount.raw() >> 100)) : (b.money.empty() || b.amount != Amount{})) {
+            error = "an FX trade names its primes: a money list, or (the bank paying) an amount and no list";
             return false;
         }
         // Bank drill 2026-12-15, fix 2: as many assets as a note's money (16 held only about 8 P of mined primes).
         if (b.money.size() > kMaxNoteMoney) { error = "an FX trade carries at most 64 assets"; return false; }
-        if (b.amount != Amount{} || b.redemption != Hash256{} || b.trade != Hash256{} || !b.evidence.empty()) {
+        if (b.redemption != Hash256{} || b.trade != Hash256{} || !b.evidence.empty()) {
             error = "an FX trade names only the trade";
             return false;
         }
@@ -391,7 +399,11 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         if (const auto at = bankRoleOf(banks_, customer); at && at->first == b.bank) { error = "a bank does not trade with itself"; return false; }
         if (sells) {
             if (!fxWithinLimit(b.bank, b.currency, true, b.other_amount, error)) return false;
-            payments.push_back({b.signer, b.payee, b.money});
+            if (b.money.empty()) {  // by amount: the chain pays from the operations addresses
+                if (!operationsCover(b.bank, b.amount, b.fee)) { error = "the operations addresses hold less than the primes to pay"; return false; }
+            } else {
+                payments.push_back({b.signer, b.payee, b.money});
+            }
         } else {
             if (banks_.fx_locks.count(fxTradeId(b))) { error = "trade already made"; return false; }
             // Bank drill 2026-12-15, fix 2: no minimum for a lock; parameter 74 only decides which trades are
@@ -563,7 +575,9 @@ bool Engine::applyBank(const BankTx& b, std::string& error) {
         if (b.side == kFxCustomerSells) {  // the bank bought the currency and paid: it is long
             FxPosition& p = bank.fx[b.currency];
             p.bought = *p.bought.add(b.other_amount);  // checked in fxWithinLimit
-            fxSample(b.bank, b.payee, b.currency, *moneySum(b.money), b.other_amount);
+            if (b.money.empty() && payFromOperations(b.bank, b.payee, b.amount, item) != b.amount)
+                throw std::logic_error("the operations addresses held less than checked");
+            fxSample(b.bank, b.payee, b.currency, b.money.empty() ? b.amount : *moneySum(b.money), b.other_amount);
         } else {
             const Hash256 id = fxTradeId(b);
             FxLock l{b.bank, b.signer, b.currency, b.other_amount, b.money, b.quote, h + static_cast<std::uint64_t>(parameter(Param::FxDeadline)),

@@ -132,12 +132,17 @@ int usage() {
                  "  bank-prices --network ID --query PATH --bank ID     the bank's signed buy and sell prices\n"
                  "  fx-request --network ID --query PATH --bank ID --currency BTC|USDT --side buy|sell (--primes X | --amount N)\n"
                  "           --out FILE                    a signed quote from the bank's service, kept in FILE\n"
+                 "  fx-order --network ID --query PATH --quote FILE (--to ADDR | --key FILE) --refund-address ADDR [--out FILE]\n"
+                 "                                        sell to the bank: where and how much to pay, and by when\n"
+                 "  fx-status --network ID --query PATH --bank ID --order ID   the order's state, signed by the bank\n"
                  "  fx-quote --network ID --key OPS --bank ID --currency BTC|USDT --side buy|sell --primes X --amount N\n"
                  "           --until HEIGHT --out FILE        (the bank) sign a quote; --amount in whole coins (0.0002 = 20,000 sat)\n"
                  "  fx-buy --network ID --connect HOST:PORT --query PATH --key FILE --quote FILE [--yes]\n"
                  "                                        (customer) lock the quoted primes; the bank pays the currency\n"
-                 "  fx-pay --network ID --connect HOST:PORT --key OPS --quote FILE --to ADDR --other-tx TXID [--yes]\n"
-                 "                                        (the bank) pay primes for currency the customer sent (TXID)\n"
+                 "  fx-pay --network ID --connect HOST:PORT --key OPS --quote FILE --to ADDR --other-tx TXID [--order ID] [--yes]\n"
+                 "                                        (the bank) pay primes for currency the customer sent (TXID); the\n"
+                 "                                        chain takes them from the operations addresses; --order: the\n"
+                 "                                        desk's order, whose deadline held the price\n"
                  "  fx-fill --network ID --connect HOST:PORT --key OPS --bank ID --trade ID --other-tx TXID [--yes]\n"
                  "  fx-refund --network ID --connect HOST:PORT --key OPS --bank ID --trade ID [--yes]\n"
                  "  fx-dispute --network ID --connect HOST:PORT --key FILE --quote FILE [--trade ID | --other-tx TXID] [--yes]\n"
@@ -1707,7 +1712,7 @@ void printBankTx(const BankTx& b, std::ostream& os) {
             os << "  buy " << coinText(b.other_amount, b.currency) << " " << fxCurrencyName(b.currency) << " for "
                << primeText(moneyTotal(b.money)) << " P, locked until the bank pays (trade ID " << hex(fxTradeId(b)) << ")\n";
         else
-            os << "  pay " << primeText(moneyTotal(b.money)) << " P to " << b.payee << " for " << coinText(b.other_amount, b.currency) << " "
+            os << "  pay " << primeText(b.money.empty() ? b.amount : moneyTotal(b.money)) << " P to " << b.payee << " for " << coinText(b.other_amount, b.currency) << " "
                << fxCurrencyName(b.currency) << " received in " << hex(b.other_tx) << "\n";
         os << "  quote " << hex(b.quote) << "\n";
     }
@@ -2640,6 +2645,68 @@ int fxRequest() {
     return 0;
 }
 
+// fx-order: sell currency to a bank. Sends the quote with the customer's prime address and a refund address;
+// the bank's signed answer says where to pay, exactly how much, and by which height.
+int fxOrder() {
+    std::string error;
+    FxQuote q;
+    if (!readQuote(opt("quote"), q, error)) { std::cerr << "fx-order: " << error << "\n"; return 64; }
+    if (q.side != kFxCustomerSells) { std::cerr << "fx-order: this quote is for buying; lock the primes with fx-buy\n"; return 64; }
+    Address to = opt("to");
+    if (to.empty() && !opt("key").empty()) {
+        Bytes pub;
+        if (!readPublicKey(opt("key"), pub, error)) { std::cerr << "fx-order: " << error << "\n"; return 1; }
+        to = addressOfKey(pub);
+    }
+    if (to.empty() || opt("refund-address").empty()) {
+        std::cerr << "fx-order: needs --quote FILE, --to ADDR (or --key FILE) for the primes, and --refund-address ADDR on the other chain\n";
+        return 64;
+    }
+    BankSession s;
+    std::string bank_hex = hex(q.bank);
+    g["bank"] = bank_hex;
+    if (!openBank(s, error)) { std::cerr << "fx-order: " << error << "\n"; return 2; }
+    if (q.key != s.service_key) { std::cerr << "fx-order: the quote is not signed by this bank's service key\n"; return 1; }
+    bankproto::Message m;
+    if (!bankAsk(s, bankproto::FxOrder{encodeQuote(q), to, opt("refund-address")}, m, error)) { std::cerr << "fx-order: " << error << "\n"; return 1; }
+    const auto* a = std::get_if<bankproto::OrderAck>(&m);
+    if (!a || a->bank != s.bank || a->network != opt("network") || a->quote != quoteId(q) ||
+        !verifyWithKey(s.service_key, bankproto::signingPayload(*a), a->signature)) {
+        std::cerr << "fx-order: the answer is not this bank's signed acknowledgement of the order\n";
+        return 1;
+    }
+    if (!opt("out").empty()) {  // the signed acknowledgement: the customer's evidence if the bank does not pay
+        std::ofstream f(opt("out"), std::ios::trunc);
+        f << hex(bankproto::encodeBody(*a)) << "\n";
+    }
+    std::cout << "order " << hex(a->order) << "\n  pay exactly " << coinText(a->amount, q.currency) << " " << fxCurrencyName(q.currency)
+              << " to " << a->deposit << "\n  before height " << a->until << " (the price holds if the payment is seen by then)\n"
+              << "  you receive " << primeText(q.primes) << " P at " << to << " once the payment is final\n"
+              << "  follow it: fx-status --bank " << bank_hex << " --order " << hex(a->order) << "\n";
+    if (q.currency == kFxUsdtTron && a->amount != q.other)
+        std::cout << "  (the exact amount, a fraction of a cent below the quote, is how the bank tells this payment apart)\n";
+    return 0;
+}
+
+int fxStatus() {
+    std::string error;
+    bankproto::OrderStatusRequest r;
+    if (!hashArg("order", r.order, error)) { std::cerr << "fx-status: needs --bank ID --order ID\n"; return 64; }
+    BankSession s;
+    if (!openBank(s, error)) { std::cerr << "fx-status: " << error << "\n"; return 2; }
+    bankproto::Message m;
+    if (!bankAsk(s, r, m, error)) { std::cerr << "fx-status: " << error << "\n"; return 1; }
+    const auto* st = std::get_if<bankproto::OrderStatus>(&m);
+    if (!st || st->order != r.order || st->bank != s.bank || !verifyWithKey(s.service_key, bankproto::signingPayload(*st), st->signature)) {
+        std::cerr << "fx-status: the answer is not signed by this bank's service\n";
+        return 1;
+    }
+    std::cout << "order " << hex(st->order) << ": " << st->state << " (height " << st->height << ")\n";
+    if (!st->other_tx.empty()) std::cout << "  your payment: " << st->other_tx << "\n";
+    if (st->prime_tx != Hash256{}) std::cout << "  the bank's payment on our chain: " << hex(st->prime_tx) << "\n";
+    return 0;
+}
+
 int fxQuote() {
     std::string error;
     KeyPair k;
@@ -2694,7 +2761,9 @@ int fxCommand(const std::string& what) {
         if (what == "fx-buy" && q.side != kFxCustomerBuys) { std::cerr << what << ": this quote is for the customer selling\n"; return 64; }
         if (what == "fx-pay" && q.side != kFxCustomerSells) { std::cerr << what << ": this quote is for the customer buying\n"; return 64; }
         if (what == "fx-buy" && a->height > q.until) { std::cerr << what << ": the quote expired at height " << q.until << "\n"; return 1; }
-        if (what == "fx-pay" && a->height > q.until) {
+        // Reference bank step 3: the bank's desk names its order, whose payment deadline (not the quote's
+        // few blocks) held the price; the desk's records decide.
+        if (what == "fx-pay" && a->height > q.until && opt("order").empty()) {
             std::cerr << what << ": the quote expired at height " << q.until << " (the customer chooses a refund or a new quote)\n";
             return 1;
         }
@@ -2718,7 +2787,13 @@ int fxCommand(const std::string& what) {
             b.payee = opt("to");
             if (b.payee.empty() || !hashArg("other-tx", b.other_tx, error)) { std::cerr << what << ": needs --to ADDR --other-tx TXID\n"; return 64; }
         }
-        if (!planMoney(*a, q.primes, fee, b.money, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        if (what == "fx-pay") {  // step 3 (agreed 2026-12-17): the amount; the chain pays from the operations addresses
+            b.amount = q.primes;
+            if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+        } else if (!planMoney(*a, q.primes, fee, b.money, b.fee_asset, error)) {
+            std::cerr << what << ": " << error << "\n";
+            return 1;
+        }
     } else if (what == "fx-fill" || what == "fx-refund") {
         b.kind = BankKind::FxFill;
         if (!hashArg("bank", b.bank, error) || !hashArg("trade", b.trade, error)) { std::cerr << what << ": needs --bank ID --trade ID\n"; return 64; }
@@ -2947,6 +3022,13 @@ int main(int argc, char** argv) {
                 return 64;
             }
             return command == "bank-hello" ? bankHello() : command == "bank-prices" ? bankPrices() : fxRequest();
+        }
+        if (command == "fx-order" || command == "fx-status") {
+            if (opt("query").empty() || opt("network").empty()) {
+                std::cerr << command << ": needs --query PATH (the follower's query.sock) and --network ID\n";
+                return 64;
+            }
+            return command == "fx-order" ? fxOrder() : fxStatus();
         }
         if (command == "fx-orders") return fxOrders();
         if (command == "notes") {

@@ -18,7 +18,15 @@ Operators are named people with roles: admin (operators), dealer (prices, pause)
 money: from step 3), viewer (read only). Who runs a command is the Unix user, mapped to an operator; root
 may act for one with --as NAME. A price move larger than `approval_move_pct` waits for a second operator.
 
-Step 2 of the build order: prices and quotes. Orders and the other chains come in steps 3 and 4.
+Step 3: the customer sells. An order gets a deposit (a fresh signet address, or the bank's Nile address
+with a unique exact amount) and a deadline; the watcher sees the payment, waits until it is final and
+pays the primes (FX_TRADE by amount) with the hot operations key up to the limits. Above them a
+treasurer pays with their own key, and above `second_approval` another operator approves first.
+
+    pcdesk.py --config desk.toml orders [--all]         orders that are open or need a person
+    pcdesk.py --config desk.toml order ID               one order, and the command to pay it by hand
+    pcdesk.py --config desk.toml paid ID --tx HASH      (treasurer) record a payment made by hand
+    pcdesk.py --config desk.toml resolve ID --note TEXT (treasurer) close a late, wrong or unclear order
 """
 import argparse
 import json
@@ -26,9 +34,16 @@ import os
 import pwd
 import socket
 import sqlite3
+import subprocess
 import sys
+import tempfile
+import threading
 import time
 import tomllib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import btcaddr  # noqa: E402
+import chains  # noqa: E402
 
 ROLES = ("admin", "dealer", "treasurer", "viewer")
 CURRENCIES = {"BTC": (1, 8), "USDT": (2, 6)}  # name: (the chain's currency number, decimals)
@@ -45,6 +60,12 @@ create table if not exists quotes (id text primary key, currency integer not nul
 create table if not exists approvals (id integer primary key autoincrement, action text not null, detail text not null,
                                       requested_by text not null, at real not null, status text not null default 'waiting',
                                       decided_by text, decided_at real);
+create table if not exists orders (id text primary key, quote_id text unique not null, quote text not null,
+                                   currency integer not null, primes integer not null, other integer not null,
+                                   customer text not null, refund_address text not null, deposit text not null,
+                                   amount integer not null, btc_index integer, until integer not null, state text not null,
+                                   txid text, seen_height integer, paid_tx text, paid_auto integer not null default 0,
+                                   paid_at real, note text, at real not null, updated real not null);
 create table if not exists audit (id integer primary key autoincrement, at real not null, who text not null, action text not null,
                                   detail text not null);
 """
@@ -54,9 +75,84 @@ class DeskError(Exception):
     pass
 
 
+class WalletChain:
+    """Our chain, through primechain-next-wallet (the follower's index, and the validator for payments)."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.base = [cfg["wallet"]]
+        self.net = ["--network", cfg["network"]]
+
+    def _run(self, args, timeout=60):
+        env = dict(os.environ, HOME=os.path.dirname(self.cfg["db"]))
+        r = subprocess.run(self.base + args + self.net, capture_output=True, text=True, timeout=timeout, env=env)
+        return r.returncode, r.stdout, r.stderr
+
+    def height(self):
+        code, out, _ = self._run(["banks", "--query", self.cfg["query"], "--bank", self.cfg["bank"], "--json"])
+        try:
+            return int(json.loads(out)["height"]) if code == 0 else None
+        except (ValueError, KeyError):
+            return None
+
+    def position(self, name):
+        code, out, _ = self._run(["fx-orders", "--query", self.cfg["query"], "--bank", self.cfg["bank"], "--json"])
+        code2, out2, _ = self._run(["banks", "--query", self.cfg["query"], "--bank", self.cfg["bank"], "--json"])
+        if code or code2:
+            return None
+        o, b = json.loads(out), json.loads(out2)
+        label = "BTC" if name == "BTC" else "USDT-TRON"
+        net = 0
+        for p in o.get("positions", []):
+            if p["currency"] == label:
+                net = coin_amount(p["bought"], name) - coin_amount(p["sold"], name)
+        price = None
+        for p in o.get("prices", []):
+            if p["currency"] == label:
+                price = prime_amount(p["primes_per_coin"])
+        return net, price, prime_amount(b["banks"][0]["capital"])
+
+    def pay(self, quote_hex, customer, txid, order):
+        with tempfile.NamedTemporaryFile("w", suffix=".quote", dir=os.path.dirname(self.cfg["db"]), delete=False) as f:
+            f.write(quote_hex + "\n")
+        try:
+            args = ["fx-pay", "--connect", self.cfg["connect"], "--key", self.cfg["hot_key"], "--quote", f.name, "--to", customer,
+                    "--other-tx", txid, "--order", order, "--yes"]
+            if self.cfg.get("hot_passphrase_file"):
+                args += ["--passphrase-file", self.cfg["hot_passphrase_file"]]
+            code, out, err = self._run(args, timeout=120)
+        finally:
+            os.unlink(f.name)
+        for line in out.splitlines():
+            if line.endswith(": accepted"):
+                return line.split()[-2].rstrip(":")
+        raise RuntimeError((err or out).strip().splitlines()[-1] if (err or out).strip() else f"exit {code}")
+
+    def tx_state(self, h):
+        code, out, _ = self._run(["tx", "--hash", h, "--query", self.cfg["query"], "--json"])
+        try:
+            return json.loads(out).get("state", "unknown")
+        except ValueError:
+            return "unknown"
+
+
+def make_watchers(cfg):
+    w = {}
+    if "btc" in cfg:
+        w["BTC"] = chains.BitcoinWatcher(cfg["btc"].get("api", "https://mempool.space/signet/api"), int(cfg["btc"].get("confirmations", 1)))
+    if "usdt" in cfg:
+        w["USDT"] = chains.TronUsdtWatcher(cfg["usdt"].get("api", "https://nile.trongrid.io"),
+                                           cfg["usdt"].get("contract", "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf"))
+    return w
+
+
 class Desk:
-    def __init__(self, config):
+    LOCK = threading.Lock()  # the server's requests and the watcher take turns
+    def __init__(self, config, chain=None, watchers=None):
         self.cfg = config
+        self.chain = chain
+        self.watchers = watchers or {}
+        self.lock = Desk.LOCK
         self.db = sqlite3.connect(config["db"], isolation_level=None)
         self.db.execute("pragma journal_mode=wal")
         self.db.executescript(SCHEMA)
@@ -110,6 +206,11 @@ class Desk:
         detail = json.loads(detail)
         if action == "price-set":
             self.need(op, "dealer")
+        if action == "fx-pay":
+            self.need(op, "treasurer")
+            state = "waiting" if approve else "check"
+            self.set_state(detail["order"], state, who=op[0],
+                           note="approved: another treasurer pays by hand" if approve else "the payment was not approved")
         if approve:
             self.apply(action, detail, requester, approved_by=op[0])
         self.db.execute("update approvals set status=?, decided_by=?, decided_at=? where id=?",
@@ -159,6 +260,189 @@ class Desk:
         half = mid * spread_bp // 20000
         return mid - half, mid + half, max_buy, max_sell
 
+    # ------------------------------------------------------------ orders (step 3: the customer sells)
+    # States: ordered -> seen (paid before the deadline) -> confirmed -> paying -> submitted -> paid.
+    # A person is needed for: late, wrong, expired, waiting (over the limits), approval, check, failed.
+    OPEN = ("ordered", "seen", "confirmed", "approval", "waiting", "paying", "submitted")
+    ATTENTION = ("late", "wrong", "check", "failed", "approval", "waiting")
+
+    def set_state(self, oid, state, who="service", **fields):
+        cols = "".join(f", {k}=?" for k in fields)
+        self.db.execute(f"update orders set state=?, updated=?{cols} where id=?", (state, time.time(), *fields.values(), oid))
+        self.log(who, "order-" + state, {"order": oid, **{k: v for k, v in fields.items() if v is not None}})
+
+    def order(self, quote_id, customer, refund_address, height):
+        q = self.db.execute("select currency, side, primes, other, until, quote from quotes where id=?", (quote_id,)).fetchone()
+        if not q:
+            return {"ok": "0", "reason": "this desk did not give that quote"}
+        currency, side, primes, other, until, quote = q
+        if side != "sell":
+            return {"ok": "0", "reason": "to buy, lock the primes with fx-buy; orders are for selling to the bank"}
+        if height > until:
+            return {"ok": "0", "reason": "the quote expired; ask for a new one"}
+        if self.paused():
+            return {"ok": "0", "reason": "the desk is paused"}
+        if not customer.startswith(("pcpq1_", "pchy2_")) or len(customer) > 128 or not refund_address or len(refund_address) > 128:
+            return {"ok": "0", "reason": "an order names the customer's prime address and a refund address"}
+        if self.db.execute("select 1 from orders where quote_id=?", (quote_id,)).fetchone():
+            return {"ok": "0", "reason": "this quote already has an order"}
+        name = BY_NUMBER[currency][0]
+        why = self.position_room(name, other)
+        if why:
+            return {"ok": "0", "reason": why}
+        cfg = self.cfg.get(name.lower(), {})
+        if name == "BTC":
+            if "xpub" not in cfg:
+                return {"ok": "0", "reason": "this desk takes no BTC yet"}
+            index = int((self.db.execute("select value from state where key='btc_next'").fetchone() or ("0",))[0])
+            self.db.execute("insert or replace into state values ('btc_next', ?)", (str(index + 1),))
+            deposit, amount = btcaddr.receive_address(cfg["xpub"], index, cfg.get("hrp")), other
+        else:
+            if "address" not in cfg:
+                return {"ok": "0", "reason": "this desk takes no USDT yet"}
+            taken = {r[0] for r in self.db.execute(
+                "select amount from orders where currency=? and state in ('ordered','seen')", (currency,))}
+            offsets = [o for o in range(1, 1000) if other - o > 0 and other - o not in taken]
+            if not offsets:
+                return {"ok": "0", "reason": "too many open USDT orders; try again shortly"}
+            index, deposit, amount = None, cfg["address"], other - offsets[0]
+        oid = os.urandom(32).hex()
+        deadline = height + int(cfg.get("deadline_blocks", 1200))
+        now = time.time()
+        self.db.execute("insert into orders (id, quote_id, quote, currency, primes, other, customer, refund_address, deposit, amount,"
+                        " btc_index, until, state, at, updated) values (?,?,?,?,?,?,?,?,?,?,?,?,'ordered',?,?)",
+                        (oid, quote_id, quote, currency, primes, other, customer, refund_address, deposit, amount, index, deadline, now, now))
+        self.log("service", "order", {"order": oid, "quote": quote_id, "currency": name, "primes": primes, "amount": amount,
+                                      "deposit": deposit, "until": deadline})
+        return {"ok": "1", "order": oid, "deposit": deposit, "amount": str(amount), "until": str(deadline)}
+
+    def position_room(self, name, extra):
+        """Why an order of `extra` would break the chain's 20% position limit, or ''."""
+        if not self.chain:
+            return ""
+        number, decimals = CURRENCIES[name]
+        pos = self.chain.position(name)  # (bought - sold, price per coin in micro-P or None, capital in micro-P)
+        if pos is None:
+            return "the desk cannot read the bank's position; try again shortly"
+        net, price, capital = pos
+        pending = sum(r[0] for r in self.db.execute(
+            "select other from orders where currency=? and state in ('ordered','seen','confirmed','approval','waiting','paying','submitted')", (number,)))
+        total = net + pending + extra
+        if price is None:
+            cap = 10**8 if name == "BTC" else 10**11  # parameters 75 and 76: the open position before any price
+            return "" if total <= cap else f"the bank's {name} position is full; try a smaller amount"
+        return "" if total * price // 10**decimals <= capital * 2000 // 10000 else f"the bank's {name} position is full; try a smaller amount"
+
+    def watch_once(self):
+        """One pass over the open orders. Returns the number of state changes."""
+        height = self.chain.height()
+        if height is None:
+            return 0
+        changes = 0
+        usdt_cache = {}
+        claimed = {r[0] for r in self.db.execute("select txid from orders where txid is not null")}
+        rows = self.db.execute("select id, currency, deposit, amount, until, state, txid, primes, paid_tx from orders "
+                               "where state in ('ordered','seen','confirmed','paying','submitted')").fetchall()
+        for oid, currency, deposit, amount, until, state, txid, primes, paid_tx in rows:
+            name = BY_NUMBER[currency][0]
+            if state in ("ordered", "seen"):
+                try:
+                    if name == "BTC":
+                        pays = self.watchers["BTC"].payments(deposit)
+                    else:
+                        if deposit not in usdt_cache:
+                            usdt_cache[deposit] = self.watchers["USDT"].payments(deposit)
+                        pays = [p for p in usdt_cache[deposit] if p.amount == amount and (p.txid == txid or p.txid not in claimed)]
+                except Exception as e:  # an API outage only delays
+                    self.log("service", "watch-error", {"order": oid, "error": str(e)[:200]})
+                    continue
+                if state == "ordered":
+                    if not pays:
+                        if height > until + int(self.cfg.get(name.lower(), {}).get("deadline_blocks", 1200)):
+                            self.set_state(oid, "expired")
+                            changes += 1
+                        continue
+                    total = sum(p.amount for p in pays)
+                    first = pays[0].txid
+                    claimed.add(first)
+                    if len(pays) > 1 or total != amount:
+                        self.set_state(oid, "wrong", txid=first, note=f"received {total} in {len(pays)} payment(s), expected {amount}")
+                    elif height > until:
+                        self.set_state(oid, "late", txid=first, seen_height=height)
+                    else:
+                        self.set_state(oid, "seen", txid=first, seen_height=height)
+                    changes += 1
+                    if self.db.execute("select state from orders where id=?", (oid,)).fetchone()[0] != "seen":
+                        continue
+                    state, txid = "seen", first
+                    pays = [p for p in pays if p.txid == first]
+                if state == "seen" and any(p.txid == txid and p.final for p in pays):
+                    self.set_state(oid, "confirmed")
+                    changes += 1
+                    state = "confirmed"
+            if state == "confirmed":
+                changes += self.decide_payment(oid, primes)
+            elif state == "paying":
+                # Recorded before the wallet ran and never finished: whether it paid is for a person to check.
+                self.set_state(oid, "check", note="restarted while paying: check the chain before paying again")
+                changes += 1
+            elif state == "submitted":
+                st = self.chain.tx_state(paid_tx)
+                if st == "included":
+                    self.set_state(oid, "paid", paid_at=time.time())
+                    changes += 1
+                elif st == "refused":
+                    self.set_state(oid, "failed", note="the chain refused the payment (see wallet tx)")
+                    changes += 1
+        return changes
+
+    def decide_payment(self, oid, primes):
+        lim = self.cfg.get("limits", {})
+        auto_trade = int(float(lim.get("auto_trade", 20)) * MICRO)
+        auto_day = int(float(lim.get("auto_day", 200)) * MICRO)
+        second = int(float(lim.get("second_approval", 100)) * MICRO)
+        day = sum(r[0] for r in self.db.execute(
+            "select primes from orders where paid_auto=1 and state in ('paying','submitted','paid') and updated > ?", (time.time() - 86400,)))
+        if primes <= auto_trade and day + primes <= auto_day and self.chain:
+            return self.pay(oid)
+        if primes > second:
+            self.request_approval(("service", "service"), "fx-pay", {"order": oid, "primes": primes})
+            self.set_state(oid, "approval", note="over the second-approval limit: an operator approves, then a treasurer pays")
+        else:
+            self.set_state(oid, "waiting", note="over the automatic limits: a treasurer pays by hand")
+        return 1
+
+    def pay(self, oid):
+        quote, customer, txid = self.db.execute("select quote, customer, txid from orders where id=?", (oid,)).fetchone()
+        self.set_state(oid, "paying", paid_auto=1)  # written before the wallet runs: a restart never pays twice
+        try:
+            h = self.chain.pay(quote, customer, txid, oid)
+        except Exception as e:
+            self.set_state(oid, "failed", note=f"the wallet did not pay: {str(e)[:200]}")
+            return 1
+        self.set_state(oid, "submitted", paid_tx=h)
+        return 1
+
+    def manual_paid(self, op, oid, tx):
+        self.need(op, "treasurer")
+        row = self.db.execute("select state from orders where id=?", (oid,)).fetchone()
+        if not row or row[0] not in ("waiting", "approval", "check", "failed"):
+            raise DeskError("no order waiting to be paid by hand: " + oid)
+        if row[0] == "approval":
+            raise DeskError("this order needs a second operator's approval first (approvals, approve ID)")
+        ok = self.db.execute("select decided_by from approvals where action='fx-pay' and status='approved' and detail like ?",
+                             (f'%"{oid}"%',)).fetchone()
+        if ok and ok[0] == op[0]:
+            raise DeskError("the operator who approved may not also pay: another treasurer pays")
+        self.set_state(oid, "submitted", who=op[0], paid_tx=tx)
+
+    def resolve(self, op, oid, note):
+        self.need(op, "treasurer")
+        row = self.db.execute("select state from orders where id=?", (oid,)).fetchone()
+        if not row or row[0] not in ("late", "wrong", "expired", "check", "failed", "waiting"):
+            raise DeskError("only an order that needs a person can be resolved by hand")
+        self.set_state(oid, "resolved", who=op[0], note=note)
+
     # ------------------------------------------------------------ the server's requests
 
     def handle(self, req):
@@ -184,9 +468,12 @@ class Desk:
             self.log("service", "quote", {k: req[k] for k in ("id", "currency", "side", "primes", "other", "until")})
             return {"ok": "1"}
         if op == "order":
-            return {"ok": "0", "reason": "this desk does not take orders yet (reference bank, step 3)"}
+            return self.order(req["quote_id"], req["customer"], req["other_address"], int(req["height"]))
         if op == "status":
-            return {"ok": "0", "reason": "no such order"}
+            row = self.db.execute("select state, txid, paid_tx from orders where id=?", (req["order"],)).fetchone()
+            if not row:
+                return {"ok": "0", "reason": "no such order"}
+            return {"ok": "1", "state": row[0], "other_tx": row[1] or "", "prime_tx": row[2] or ""}
         return {"ok": "0", "reason": "unknown request"}
 
     def quote(self, number, side, primes, other):
@@ -209,6 +496,20 @@ class Desk:
             return {"ok": "0", "reason": f"more than the bank trades at once ({most / unit:g} {name})"}
         return {"ok": "1", "primes": str(primes), "other": str(other), "valid_blocks": str(self.cfg.get("quote_blocks", 8))}
 
+    def watch_loop(self):
+        """The watcher runs on its own connection to the database (sqlite objects stay in their thread)."""
+        me = Desk(self.cfg, self.chain, self.watchers)
+        while True:
+            try:
+                with me.lock:
+                    me.watch_once()
+            except Exception as e:  # keep watching; the error is in the log
+                try:
+                    me.log("service", "watch-error", {"error": str(e)[:300]})
+                except Exception:
+                    pass
+            time.sleep(int(self.cfg.get("watch_seconds", 30)))
+
     def serve(self):
         path = self.cfg["socket"]
         if os.path.exists(path):
@@ -218,6 +519,8 @@ class Desk:
         os.chmod(path, 0o660)
         s.listen(16)
         print(f"desk: answering on {path}", flush=True)
+        if self.chain and self.watchers:
+            threading.Thread(target=self.watch_loop, daemon=True).start()
         while True:
             conn, _ = s.accept()
             with conn:
@@ -233,7 +536,8 @@ class Desk:
                     if not isinstance(req, dict) or not all(isinstance(v, str) for v in req.values()):
                         raise ValueError("flat object of strings expected")
                     try:
-                        out = self.handle(req)
+                        with self.lock:
+                            out = self.handle(req)
                     except (KeyError, ValueError) as e:
                         out = {"ok": "0", "reason": f"bad request: {e}"}
                 except Exception as e:  # a broken request never stops the desk
@@ -275,10 +579,14 @@ def main(argv=None):
     ap.add_argument("--max-buy")
     ap.add_argument("--max-sell")
     ap.add_argument("--last", type=int, default=20)
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--tx")
+    ap.add_argument("--note")
     a = ap.parse_args(argv)
     with open(a.config, "rb") as f:
         cfg = tomllib.load(f)
-    desk = Desk(cfg)
+    chain = WalletChain(cfg) if all(k in cfg for k in ("wallet", "network", "query", "bank")) else None
+    desk = Desk(cfg, chain, make_watchers(cfg) if chain else None)
     c = a.command
     try:
         if c == ["serve"]:
@@ -324,6 +632,42 @@ def main(argv=None):
             for row in desk.db.execute("select id, side, other, currency, primes, until from quotes order by at desc limit 5"):
                 name, d = BY_NUMBER[row[3]]
                 print(f"  quote {row[0][:16]}: customer {row[1]}s {row[2] / 10**d:g} {name} for {row[4] / MICRO:,.6f} P, to height {row[5]}")
+        elif c in (["orders"], ["orders", "--all"]) or (c == ["orders"] and a.all):
+            desk.operator(a.as_name)
+            where = "" if a.all else f"where state in {Desk.OPEN + Desk.ATTENTION}"
+            for oid, cur, primes, amount, state, until, note in desk.db.execute(
+                    f"select id, currency, primes, amount, state, until, note from orders {where} order by at desc limit 50"):
+                name, d = BY_NUMBER[cur]
+                flag = " <- needs a person" if state in Desk.ATTENTION else ""
+                print(f"  {oid[:16]} {state:10} {amount / 10**d:g} {name} for {primes / MICRO:,.6f} P, deadline {until}{flag}"
+                      + (f"\n{'':19}{note}" if note and flag else ""))
+        elif c[:1] == ["order"] and len(c) == 2:
+            desk.operator(a.as_name)
+            row = desk.db.execute("select * from orders where id like ?", (c[1] + "%",)).fetchone()
+            if not row:
+                raise DeskError("no such order")
+            cols = [d[0] for d in desk.db.execute("select * from orders limit 0").description]
+            o = dict(zip(cols, row))
+            for k in ("id", "state", "currency", "primes", "amount", "deposit", "until", "customer", "refund_address", "txid",
+                      "paid_tx", "note"):
+                print(f"  {k:15} {o[k]}")
+            if o["state"] in ("waiting", "check", "failed"):
+                qf = os.path.join(os.path.dirname(cfg["db"]), f"order-{o['id'][:16]}.quote")
+                with open(qf, "w") as f:
+                    f.write(o["quote"] + "\n")
+                print(f"\n  to pay by hand (your own operations key), then record it with: paid {o['id'][:16]} --tx HASH\n"
+                      f"  {cfg.get('wallet', 'primechain-next-wallet')} fx-pay --network {cfg.get('network')} --connect HOST:PORT "
+                      f"--key YOUR_OPS_KEY --quote {qf} --to {o['customer']} --other-tx {o['txid']} --order {o['id']}")
+        elif c[:1] == ["paid"] and len(c) == 2 and a.tx:
+            op = desk.operator(a.as_name)
+            oid = desk.db.execute("select id from orders where id like ?", (c[1] + "%",)).fetchone()
+            desk.manual_paid(op, oid[0] if oid else c[1], a.tx)
+            print("recorded; the desk marks the order paid once the payment is on the chain")
+        elif c[:1] == ["resolve"] and len(c) == 2 and a.note:
+            op = desk.operator(a.as_name)
+            oid = desk.db.execute("select id from orders where id like ?", (c[1] + "%",)).fetchone()
+            desk.resolve(op, oid[0] if oid else c[1], a.note)
+            print("resolved")
         elif c == ["log"]:
             desk.operator(a.as_name)
             rows = desk.db.execute("select at, who, action, detail from audit order by id desc limit ?", (a.last,)).fetchall()
