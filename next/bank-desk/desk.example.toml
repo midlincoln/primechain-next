@@ -1,0 +1,6 @@
+# The reference bank desk (pcdesk.py): an example config.
+db = "/var/lib/pcbank/desk.db"          # sqlite: operators, prices, quotes, approvals, the audit log
+socket = "/var/lib/pcbank/desk.sock"    # primechain-next-bank asks here (group-readable only)
+quote_blocks = 8                        # a quote binds for this many blocks
+prices_blocks = 40                      # posted prices are indicative for this many blocks
+approval_move_pct = 10                  # a price move larger than this waits for a second operator

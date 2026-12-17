@@ -142,6 +142,9 @@ The explorer shows one note with `note ID` and lists notes in `block H --full`.
 | `fed-borrow --bank ID --notes ID[,ID] --amount X` | (operations key) borrow from the Fed fund against notes the address holds (the discount window) |
 | `fed-repay --bank ID --loan ID --query PATH` | (operations key) repay a Fed loan, exactly what is owed in the block that includes it (interest for the blocks used, a day at least), taken by the chain from the operations addresses |
 | `fx-quote --bank ID --currency BTC\|USDT --side buy\|sell --primes X --amount N --until HEIGHT --out FILE` | (operations key) sign a quote for a customer; no connection needed |
+| `bank-hello --bank ID` | (follower) connect to the bank's service at the endpoint in its record; it must sign a fresh challenge with the record's service key |
+| `bank-prices --bank ID` | (follower) the bank's signed buy and sell prices per currency |
+| `fx-request --bank ID --currency BTC\|USDT --side buy\|sell (--primes X \| --amount N) --out FILE` | (follower) a quote signed by the bank's service key, kept in FILE for `fx-buy` |
 | `fx-buy --query PATH --quote FILE` | (customer) checks the quote is signed by an operations address of the bank, then locks the quoted primes; the bank pays the currency and fills |
 | `fx-pay --quote FILE --to ADDR --other-tx TXID` | (operations key) pay primes for currency the customer sent |
 | `fx-fill --bank ID --trade ID --other-tx TXID`, `fx-refund --bank ID --trade ID` | (operations key) fill or refund a locked trade |

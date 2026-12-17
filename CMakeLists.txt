@@ -55,6 +55,7 @@ add_library(primechain_next_shared
     next/src/consensus_messages.cpp
     next/src/wire.cpp
     next/src/query.cpp
+    next/src/bank_protocol.cpp
     next/src/keyfile.cpp
     next/src/keys.cpp
     next/src/checkpoint.cpp
@@ -93,6 +94,8 @@ target_link_libraries(primechain-next-wire-tests PRIVATE primechain_next_shared)
 target_compile_options(primechain-next-wire-tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME next_wire COMMAND primechain-next-wire-tests unit)
 add_test(NAME next_wire_refusals COMMAND primechain-next-wire-tests refusals)
+add_test(NAME next_wire_bank COMMAND primechain-next-wire-tests bank)
+add_test(NAME next_bank_desk COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/next/bank-desk/test_pcdesk.py)
 add_test(NAME next_wire_alloc COMMAND primechain-next-wire-tests alloc)
 add_test(NAME next_wire_fuzz COMMAND primechain-next-wire-tests fuzz 240)
 set_tests_properties(next_wire next_wire_refusals next_wire_alloc PROPERTIES TIMEOUT 600)
@@ -201,6 +204,11 @@ add_executable(primechain-next-wallet next/clients/wallet.cpp)
 set_target_properties(primechain-next-wallet PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(primechain-next-wallet PRIVATE primechain_next_client)
 target_compile_options(primechain-next-wallet PRIVATE -Wall -Wextra -Wpedantic)
+# The reference bank service's protocol server (docs/reference-bank.md).
+add_executable(primechain-next-bank next/clients/bank.cpp)
+set_target_properties(primechain-next-bank PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(primechain-next-bank PRIVATE primechain_next_client)
+target_compile_options(primechain-next-bank PRIVATE -Wall -Wextra -Wpedantic)
 # T1b: the reference explorer (docs/t1b-commands.md, "Explorer"): asks a follower's query socket.
 add_executable(primechain-next-explorer next/clients/explorer.cpp)
 set_target_properties(primechain-next-explorer PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

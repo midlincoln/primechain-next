@@ -113,6 +113,17 @@ Customers: us, Kaito, anyone with faucet coins.
 
 1. **Service record** on chain and the wallet's `banks` list (rolling upgrade, no reset).
 2. **Service skeleton:** `BANK_HELLO`, `PRICES`, signed `QUOTE`, books, console.
+   **Built 2026-12-17:** the bank protocol codec (`bank_protocol.hpp`: wire types 80-90 on their own side,
+   never accepted on a validator's ports), the server `primechain-next-bank` (one config, answers on the
+   endpoint in the bank record, signs with the service key, refuses to start if the record names another
+   key), the desk `next/bank-desk/pcdesk.py` (operators admin/dealer/treasurer/viewer mapped to Unix users,
+   prices as mid and spread with limits, pause, quotes rounded in the bank's favour and kept, a price move
+   over `approval_move_pct` waits for a second operator, every action in the audit log), and the customer's
+   `bank-hello` (the service proves the key in the record by signing a fresh challenge), `bank-prices` and
+   `fx-request` (a quote file `fx-buy` takes; `fx-buy` accepts quotes signed by the service key).
+   **Live on testnet 5 (2026-12-17):** Drill Bank A (17fc881d…) on val2, `137.184.129.231:9450`, service key
+   06aabe90…; user `pcbank` (in group pcnext only for the follower's socket), units `pcbank-desk` and
+   `pcbank-server`; operators admin (root) and dealer1; BTC mid 50,000 P, USDT 0.5 P, 2% spread.
 3. **Customer sells** (watch signet and Nile, pay primes).
 4. **Customer buys** (watch locks, send coins, fill, refund).
 5. **The drill** above, with outside customers.
@@ -127,3 +138,16 @@ Customers: us, Kaito, anyone with faucet coins.
 3. **Tron: one address and unique amounts** (recommended), or an address per order.
 4. **Quotes signed by the service key** (as phase 1 says) instead of an operations key as today, once the
    service record exists.
+
+## Decided after the sketch (the founder, 2026-12-17)
+
+5. **Split:** the bank protocol server is a small C++ program, `primechain-next-bank` (frames, `BANK_HELLO`,
+   signed `PRICES` and `QUOTE`, orders), sharing the wallet's codec and keys, so bank and customer always
+   agree byte for byte. The desk is Python, as agreed: prices, limits, the other chains, the books and the
+   console; it drives our chain through the wallet and answers the C++ server over a local socket.
+6. **Several operators from the start:** named operators with roles (for example dealer, treasurer,
+   viewer), an audit log of who did what; the service's own hot operations key only for small automatic
+   trades within its limits; people sign larger actions with their own operations keys (the bank may
+   list up to 64 role addresses); above a limit the bank sets, a second operator must approve (in the
+   service at first). Later, possibly: a charter rule on chain ("above X, two signatures").
+

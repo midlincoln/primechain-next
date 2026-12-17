@@ -8,6 +8,8 @@
 // main-chain primes only (transfer version 1); ring primes need version 2 and come later.
 #include "client.hpp"
 
+#include "primechain_next/bank_protocol.hpp"
+
 #include "primechain_next/crypto.hpp"
 #include "primechain_next/codec.hpp"
 #include "primechain_next/keys.hpp"
@@ -126,6 +128,10 @@ int usage() {
                  "                                        borrow from the Fed fund against notes you hold (the discount window)\n"
                  "  fed-repay --network ID --connect HOST:PORT --query PATH --key OPS --bank ID --loan ID [--yes]\n"
                  "  FX desk (BTC, USDT on Tron; --side is the customer's: buy or sell the currency):\n"
+                 "  bank-hello --network ID --query PATH --bank ID      check the bank's service against its record\n"
+                 "  bank-prices --network ID --query PATH --bank ID     the bank's signed buy and sell prices\n"
+                 "  fx-request --network ID --query PATH --bank ID --currency BTC|USDT --side buy|sell (--primes X | --amount N)\n"
+                 "           --out FILE                    a signed quote from the bank's service, kept in FILE\n"
                  "  fx-quote --network ID --key OPS --bank ID --currency BTC|USDT --side buy|sell --primes X --amount N\n"
                  "           --until HEIGHT --out FILE        (the bank) sign a quote; --amount in whole coins (0.0002 = 20,000 sat)\n"
                  "  fx-buy --network ID --connect HOST:PORT --query PATH --key FILE --quote FILE [--yes]\n"
@@ -1625,41 +1631,11 @@ bool parseCurrency(const std::string& text, std::uint64_t& c) {
     return true;
 }
 
-// A bank's quote (off chain; the trade names its hash): signed with an operations key.
-struct FxQuote {
-    std::string network;
-    Hash256 bank{};
-    std::uint64_t currency{0};
-    std::uint64_t side{0};
-    Amount primes;
-    Amount other;
-    std::uint64_t until{0};
-    Address signer;
-    Bytes key;
-    Bytes signature;
-};
-
-Bytes quotePayload(const FxQuote& q) {
-    Writer w;
-    w.text("primechain-next/fx-quote");
-    w.text(q.network);
-    w.hash(q.bank);
-    w.varint(q.currency);
-    w.varint(q.side);
-    w.amount(q.primes);
-    w.amount(q.other);
-    w.varint(q.until);
-    w.text(q.signer);
-    return w.data();
-}
-
-Bytes encodeQuote(const FxQuote& q) {
-    Writer w;
-    w.raw(quotePayload(q));
-    w.bytes(q.key);
-    w.bytes(q.signature);
-    return w.data();
-}
+// A bank's quote (off chain; the trade names its hash): bank_protocol.hpp, shared with the bank's service.
+using bankproto::FxQuote;
+using bankproto::quotePayload;
+using bankproto::encodeQuote;
+using bankproto::quoteId;
 
 bool readQuote(const std::string& file, FxQuote& q, std::string& error) {
     std::ifstream f(file);
@@ -1667,24 +1643,10 @@ bool readQuote(const std::string& file, FxQuote& q, std::string& error) {
     std::getline(f, text);
     Bytes raw;
     if (!unhex(text, raw)) { error = file + ": not a quote file"; return false; }
-    Reader r(raw, 64);
-    std::string tag;
-    if (!r.text(tag, 64) || tag != "primechain-next/fx-quote" || !r.text(q.network, 256) || !r.hash(q.bank) || !r.varint(q.currency) ||
-        !r.varint(q.side) || !r.amount(q.primes) || !r.amount(q.other) || !r.varint(q.until) || !r.text(q.signer, 256) ||
-        !r.bytes(q.key, 1 << 14) || !r.bytes(q.signature, 1 << 14) || !r.done()) {
-        error = file + ": not a quote file";
-        return false;
-    }
-    if (!fxCurrencyKnown(q.currency) || (q.side != kFxCustomerBuys && q.side != kFxCustomerSells)) { error = file + ": unknown currency or side"; return false; }
-    if (addressOfKey(q.key) != q.signer || !verifyWithKey(q.key, quotePayload(q), q.signature)) {
-        error = file + ": the quote's signature does not verify";
-        return false;
-    }
+    if (!bankproto::decodeQuote(raw, q, error)) { error = file + ": " + error; return false; }
     if (q.network != opt("network")) { error = file + ": a quote for another network"; return false; }
     return true;
 }
-
-Hash256 quoteId(const FxQuote& q) { return sha3(encodeQuote(q)); }
 
 // Basis points as a percentage: 250 -> "2.50%".
 std::string rateText(std::uint64_t bp) {
@@ -2567,6 +2529,117 @@ int bankCosign() {
 }
 
 // fx-quote: the bank signs a quote (no connection needed; the customer checks the signer is an operations address).
+// ---------------------------------------------------------------- the bank protocol (customer side)
+
+// A connection to a bank's service, checked against the chain: the endpoint and service key come from the bank
+// record (via the follower), and the service proves it holds that key by signing a fresh challenge.
+struct BankSession {
+    int fd{-1};
+    Hash256 bank{};
+    Bytes service_key;
+    bankproto::Hello hello;
+    ~BankSession() { if (fd >= 0) ::close(fd); }
+};
+
+bool openBank(BankSession& s, std::string& error) {
+    if (!hashArg("bank", s.bank, error)) return false;
+    query::BanksRequest bq;
+    bq.bank = s.bank;
+    const auto ans = askBanks(bq, error);
+    if (!ans) return false;
+    if (ans->banks.empty()) { error = "no such bank"; return false; }
+    const auto& b = ans->banks.front();
+    if (b.endpoint.empty()) { error = "this bank has no service in its record (bank-service)"; return false; }
+    s.service_key = b.service_key;
+    s.fd = bankproto::connectTo(b.endpoint, 10, error);
+    if (s.fd < 0) return false;
+    bankproto::HelloRequest r;
+    if (!randomBytes(r.challenge.data(), r.challenge.size())) { error = "no randomness"; return false; }
+    bankproto::Message m;
+    if (!bankproto::sendMessage(s.fd, r, opt("network"), error) || !bankproto::receiveMessage(s.fd, opt("network"), 15, m, error)) return false;
+    const auto* h = std::get_if<bankproto::Hello>(&m);
+    if (!h) { error = "the service did not say hello"; return false; }
+    if (h->network != opt("network") || h->bank != s.bank || h->challenge != r.challenge || h->service_key != s.service_key ||
+        !verifyWithKey(s.service_key, bankproto::signingPayload(*h), h->signature)) {
+        error = "the service at " + b.endpoint + " does not prove it is this bank (its key or signature does not match the record)";
+        return false;
+    }
+    s.hello = *h;
+    return true;
+}
+
+// One signed request and its answer (a refusal comes back as the error).
+bool bankAsk(BankSession& s, const bankproto::Message& request, bankproto::Message& answer, std::string& error) {
+    if (!bankproto::sendMessage(s.fd, request, opt("network"), error) || !bankproto::receiveMessage(s.fd, opt("network"), 30, answer, error))
+        return false;
+    if (const auto* r = std::get_if<bankproto::Refused>(&answer)) { error = "the bank refused: " + r->reason; return false; }
+    return true;
+}
+
+int bankHello() {
+    std::string error;
+    BankSession s;
+    if (!openBank(s, error)) { std::cerr << "bank-hello: " << error << "\n"; return 2; }
+    std::cout << "bank " << hex(s.bank) << ": its service proved the key in its record (" << hex(sha3(s.service_key)).substr(0, 16)
+              << "); protocol " << s.hello.version << ", height " << s.hello.height << "\n  offers:";
+    for (const auto& f : s.hello.features) std::cout << " " << f;
+    std::cout << "\n";
+    return 0;
+}
+
+int bankPrices() {
+    std::string error;
+    BankSession s;
+    if (!openBank(s, error)) { std::cerr << "bank-prices: " << error << "\n"; return 2; }
+    bankproto::Message m;
+    if (!bankAsk(s, bankproto::PricesRequest{}, m, error)) { std::cerr << "bank-prices: " << error << "\n"; return 1; }
+    const auto* p = std::get_if<bankproto::Prices>(&m);
+    if (!p || p->bank != s.bank || p->network != opt("network") || !verifyWithKey(s.service_key, bankproto::signingPayload(*p), p->signature)) {
+        std::cerr << "bank-prices: the answer is not signed by this bank's service\n";
+        return 1;
+    }
+    std::cout << "prices of bank " << hex(s.bank).substr(0, 16) << " at height " << p->height << " (indicative to " << p->until
+              << "; a quote is what binds), in P per whole coin:\n";
+    for (const auto& l : p->lines)
+        std::cout << "  " << fxCurrencyName(l.currency) << ": the bank buys at " << (l.bank_buys == Amount{} ? std::string("-") : primeText(l.bank_buys))
+                  << " (up to " << coinText(l.max_buy, l.currency) << "), sells at "
+                  << (l.bank_sells == Amount{} ? std::string("-") : primeText(l.bank_sells)) << " (up to " << coinText(l.max_sell, l.currency) << ")\n";
+    return 0;
+}
+
+// fx-request: ask the bank's service for a signed quote and keep it in a file (for fx-buy, fx-order, fx-dispute).
+int fxRequest() {
+    std::string error;
+    bankproto::QuoteRequest r;
+    const std::string side = opt("side");
+    r.side = side == "buy" ? kFxCustomerBuys : side == "sell" ? kFxCustomerSells : 0;
+    const bool by_primes = !opt("primes").empty();
+    if (!parseCurrency(opt("currency"), r.currency) || r.side == 0 || opt("out").empty() || by_primes == !opt("amount").empty() ||
+        (by_primes ? !parseAmount(opt("primes"), r.primes, error) : !parseCoin(opt("amount"), r.currency, r.other))) {
+        std::cerr << "fx-request: needs --bank ID --currency BTC|USDT --side buy|sell, --primes X or --amount N, and --out FILE\n";
+        return 64;
+    }
+    BankSession s;
+    if (!openBank(s, error)) { std::cerr << "fx-request: " << error << "\n"; return 2; }
+    bankproto::Message m;
+    if (!bankAsk(s, r, m, error)) { std::cerr << "fx-request: " << error << "\n"; return 1; }
+    const auto* a = std::get_if<bankproto::QuoteAnswer>(&m);
+    const FxQuote* q = a ? &a->quote : nullptr;
+    if (!q || q->bank != s.bank || q->network != opt("network") || q->key != s.service_key || q->currency != r.currency || q->side != r.side ||
+        (by_primes ? q->primes != r.primes : q->other != r.other)) {
+        std::cerr << "fx-request: the answer is not this bank's quote for what was asked\n";
+        return 1;
+    }
+    std::ofstream f(opt("out"), std::ios::trunc);
+    f << hex(encodeQuote(*q)) << "\n";
+    if (!f.flush()) { std::cerr << "fx-request: cannot write " << opt("out") << "\n"; return 1; }
+    std::cout << "quote " << hex(quoteId(*q)) << ": you " << (q->side == kFxCustomerBuys ? "buy " : "sell ") << coinText(q->other, q->currency)
+              << " " << fxCurrencyName(q->currency) << " for " << primeText(q->primes) << " P, valid to height " << q->until << "\n"
+              << (q->side == kFxCustomerBuys ? "  to accept: fx-buy --quote " + opt("out") + " (locks the primes until the bank pays)\n"
+                                             : std::string("  to accept: fx-order (the bank gives you an address to pay)\n"));
+    return 0;
+}
+
 int fxQuote() {
     std::string error;
     KeyPair k;
@@ -2630,9 +2703,10 @@ int fxCommand(const std::string& what) {
             bq.bank = q.bank;
             const auto ans = askBanks(bq, error);
             if (!ans || ans->banks.empty()) { std::cerr << what << ": cannot look up the bank: " << error << "\n"; return 2; }
-            bool ops = false;
+            // Signed by the bank's service key (its record, reference-bank.md) or by an operations address.
+            bool ops = !ans->banks.front().service_key.empty() && addressOfKey(ans->banks.front().service_key) == q.signer;
             for (const auto& r : ans->banks.front().roles) ops |= r.role == BankRole::Operations && r.address == q.signer;
-            if (!ops) { std::cerr << what << ": the quote is not signed by an operations address of this bank\n"; return 1; }
+            if (!ops) { std::cerr << what << ": the quote is not signed by this bank's service key or an operations address\n"; return 1; }
         }
         b.kind = BankKind::FxTrade;
         b.bank = q.bank;
@@ -2866,6 +2940,14 @@ int main(int argc, char** argv) {
         if (command == "ring-find" && !flag("open")) return ringFind();  // --open needs --network and --connect (below)
         // Bank drill 2026-12-15: neither connects to a validator (a quote is only signed; orders come from the follower).
         if (command == "fx-quote") return fxQuote();
+        // The bank protocol (reference-bank.md): the endpoint comes from the bank record, via the follower.
+        if (command == "bank-hello" || command == "bank-prices" || command == "fx-request") {
+            if (opt("query").empty() || opt("network").empty()) {
+                std::cerr << command << ": needs --query PATH (the follower's query.sock) and --network ID\n";
+                return 64;
+            }
+            return command == "bank-hello" ? bankHello() : command == "bank-prices" ? bankPrices() : fxRequest();
+        }
         if (command == "fx-orders") return fxOrders();
         if (command == "notes") {
             if (opt("query").empty() || opt("network").empty()) {

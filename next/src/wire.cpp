@@ -85,6 +85,17 @@ const std::vector<TypeInfo> kTypes = {
     {Type::NotesRequest, "NOTES_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
     {Type::BanksRequest, "BANKS_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
     {Type::RingsRequest, "RINGS_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::BankHelloRequest, "BANK_HELLO_REQUEST", kBankService, LimitSource::Fixed, 64},
+    {Type::BankHello, "BANK_HELLO", kBankService, LimitSource::Fixed, 64u << 10},
+    {Type::BankPricesRequest, "BANK_PRICES_REQUEST", kBankService, LimitSource::Fixed, 64},
+    {Type::BankPrices, "BANK_PRICES", kBankService, LimitSource::Fixed, 64u << 10},
+    {Type::BankQuoteRequest, "BANK_QUOTE_REQUEST", kBankService, LimitSource::Fixed, 256},
+    {Type::BankQuote, "BANK_QUOTE", kBankService, LimitSource::Fixed, 64u << 10},
+    {Type::BankFxOrder, "BANK_FX_ORDER", kBankService, LimitSource::Fixed, 64u << 10},
+    {Type::BankOrderAck, "BANK_ORDER_ACK", kBankService, LimitSource::Fixed, 64u << 10},
+    {Type::BankOrderStatusRequest, "BANK_ORDER_STATUS_REQUEST", kBankService, LimitSource::Fixed, 64},
+    {Type::BankOrderStatus, "BANK_ORDER_STATUS", kBankService, LimitSource::Fixed, 64u << 10},
+    {Type::BankRefused, "BANK_REFUSED", kBankService, LimitSource::Fixed, 1024},
 };
 
 std::uint32_t clamp32(u128 v) { return v > 0xffffffffu ? 0xffffffffu : static_cast<std::uint32_t>(v); }
@@ -471,6 +482,10 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
     case Type::ValidatorsRequest: case Type::QueryStatusRequest: case Type::QueryAnswer: case Type::QueryRefused:
     case Type::NotesRequest: case Type::BanksRequest: case Type::RingsRequest:
         return fail("a local query message (decoded by query.hpp)");  // T1a: never a wire::Message
+    case Type::BankHelloRequest: case Type::BankHello: case Type::BankPricesRequest: case Type::BankPrices:
+    case Type::BankQuoteRequest: case Type::BankQuote: case Type::BankFxOrder: case Type::BankOrderAck:
+    case Type::BankOrderStatusRequest: case Type::BankOrderStatus: case Type::BankRefused:
+        return fail("a bank protocol message (decoded by bank_protocol.hpp)");
     }
     return fail("unknown type");
 }
@@ -500,7 +515,7 @@ const TypeInfo* typeInfo(std::uint8_t type) {
 }
 
 Context makeContext(const std::string& network_id, std::uint8_t side, const ParameterValues& values) {
-    if (side != kValidatorLink && side != kPublicPort && side != kBlockFiles && side != kLocalQuery)
+    if (side != kValidatorLink && side != kPublicPort && side != kBlockFiles && side != kLocalQuery && side != kBankService)
         throw std::invalid_argument("wire: a context is for exactly one side");
     Context c;
     c.network_id = network_id;

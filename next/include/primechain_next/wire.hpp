@@ -81,8 +81,22 @@ enum class Type : std::uint8_t {
     NotesRequest = 65,  // M2: the open notes of an address, or one note
     BanksRequest = 66,  // M3: the banks, an address's deposits and redemptions
     RingsRequest = 67,  // T4: the open rings (number, D, payee, mined up to)
+    // The bank protocol, phase 1 (bank_protocol.hpp; reference-bank.md): a bank's own service, side kBankService
+    // only. Not wire::Message alternatives: bank_protocol.hpp encodes and decodes their bodies.
+    BankHelloRequest = 80,
+    BankHello = 81,
+    BankPricesRequest = 82,
+    BankPrices = 83,
+    BankQuoteRequest = 84,
+    BankQuote = 85,
+    BankFxOrder = 86,
+    BankOrderAck = 87,
+    BankOrderStatusRequest = 88,
+    BankOrderStatus = 89,
+    BankRefused = 90,
 };
 constexpr std::uint8_t kFirstQueryType = 53, kLastQueryType = 67;
+constexpr std::uint8_t kFirstBankType = 80, kLastBankType = 90;
 
 // Where a type is accepted (rule 7), as a bit set. A frame of a type not allowed on the side it
 // arrived on is refused from its header.
@@ -91,6 +105,7 @@ enum Side : std::uint8_t {
     kPublicPort = 2,     // port 9339: miners, wallets, anyone
     kBlockFiles = 4,     // port 9341: block files (catch-up by height)
     kLocalQuery = 8,     // T1a: a follower's query socket, <data_dir>/query.sock (local only, rule 7)
+    kBankService = 16,   // a bank's own service (the endpoint in its bank record): never a validator's port
 };
 
 // Where a type's body limit comes from (D20: protocol parameters, by number in

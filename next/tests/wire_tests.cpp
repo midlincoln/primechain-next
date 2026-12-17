@@ -2,7 +2,9 @@
 // Usage: primechain-next-wire-tests unit | refusals | alloc | fuzz [seconds] | seeds DIR
 //
 // Links the shared library only (A3.2 rule 3): nothing here needs the validator's engine.
+#include "primechain_next/bank_protocol.hpp"
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/wire.hpp"
 
@@ -620,13 +622,17 @@ void unitTest() {
     std::map<std::uint8_t, int> numbers;
     for (const auto& t : typeTable()) {
         require(++numbers[static_cast<std::uint8_t>(t.type)] == 1, std::string("type number unique: ") + t.name);
-        require(t.sides != 0 && (t.sides & ~(kValidatorLink | kPublicPort | kBlockFiles | kLocalQuery)) == 0, std::string("sides: ") + t.name);
+        require(t.sides != 0 && (t.sides & ~(kValidatorLink | kPublicPort | kBlockFiles | kLocalQuery | kBankService)) == 0, std::string("sides: ") + t.name);
+        // The bank protocol's types (80-90) are on the bank side only, and no other type is.
+        const bool bank = static_cast<std::uint8_t>(t.type) >= kFirstBankType && static_cast<std::uint8_t>(t.type) <= kLastBankType;
+        require(bank == (t.sides == kBankService) && (bank || !(t.sides & kBankService)), std::string("bank side only: ") + t.name);
         // T1a: the query socket's types (53-64) are local only, and on no other side (index_tests `codec`).
         const bool local = static_cast<std::uint8_t>(t.type) >= kFirstQueryType && static_cast<std::uint8_t>(t.type) <= kLastQueryType;
         require(local == ((t.sides & kLocalQuery) != 0) && (!local || t.sides == kLocalQuery), std::string("local only: ") + t.name);
     }
-    require(typeTable().size() == std::variant_size_v<Message> + static_cast<std::size_t>(kLastQueryType - kFirstQueryType + 1),
-            "one table entry per message type (and per query-socket type)");
+    require(typeTable().size() == std::variant_size_v<Message> + static_cast<std::size_t>(kLastQueryType - kFirstQueryType + 1) +
+                                      static_cast<std::size_t>(kLastBankType - kFirstBankType + 1),
+            "one table entry per message type (and per query-socket and bank-protocol type)");
     // Rule 7: consensus messages only on validator links; submissions on the public port.
     for (Type t : {Type::Proposal, Type::Vote, Type::Decision, Type::SyncRequest})
         require(typeInfo(static_cast<std::uint8_t>(t))->sides == kValidatorLink, "consensus on validator links only");
@@ -707,7 +713,7 @@ void unitTest() {
             o.message);
     }
     for (const auto& t : typeTable())
-        if (t.sides != kLocalQuery) require(seen[t.type] > 0, std::string("a sample of every type: ") + t.name);
+        if (t.sides != kLocalQuery && t.sides != kBankService) require(seen[t.type] > 0, std::string("a sample of every type: ") + t.name);
 
     // Big but legal: a RING_WORK just under parameter 34 passes on the public port; one over it is
     // refused by its sender and, from the header alone, by its receiver.
@@ -1391,6 +1397,76 @@ void writeSeeds(const std::string& dir) {
 
 }  // namespace
 
+// ---------------------------------------------------------------- the bank protocol (bank_protocol.hpp)
+
+void bankTest() {
+    namespace bp = primechain::next::bankproto;
+    const Key service = newKey(), other = newKey();
+    require(addressOfKey(service.pair.public_key) == service.address, "the service key's address");
+    Hash256 bank{};
+    bank[0] = 7;
+    bp::FxQuote q{kNetwork, bank, kFxBtc, kFxCustomerBuys, Amount(50'500'000), Amount(100'000), 120, service.address, service.pair.public_key, {}};
+    q.signature = sign(service, bp::quotePayload(q));
+    bp::Hello hello{kNetwork, bank, service.pair.public_key, bp::kProtocolVersion, {"prices", "quote"}, 100, {}, {}};
+    hello.challenge[3] = 9;
+    hello.signature = sign(service, bp::signingPayload(hello));
+    bp::Prices prices{kNetwork, bank, 100, 140, {{kFxBtc, Amount(49'500'000'000), Amount(50'500'000'000), Amount(1'000'000), Amount(500'000)}}, {}};
+    prices.signature = sign(service, bp::signingPayload(prices));
+    bp::OrderAck ack{kNetwork, bank, {}, bp::quoteId(q), "tb1qexampledepositaddress", Amount(100'000), 130, {}};
+    ack.order[1] = 1;
+    ack.signature = sign(service, bp::signingPayload(ack));
+    bp::OrderStatus status{kNetwork, bank, ack.order, "paid", "f00d", {}, 131, {}};
+    status.signature = sign(service, bp::signingPayload(status));
+    const std::vector<bp::Message> all = {bp::HelloRequest{hello.challenge}, hello, bp::PricesRequest{}, prices,
+                                          bp::QuoteRequest{kFxBtc, kFxCustomerBuys, Amount{}, Amount(100'000)}, bp::QuoteAnswer{q},
+                                          bp::FxOrder{bp::encodeQuote(q), "pcpq1_customer", "tb1qcustomer"}, ack,
+                                          bp::OrderStatusRequest{ack.order}, status, bp::Refused{84, "the bank does not sell BTC now"}};
+    const Context bankc = makeContext(kNetwork, kBankService, params()), pub = makeContext(kNetwork, kPublicPort, params());
+    const Context val = makeContext(kNetwork, kValidatorLink, params());
+    for (const auto& m : all) {
+        Bytes f;
+        std::string error;
+        require(bp::frame(m, kNetwork, f, error), "bank frame: " + error);
+        Header h;
+        require(checkHeader(f.data(), bankc, h) == Refusal::None, "a bank frame on the bank side");
+        require(checkHeader(f.data(), pub, h) == Refusal::WrongSide && checkHeader(f.data(), val, h) == Refusal::WrongSide,
+                "never on a validator's ports");
+        bp::Message back;
+        require(bp::decodeBody(bp::typeOf(m), Bytes(f.begin() + kHeaderBytes, f.end()), back, error) && back == m,
+                "bank message round trip: " + error);
+        Bytes longer(f.begin() + kHeaderBytes, f.end());
+        longer.push_back(0);
+        require(!bp::decodeBody(bp::typeOf(m), longer, back, error), "trailing bytes refused");
+    }
+    // Signatures: each signed answer verifies with the service key, and fails after a change or with another key.
+    require(verifyWithKey(service.pair.public_key, bp::signingPayload(hello), hello.signature) &&
+                verifyWithKey(service.pair.public_key, bp::signingPayload(prices), prices.signature) &&
+                verifyWithKey(service.pair.public_key, bp::signingPayload(ack), ack.signature) &&
+                verifyWithKey(service.pair.public_key, bp::signingPayload(status), status.signature),
+            "signed answers verify");
+    auto changed = prices;
+    changed.lines[0].bank_sells = Amount(40'000'000'000);
+    require(!verifyWithKey(service.pair.public_key, bp::signingPayload(changed), changed.signature), "a changed price fails");
+    require(!verifyWithKey(other.pair.public_key, bp::signingPayload(hello), hello.signature), "another key fails");
+    auto wrong_challenge = hello;
+    wrong_challenge.challenge[3] = 10;
+    require(!verifyWithKey(service.pair.public_key, bp::signingPayload(wrong_challenge), hello.signature), "a replayed hello fails");
+    // A quote: decoding checks its signature; its ID is the hash of its encoding.
+    bp::FxQuote back;
+    std::string error;
+    require(bp::decodeQuote(bp::encodeQuote(q), back, error) && back == q && bp::quoteId(back) == sha3(bp::encodeQuote(q)), "quote: " + error);
+    auto forged = q;
+    forged.primes = Amount(1);
+    require(!bp::decodeQuote(bp::encodeQuote(forged), back, error), "a forged quote is refused");
+    forged = q;
+    forged.signer = other.address;
+    forged.key = other.pair.public_key;
+    forged.signature = sign(other, bp::quotePayload(forged));
+    require(bp::decodeQuote(bp::encodeQuote(forged), back, error) && back.key != service.pair.public_key,
+            "a quote signed by another key decodes, but names that key (the wallet checks it against the record)");
+    std::cout << "bank protocol: PASS (" << all.size() << " message types round trip; signatures, replays, forgeries, sides)\n";
+}
+
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     const std::uint64_t arg = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 0;
@@ -1400,6 +1476,7 @@ int main(int argc, char** argv) {
         else if (mode == "alloc") allocTest();
         else if (mode == "fuzz") fuzzTest(arg ? arg : 60);
         else if (mode == "seeds" && argc > 2) writeSeeds(argv[2]);
+        else if (mode == "bank") bankTest();
         else {
             std::cerr << "usage: primechain-next-wire-tests unit|refusals|alloc|fuzz [seconds] | seeds DIR\n";
             return 2;
