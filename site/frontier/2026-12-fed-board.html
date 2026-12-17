@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The board of the algebraic Fed · PrimeChain Frontier</title>
+<meta name="description" content="Who can change the rules of a chain made of primes? On PrimeChain Next it is a board of validators, one vote each. Who sits on it, how a vote works, the votes we have taken, and what is on the table.">
+<link rel="canonical" href="https://primechainlabs.com/frontier/2026-12-fed-board.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="PrimeChain Labs">
+<meta property="og:title" content="The board of the algebraic Fed">
+<meta property="og:description" content="Who can change the rules of a chain made of primes? On PrimeChain Next it is a board of validators, one vote each. Who sits on it, how a vote works, the votes we have taken, and what is on the table.">
+<meta property="og:url" content="https://primechainlabs.com/frontier/2026-12-fed-board.html">
+<meta property="og:image" content="https://primechainlabs.com/frontier/img/fed-board.png">
+<meta property="og:image:width" content="1536">
+<meta property="og:image:height" content="1024">
+<meta property="og:image:alt" content="A round green table engraved with the primes 2 to 89. Three lit red seats are taken, six empty seats wait. On the table lie stacks of prime-numbered coins and a ballot: parameter 83, 1,000 P to 30 P, two of three boxes ticked.">
+<meta property="article:published_time" content="2026-12-17">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="../index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="../main-chain.html">Main chain</a>
+    <a href="../rings.html">Rings</a>
+    <a href="../fed.html">Money &amp; Fed</a>
+    <a href="../monetary-policy.html">Monetary policy</a>
+    <a href="../lending.html">Lending</a>
+    <a href="../banks.html">Banks</a>
+    <a href="../cash-fx.html">Cash &amp; FX</a>
+    <a href="../security.html">Security</a>
+    <a href="../software.html">Software</a>
+    <a href="../status.html">Status</a>
+    <a class="here" href="../frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<p><a href="index.html">&larr; PrimeChain Frontier</a></p>
+<p><img src="img/fed-board.svg" width="1536" height="1024" alt="A round green table engraved with the primes 2 to 89. Three lit red seats are taken, six empty seats wait. On the table lie stacks of prime-numbered coins and a ballot: parameter 83, 1,000 P to 30 P, two of three boxes ticked."></p>
+<h1>The board of the algebraic Fed</h1>
+<p class="lead">Every currency has somebody who can change its rules. For the dollar it is the Federal
+Reserve. For bitcoin, in practice, nobody. On PrimeChain Next it is a small board that votes in public,
+one vote per member, and every vote is written into the chain. This is who sits on it, how it votes,
+and what is on its table.</p>
+<p><em>PrimeChain Frontier, 17 December 2026</em></p>
+
+<h2>Why a chain needs a board</h2>
+<p>Bitcoin fixed its money supply in advance: 50 coins per block at the start, halved every four years.
+We cannot do that. Our blocks are made of prime numbers, the gaps between primes grow, and the cost of
+proving them changes with hardware. A schedule written today would be wrong in fifty years. In
+<a href="2026-12-two-hundred-years.html">Two hundred years of money</a> we simulated two centuries to
+see which numbers would have to move. Some do.</p>
+<p>If numbers have to move, someone has to move them. We would rather say exactly who, and how, than
+pretend nobody does.</p>
+
+<h2>Who sits on the board</h2>
+<p>The board is the chain's validators: the servers that put transactions in order and sign every
+block. Each validator has one vote. Holding coins gives no vote at all. That is a deliberate break with
+the token-voting systems where whoever holds the most coins decides.</p>
+<p>Today there are three seats, and all three are run by us. A board of three run by one company is not
+independent, and we will not call it that. It is a testnet. New members join by a vote of the
+existing ones, after the newcomer signs that it is ready with both of its keys. A member can also be
+voted out. The aim is a board of independent validators. Before the testnet opens to the public, we
+still have to design how their keys are kept apart, how misconduct is punished, and how a lost
+validator is recovered.</p>
+
+<h2>How a vote works</h2>
+<p>A proposal is a small signed message. For a change of a number it names the number, its value now,
+and the new value: "parameter 83: 1,000 P &rarr; 30 P". If the value has moved by the time the votes are
+counted, the proposal is stale and fails. It also carries:</p>
+<ul>
+<li>a sequence number, used only once, so an old proposal cannot be replayed;</li>
+<li>a deadline, after which uncast votes no longer count;</li>
+<li>a fingerprint of the board that is voting, so a proposal written for one board cannot be passed by another.</li>
+</ul>
+<p>Votes travel and are recorded like any other transaction. A proposal passes when two thirds of the
+board, rounded up, have signed it: two of three today, seven of ten later. It then waits out a notice
+period and takes effect from a fixed block height. Nothing is retroactive. A block is paid by the numbers
+in force at its own height, and a ring keeps the terms it opened with.</p>
+<p>Every number also has hard limits written into the software. A vote that breaks one is refused,
+however many members sign it. Moving a limit is a software upgrade, not a vote.</p>
+<p>The board can vote on five things: change numbers, add a member, remove a member, pause a ring,
+and an emergency pause. An emergency pause stops a ring at once, from the next block. It must
+point to a public fault report, and lifting it takes the ordinary notice.</p>
+
+<h2>The votes we have taken</h2>
+<p>We have taken two real votes so far, both in drills:</p>
+<ul>
+<li><strong>15 December, testnet 3.</strong> Our test founders could not open a bank. The minimum capital
+was 1,000 P, but a bank transaction could carry only about 32 P in small mined coins. Two validators
+voted the minimum down to 30 P, and the drill went on. The real fix came later, in code. That story
+is in <a href="2026-12-two-banks.html">Two banks and a missed payment</a>.</li>
+<li><strong>17 December, testnet 4.</strong> To see what happens when a bank does not repay the Fed, we
+needed a loan to fall due during the drill, not in a month. Two validators voted the longest Fed loan from
+345,600 blocks down to 1,000. After the default had played out, a second vote put it back. The chain
+collected the debt by itself, as designed.</li>
+</ul>
+<p>Both were votes of convenience on a testnet. They also showed that the board can act, that its votes
+can be undone, and that each step is visible to anyone who reads the chain.</p>
+
+<h2>What is on the table</h2>
+<p>The chain has 77 numbers that can be voted on today. Most of them are engineering: message sizes,
+timeouts, connection limits. A few of them are money.</p>
+<table>
+<tr><th>Number</th><th>Today</th><th>Status</th></tr>
+<tr><td>Main reward per prime</td><td>1 P</td><td>live</td></tr>
+<tr><td>Value of a new ring prime</td><td>0.1 P</td><td>live</td></tr>
+<tr><td>Share paid for primes older than a ring</td><td>10%</td><td>live</td></tr>
+<tr><td>New rings per epoch (&kappa;)</td><td>100, a placeholder</td><td>the real value is open</td></tr>
+<tr><td>Fed tax on new money</td><td>5%, never above 10%</td><td>decided, not yet in code</td></tr>
+<tr><td>Pay for validators per epoch</td><td>not set</td><td>designed</td></tr>
+<tr><td>Minimum capital of a bank</td><td>1,000 P</td><td>live</td></tr>
+<tr><td>Reserve on sight deposits</td><td>10%</td><td>live</td></tr>
+<tr><td>Fed discount rate</td><td>interbank rate + 2%, at least 5% a year</td><td>live</td></tr>
+<tr><td>Haircut on another bank's notes</td><td>20%</td><td>live</td></tr>
+<tr><td>Longest Fed loan</td><td>345,600 blocks</td><td>live</td></tr>
+<tr><td>Liquidity, funding and concentration limits for banks</td><td>none yet</td><td>open</td></tr>
+</table>
+
+<h2>Why "algebraic"</h2>
+<p>The fourth row is the unusual one. Besides the main chain, miners open <a href="../rings.html">rings</a>:
+number fields where primes split into new primes. Every ring that opens creates new money, and that money
+goes as income to the people who already hold the primes it grew from. So the number of rings the board
+lets open, &kappa;, is a money lever made of algebra.</p>
+<p>It also works the opposite way to a central bank. When the Fed eases, it makes credit cheaper. When
+our board lets more rings open, existing holdings earn more, so lending rates go up. We think that has to
+be understood before anyone sets &kappa; for real, so for now it is a placeholder. In our own model, ten
+rings a year gives supply growth of about 19% in year eleven. That is a model, not a forecast.</p>
+
+<h2>What the board may not do</h2>
+<p>A board that votes on money needs limits, and especially one that will one day vote on its own pay.
+The design has these:</p>
+<ul>
+<li>The Fed fund has no key and cannot create money. It lends only what it holds.</li>
+<li>Money numbers will need a longer notice: we propose about a week instead of 100 blocks. One vote
+will be able to move a reward by at most 25%.</li>
+<li>Every money vote names the goal it serves: miners keep mining, validators keep running, and money
+holds its value predictably. A vote that mainly benefits validators must say why it serves those goals.</li>
+<li>Validators are paid a fixed salary, only for blocks they actually signed, and all pay together stays
+under half of the fund's income.</li>
+</ul>
+<p>To be plain about it: the longer notice, the step limit and the pay rules are designed but not yet
+built. Today every vote waits the same 100 blocks, about five minutes on our testnet. That is fine
+for drills. It is not fine for real money, and we will build these limits before it is.</p>
+
+<h2>How it compares</h2>
+<p>The US Federal Open Market Committee has twelve voting members and holds eight scheduled meetings a
+year. Its decisions are announced, and its minutes come three weeks later. Bitcoin has no board, so a change
+to its money would need the whole network to agree on new software. In token-voting systems, whoever
+holds the most coins carries the vote. Our board sits between these: small and named, one vote per
+seat, no vote for money, limits it cannot cross, and every ballot on the chain.</p>
+<p>The full list of numbers, with their limits and status, is in
+<a href="https://github.com/midlincoln/primechain-next/blob/main/docs/protocol-parameters.md">protocol-parameters.md</a>.
+The Fed itself is described on our <a href="../fed.html">Money &amp; Fed</a> page.</p>
+<p><em>PrimeChain Next is in testnet. Testnet coins have no value. The code is open:
+<a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>.</em></p>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>
