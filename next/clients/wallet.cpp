@@ -137,7 +137,7 @@ int usage() {
                  "  fx-status --network ID --query PATH --bank ID --order ID   the order's state, signed by the bank\n"
                  "  fx-quote --network ID --key OPS --bank ID --currency BTC|USDT --side buy|sell --primes X --amount N\n"
                  "           --until HEIGHT --out FILE        (the bank) sign a quote; --amount in whole coins (0.0002 = 20,000 sat)\n"
-                 "  fx-buy --network ID --connect HOST:PORT --query PATH --key FILE --quote FILE [--yes]\n"
+                 "  fx-buy --network ID --connect HOST:PORT --query PATH --key FILE --quote FILE [--receive-address ADDR] [--out FILE] [--yes]\n"
                  "                                        (customer) lock the quoted primes; the bank pays the currency\n"
                  "  fx-pay --network ID --connect HOST:PORT --key OPS --quote FILE --to ADDR --other-tx TXID [--order ID] [--yes]\n"
                  "                                        (the bank) pay primes for currency the customer sent (TXID); the\n"
@@ -223,7 +223,6 @@ int balance() {
         if (!a) { std::cerr << "balance: " << error << "\n"; return 2; }
         if (i) std::cout << "\n";
         print(*a);
-        if (!flag("all")) continue;
         std::size_t n = 0;
         const Amount t = mainTotal(*a, n);
         grand = *grand.add(t);
@@ -1643,7 +1642,9 @@ using bankproto::encodeQuote;
 using bankproto::quoteId;
 
 bool readQuote(const std::string& file, FxQuote& q, std::string& error) {
+    if (file.empty()) { error = "needs --quote FILE (the file fx-request wrote)"; return false; }
     std::ifstream f(file);
+    if (!f) { error = file + ": cannot read the quote file"; return false; }
     std::string text;
     std::getline(f, text);
     Bytes raw;
@@ -2640,7 +2641,7 @@ int fxRequest() {
     if (!f.flush()) { std::cerr << "fx-request: cannot write " << opt("out") << "\n"; return 1; }
     std::cout << "quote " << hex(quoteId(*q)) << ": you " << (q->side == kFxCustomerBuys ? "buy " : "sell ") << coinText(q->other, q->currency)
               << " " << fxCurrencyName(q->currency) << " for " << primeText(q->primes) << " P, valid to height " << q->until << "\n"
-              << (q->side == kFxCustomerBuys ? "  to accept: fx-buy --quote " + opt("out") + " (locks the primes until the bank pays)\n"
+              << (q->side == kFxCustomerBuys ? "  to accept: fx-buy --quote " + opt("out") + " --receive-address YOUR_ADDRESS (the bank sends there; your primes stay locked until it does)\n"
                                              : std::string("  to accept: fx-order (the bank gives you an address to pay)\n"));
     return 0;
 }
@@ -2670,8 +2671,8 @@ int fxOrder() {
     bankproto::Message m;
     if (!bankAsk(s, bankproto::FxOrder{encodeQuote(q), to, opt("refund-address")}, m, error)) { std::cerr << "fx-order: " << error << "\n"; return 1; }
     const auto* a = std::get_if<bankproto::OrderAck>(&m);
-    if (!a || a->bank != s.bank || a->network != opt("network") || a->quote != quoteId(q) ||
-        !verifyWithKey(s.service_key, bankproto::signingPayload(*a), a->signature)) {
+    if (!a || a->bank != s.bank || a->network != opt("network") || a->quote != quoteId(q) || a->customer != to ||
+        a->other_address != opt("refund-address") || !verifyWithKey(s.service_key, bankproto::signingPayload(*a), a->signature)) {
         std::cerr << "fx-order: the answer is not this bank's signed acknowledgement of the order\n";
         return 1;
     }
@@ -2702,8 +2703,8 @@ int fxStatus() {
         return 1;
     }
     std::cout << "order " << hex(st->order) << ": " << st->state << " (height " << st->height << ")\n";
-    if (!st->other_tx.empty()) std::cout << "  your payment: " << st->other_tx << "\n";
-    if (st->prime_tx != Hash256{}) std::cout << "  the bank's payment on our chain: " << hex(st->prime_tx) << "\n";
+    if (!st->other_tx.empty()) std::cout << "  on the other chain: " << st->other_tx << "\n";
+    if (st->prime_tx != Hash256{}) std::cout << "  on our chain: " << hex(st->prime_tx) << "\n";
     return 0;
 }
 
@@ -2776,6 +2777,36 @@ int fxCommand(const std::string& what) {
             bool ops = !ans->banks.front().service_key.empty() && addressOfKey(ans->banks.front().service_key) == q.signer;
             for (const auto& r : ans->banks.front().roles) ops |= r.role == BankRole::Operations && r.address == q.signer;
             if (!ops) { std::cerr << what << ": the quote is not signed by this bank's service key or an operations address\n"; return 1; }
+            // Reference bank step 4 (agreed 2026-12-18): a quote of the bank's service is ordered first. The order
+            // names where the bank sends the coins; its signed receipt is the customer's evidence. Then the lock.
+            const Bytes& service_key = ans->banks.front().service_key;
+            if (!service_key.empty() && addressOfKey(service_key) == q.signer) {
+                const std::string receive = opt("receive-address");
+                if (receive.empty()) {
+                    std::cerr << what << ": needs --receive-address ADDR: your " << fxCurrencyName(q.currency)
+                              << " address, where the bank sends the coins\n";
+                    return 64;
+                }
+                BankSession s;
+                g["bank"] = hex(q.bank);
+                if (!openBank(s, error)) { std::cerr << what << ": " << error << "\n"; return 2; }
+                bankproto::Message m;
+                if (!bankAsk(s, bankproto::FxOrder{encodeQuote(q), me, receive}, m, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
+                const auto* ack = std::get_if<bankproto::OrderAck>(&m);
+                if (!ack || ack->bank != s.bank || ack->network != opt("network") || ack->quote != quoteId(q) || ack->customer != me ||
+                    ack->other_address != receive || ack->amount != q.other ||
+                    !verifyWithKey(s.service_key, bankproto::signingPayload(*ack), ack->signature)) {
+                    std::cerr << what << ": the answer is not this bank's signed acknowledgement of the order\n";
+                    return 1;
+                }
+                if (!opt("out").empty()) {  // the signed receipt: the customer's evidence if the bank does not send
+                    std::ofstream f(opt("out"), std::ios::trunc);
+                    f << hex(bankproto::encodeBody(*ack)) << "\n";
+                }
+                std::cout << "order " << hex(ack->order) << ": the bank sends " << coinText(ack->amount, q.currency) << " "
+                          << fxCurrencyName(q.currency) << " to " << receive << " once your primes are locked (by height "
+                          << ack->until << ")\n  follow it: fx-status --bank " << hex(q.bank) << " --order " << hex(ack->order) << "\n";
+            }
         }
         b.kind = BankKind::FxTrade;
         b.bank = q.bank;
@@ -2848,7 +2879,8 @@ int fxOrders() {
             const auto& [id, l] = a->fx_locks[i];
             std::cout << (i ? "," : "") << "{\"id\":\"" << hex(id) << "\",\"customer\":\"" << l.customer << "\",\"currency\":\""
                       << fxCurrencyName(l.currency) << "\",\"amount\":\"" << coinText(l.other_amount, l.currency) << "\",\"primes\":\""
-                      << primeText(moneyTotal(l.money)) << "\",\"stage\":\"" << stage(l) << "\",\"due\":" << l.due << "}";
+                      << primeText(moneyTotal(l.money)) << "\",\"stage\":\"" << stage(l) << "\",\"due\":" << l.due
+                      << ",\"deadline\":" << l.deadline << ",\"quote\":\"" << hex(l.quote) << "\"}";
         }
         std::cout << "]}\n";
         return 0;

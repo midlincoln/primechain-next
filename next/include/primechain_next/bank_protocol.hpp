@@ -88,9 +88,11 @@ struct OrderAck {
     Hash256 bank{};
     Hash256 order{};
     Hash256 quote{};
+    Address customer;           // the customer's prime address (sells: paid there; buys: the lock's signer)
+    std::string other_address;  // the customer's address on the other chain (buys: the bank sends there; sells: refunds)
     std::string deposit;        // customer sells: where to pay on the other chain; buys: empty
-    Amount amount;              // the exact amount to pay there, in the smallest unit
-    std::uint64_t until{0};     // the order expires after this height
+    Amount amount;              // sells: the exact amount to pay there; buys: what the bank sends; in the smallest unit
+    std::uint64_t until{0};     // sells: pay by this height; buys: the lock must be in a block by this height
     Bytes signature;
     bool operator==(const OrderAck&) const = default;
 };

@@ -147,7 +147,7 @@ The explorer shows one note with `note ID` and lists notes in `block H --full`.
 | `fx-request --bank ID --currency BTC\|USDT --side buy\|sell (--primes X \| --amount N) --out FILE` | (follower) a quote signed by the bank's service key, kept in FILE for `fx-buy` |
 | `fx-order --quote FILE (--to ADDR \| --key FILE) --refund-address ADDR [--out FILE]` | (follower) sell to the bank: where to pay, the exact amount and the deadline, signed by the bank |
 | `fx-status --bank ID --order ID` | (follower) the order's state, signed by the bank |
-| `fx-buy --query PATH --quote FILE` | (customer) checks the quote is signed by an operations address of the bank, then locks the quoted primes; the bank pays the currency and fills |
+| `fx-buy --query PATH --quote FILE [--receive-address ADDR] [--out FILE]` | (customer) checks the quote is signed by the bank's service key or an operations address; a service quote is ordered first with the address where the bank sends the coins (the signed receipt kept with `--out`), then the quoted primes are locked; the bank sends the currency and fills, or refunds |
 | `fx-pay --quote FILE --to ADDR --other-tx TXID [--order ID]` | (operations key) pay primes for currency the customer sent; names the amount, and the chain takes the primes from the operations addresses (2026-12-17); `--order`: the desk's order deadline held the price |
 | `fx-fill --bank ID --trade ID --other-tx TXID`, `fx-refund --bank ID --trade ID` | (operations key) fill or refund a locked trade |
 | `fx-dispute --quote FILE [--trade ID \| --other-tx TXID]` | (customer) dispute a filled trade, or a payment the bank never answered |

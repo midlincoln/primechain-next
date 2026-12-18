@@ -295,7 +295,8 @@ struct Server {
             if (!bp::decodeQuote(r->quote, q, error)) return refuse(error);
             if (q.network != cfg.network || q.bank != cfg.bank || q.signer != service_address) return refuse("not a quote of this bank's service");
             if (q.until < currentHeight()) return refuse("the quote expired at height " + std::to_string(q.until));
-            if (r->customer.empty() || r->other_address.empty()) return refuse("an order names the customer's addresses");
+            if (r->customer.empty() || r->other_address.empty() || r->other_address.size() > bp::kMaxOtherAddress)
+                return refuse("an order names the customer's addresses");
             if (!desk({{"op", "order"}, {"quote_id", hex(bp::quoteId(q))}, {"customer", r->customer}, {"other_address", r->other_address},
                        {"height", std::to_string(currentHeight())}},
                       d, error))
@@ -304,6 +305,8 @@ struct Server {
             ack.network = cfg.network;
             ack.bank = cfg.bank;
             ack.quote = bp::quoteId(q);
+            ack.customer = r->customer;
+            ack.other_address = r->other_address;
             Bytes order;
             if (!unhex(d["order"], order) || order.size() != 32 || !rawAmount(d["amount"], ack.amount) || !number(d["until"], ack.until) ||
                 d["deposit"].size() > bp::kMaxOtherAddress)

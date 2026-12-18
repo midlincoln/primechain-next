@@ -17,6 +17,7 @@ import hmac
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -131,6 +132,8 @@ def varint(n):
 def bech32_decode(addr):
     addr = addr.lower()
     hrp, _, data = addr.rpartition("1")
+    if not hrp or len(data) < 8 or any(c not in b.CHARSET for c in data):
+        raise ValueError(f"not a Bitcoin address: {addr}")
     vals = [b.CHARSET.index(c) for c in data]
     hrpx = [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp]
     if b._polymod(hrpx + vals) != 1:
@@ -160,8 +163,9 @@ def bip143_sighash(version, ins, outs, locktime, i, script_code, amount):
     return dsha(pre)
 
 
-def btc_tx(priv, utxos, to, amount, feerate):
-    """utxos: [(txid, vout, value)]; returns (raw hex, fee). All inputs are ours (P2WPKH)."""
+def btc_tx(priv, utxos, to, amount, feerate, rbf=True):
+    """utxos: [(txid, vout, value)]; returns (raw hex, fee, the inputs spent). All inputs are ours (P2WPKH).
+    rbf=False: the transaction does not signal replacement (the bank's sends: a later one never replaces it)."""
     pub = b._compress(b._mul(priv))
     h160 = hashlib.new("ripemd160", hashlib.sha256(pub).digest()).digest()
     mine = b"\x00\x14" + h160
@@ -179,7 +183,7 @@ def btc_tx(priv, utxos, to, amount, feerate):
     outs = [(amount, script_for(to))] + ([(change, mine)] if change >= 546 else [])
     if change < 546:
         fee += change
-    ins = [(t, v, val, 0xFFFFFFFD) for t, v, val in chosen]
+    ins = [(t, v, val, 0xFFFFFFFD if rbf else 0xFFFFFFFE) for t, v, val in chosen]
     wit = b""
     for i, (_, _, val, _) in enumerate(ins):
         r, s, _ = sign(priv, bip143_sighash(2, ins, outs, 0, i, script_code, val))
@@ -189,7 +193,7 @@ def btc_tx(priv, utxos, to, amount, feerate):
            + b"".join(bytes.fromhex(t)[::-1] + v.to_bytes(4, "little") + b"\x00" + seq.to_bytes(4, "little") for t, v, _, seq in ins)
            + varint(len(outs)) + b"".join(val.to_bytes(8, "little") + varint(len(sc)) + sc for val, sc in outs)
            + wit + b"\x00\x00\x00\x00")
-    return raw.hex(), fee
+    return raw.hex(), fee, [(t, v) for t, v, _ in chosen]
 
 
 # ---------------------------------------------------------------- Tron
@@ -211,9 +215,12 @@ def tron_address(priv):
 
 
 def tron_hex(addr):
-    raw = b.b58decode_check(addr)
+    try:
+        raw = b.b58decode_check(addr)
+    except ValueError:
+        raw = b""
     if len(raw) != 21 or raw[0] != 0x41:
-        raise ValueError("not a Tron address")
+        raise ValueError(f"not a Tron address: {addr}")
     return raw
 
 
@@ -247,61 +254,120 @@ def amount_units(text, decimals):
 
 
 def cmd_balance(bk, tk):
-    a = btc_address(bk)
-    utxos = http(f"{SIGNET}/address/{a}/utxo")
-    conf = sum(u["value"] for u in utxos if u["status"]["confirmed"])
-    unconf = sum(u["value"] for u in utxos if not u["status"]["confirmed"])
-    print(f"signet BTC  {a}\n  {conf / 1e8:.8f} confirmed" + (f", {unconf / 1e8:.8f} on the way" if unconf else ""))
-    t = tron_address(tk)
-    acct = http(f"{NILE}/v1/accounts/{t}").get("data", [])
-    trx = acct[0].get("balance", 0) if acct else 0
-    usdt = 0
-    for tok in (acct[0].get("trc20", []) if acct else []):
-        usdt += int(tok.get(NILE_USDT, 0))
-    print(f"Nile        {t}\n  {trx / 1e6:.6f} TRX (pays fees), {usdt / 1e6:.6f} USDT"
-          + ("" if acct else "\n  (not active yet: a faucet's TRX activates it)"))
+    conf, unconf = btc_balance(bk)
+    print(f"signet BTC  {btc_address(bk)}\n  {conf / 1e8:.8f} confirmed" + (f", {unconf / 1e8:.8f} on the way" if unconf else ""))
+    trx, usdt, active = tron_balance(tk)
+    print(f"Nile        {tron_address(tk)}\n  {trx / 1e6:.6f} TRX (pays fees), {usdt / 1e6:.6f} USDT"
+          + ("" if active else "\n  (not active yet: a faucet's TRX activates it)"))
 
 
-def cmd_btc_send(bk, to, amount_text):
-    amount = amount_units(amount_text, 8)
+def btc_send(priv, to, amount, api=SIGNET, exclude=(), rbf=True):
+    """Send `amount` satoshi; returns (txid, fee, the inputs spent). `exclude`: outpoints already spent by
+    our own transactions the API may not show yet."""
     script_for(to)
-    a = btc_address(bk)
-    utxos = [(u["txid"], u["vout"], u["value"]) for u in http(f"{SIGNET}/address/{a}/utxo")]
+    a = btc_address(priv)
+    utxos = [(u["txid"], u["vout"], u["value"]) for u in http(f"{api}/address/{a}/utxo") if (u["txid"], u["vout"]) not in set(exclude)]
     try:
-        feerate = max(1.0, float(http(f"{SIGNET}/v1/fees/recommended")["halfHourFee"]))
+        feerate = max(1.0, float(http(f"{api}/v1/fees/recommended")["halfHourFee"]))
     except Exception:
         feerate = 2.0
-    raw, fee = btc_tx(bk, utxos, to, amount, feerate)
-    txid = http(f"{SIGNET}/tx", raw.encode(), text=True).strip()
-    print(f"sent {amount / 1e8:.8f} signet BTC to {to} (fee {fee} sat)\n  transaction {txid}\n"
-          f"  see it: https://mempool.space/signet/tx/{txid}")
+    raw, fee, spent = btc_tx(priv, utxos, to, amount, feerate, rbf)
+    txid = http(f"{api}/tx", raw.encode(), text=True).strip()
+    if len(txid) != 64:
+        raise ValueError(f"the network refused the transaction: {txid[:200]}")
+    return txid, fee, spent
 
 
-def cmd_tron_send(tk, to, amount_text):
-    amount = amount_units(amount_text, 6)
-    me = tron_address(tk)
+def btc_balance(priv, api=SIGNET):
+    """(confirmed, unconfirmed) satoshi."""
+    utxos = http(f"{api}/address/{btc_address(priv)}/utxo")
+    return (sum(u["value"] for u in utxos if u["status"]["confirmed"]), sum(u["value"] for u in utxos if not u["status"]["confirmed"]))
+
+
+def btc_tx_state(txid, api=SIGNET):
+    """'final' (confirmed), 'pending' (in the mempool) or 'missing' (the network does not know it)."""
+    try:
+        st = http(f"{api}/tx/{txid}/status")
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 404):
+            return "missing"
+        raise
+    return "final" if st.get("confirmed") else "pending"
+
+
+def _tron_broadcast(priv, tx):
+    txid = hashlib.sha256(bytes.fromhex(tx["raw_data_hex"])).digest()
+    if txid.hex() != tx["txID"]:
+        raise ValueError("the transaction ID does not match its contents; not signing")
+    r, s, rec = sign(priv, txid)
+    tx["signature"] = [r.to_bytes(32, "big").hex() + s.to_bytes(32, "big").hex() + f"{rec + 27:02x}"]
+    return tx
+
+
+def tron_send_usdt(priv, to, amount, api=NILE, contract=NILE_USDT):
+    """Send `amount` micro-USDT; returns the transaction ID."""
+    me = tron_address(priv)
     param = (b"\0" * 12 + tron_hex(to)[1:]).hex() + amount.to_bytes(32, "big").hex()
-    got = http(f"{NILE}/wallet/triggersmartcontract", {
-        "owner_address": me, "contract_address": NILE_USDT, "function_selector": "transfer(address,uint256)",
+    got = http(f"{api}/wallet/triggersmartcontract", {
+        "owner_address": me, "contract_address": contract, "function_selector": "transfer(address,uint256)",
         "parameter": param, "fee_limit": 100_000_000, "call_value": 0, "visible": True})
     tx = got.get("transaction")
     if not got.get("result", {}).get("result") or not tx:
-        sys.exit(f"tron-send: Nile refused to build the transfer: {got}")
-    txid = hashlib.sha256(bytes.fromhex(tx["raw_data_hex"])).digest()
-    if txid.hex() != tx["txID"]:
-        sys.exit("tron-send: the transaction ID does not match its contents; not signing")
-    r, s, rec = sign(tk, txid)
-    tx["signature"] = [r.to_bytes(32, "big").hex() + s.to_bytes(32, "big").hex() + f"{rec + 27:02x}"]
-    res = http(f"{NILE}/wallet/broadcasttransaction", tx)
+        raise ValueError(f"Nile refused to build the transfer: {str(got)[:200]}")
+    return _tron_send(priv, _tron_broadcast(priv, tx), api)
+
+
+def tron_send_trx(priv, to, sun, api=NILE):
+    """Send `sun` (micro-TRX); returns the transaction ID."""
+    tron_hex(to)
+    tx = http(f"{api}/wallet/createtransaction", {"owner_address": tron_address(priv), "to_address": to, "amount": sun, "visible": True})
+    if "raw_data_hex" not in tx:
+        raise ValueError(f"Nile refused to build the transfer: {str(tx)[:200]}")
+    return _tron_send(priv, _tron_broadcast(priv, tx), api)
+
+
+def _tron_send(priv, tx, api):
+    res = http(f"{api}/wallet/broadcasttransaction", tx)
     if not res.get("result"):
         msg = res.get("message", "")
         try:
             msg = bytes.fromhex(msg).decode()
         except ValueError:
             pass
-        sys.exit(f"tron-send: Nile refused it: {res.get('code', '')} {msg}")
-    print(f"sent {amount / 1e6:.6f} USDT to {to}\n  transaction {tx['txID']}\n"
-          f"  see it: https://nile.tronscan.org/#/transaction/{tx['txID']}")
+        raise ValueError(f"Nile refused it: {res.get('code', '')} {msg}")
+    return tx["txID"]
+
+
+def tron_balance(priv, api=NILE, contract=NILE_USDT):
+    """(TRX in sun, USDT in micro-USDT, active)."""
+    acct = http(f"{api}/v1/accounts/{tron_address(priv)}").get("data", [])
+    if not acct:
+        return 0, 0, False
+    usdt = sum(int(tok.get(contract, 0)) for tok in acct[0].get("trc20", []))
+    return acct[0].get("balance", 0), usdt, True
+
+
+def tron_tx_state(txid, api=NILE):
+    """'final' (in a block and succeeded), 'failed' (in a block, reverted), 'pending' (not in a block yet)."""
+    info = http(f"{api}/wallet/gettransactioninfobyid", {"value": txid})
+    if not info or "blockNumber" not in info:
+        return "pending"
+    result = info.get("receipt", {}).get("result", "SUCCESS")
+    return "final" if result == "SUCCESS" and info.get("result") != "FAILED" else "failed"
+
+
+def cmd_btc_send(bk, to, amount_text):
+    amount = amount_units(amount_text, 8)
+    txid, fee, _ = btc_send(bk, to, amount)
+    print(f"sent {amount / 1e8:.8f} signet BTC to {to} (fee {fee} sat)\n  transaction {txid}\n"
+          f"  see it: https://mempool.space/signet/tx/{txid}")
+
+
+def cmd_tron_send(tk, to, amount_text):
+    amount = amount_units(amount_text, 6)
+    txid = tron_send_usdt(tk, to, amount)
+    print(f"sent {amount / 1e6:.6f} USDT to {to}\n  transaction {txid}\n"
+          f"  see it: https://nile.tronscan.org/#/transaction/{txid}")
 
 
 def selftest():
@@ -323,6 +389,17 @@ def selftest():
         hh = hashlib.sha256(str(priv).encode()).digest()
         r, s, rec = sign(priv, hh)
         assert verify(b._mul(priv), hh, r, s) and recover(hh, r, s, rec) == b._mul(priv)
+    for bad in ("THE_ADDRESS_IT_PRINTED", "tb1qnotanaddress", ""):
+        try:
+            script_for(bad)
+            raise AssertionError("accepted " + bad)
+        except ValueError as e:
+            assert "substring" not in str(e)
+    try:
+        tron_hex("TNotATronAddress0")
+        raise AssertionError("accepted a bad Tron address")
+    except ValueError:
+        pass
     assert bech32_decode(b.p2wpkh(b._compress(b._mul(5)), "tb"))[2] == hashlib.new(
         "ripemd160", hashlib.sha256(b._compress(b._mul(5))).digest()).digest()
     print("selftest: keccak, Tron address of key 1, BIP143 sighash, RFC 6979, sign/verify/recover, bech32: PASS")

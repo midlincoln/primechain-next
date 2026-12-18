@@ -125,7 +125,7 @@ Customers: us, Kaito, anyone with faucet coins.
    06aabe90…; user `pcbank` (in group pcnext only for the follower's socket), units `pcbank-desk` and
    `pcbank-server`; operators admin (root) and dealer1; BTC mid 50,000 P, USDT 0.5 P, 2% spread.
 3. **Customer sells** (watch signet and Nile, pay primes).
-4. **Customer buys** (watch locks, send coins, fill, refund).
+4. **Customer buys** (watch locks, send coins, fill, refund): built 2026-12-18, below.
 5. **The drill** above, with outside customers.
 
 ## Step 3: the customer sells (agreed by the founder 2026-12-17, with the limits below)
@@ -150,7 +150,7 @@ shows the order (`ORDER_STATUS`, built).
    the primes are paid once it is **confirmed** (1 Bitcoin confirmation on the testnet; Tron: solidified).
    The wallet's own quote-expiry check gives way to the order's deadline for the bank's `fx-pay`.
 4. **Late, short or extra payments** go to the operators' queue with the facts. In step 3 the operator
-   refunds by hand from the bank's wallet or offers a new quote; step 4 automates refunds.
+   refunds by hand from the bank's wallet or offers a new quote; step 4 automates refunds (built).
 5. **Who pays, and the limits (decision 6).** Up to a per-trade and a daily limit the desk pays at once
    with the service's hot operations key. Above them the order waits: a treasurer pays it with their own
    operations key (the desk shows the exact `fx-pay` command), and above a second limit a second operator
@@ -183,6 +183,58 @@ with the states above, the watcher thread, automatic payment through the wallet'
 `orders`, `order`, `paid`, `resolve` in the console (tests: `next_bank_desk`, with a fake chain and
 recorded payments). Wallet: `fx-order` (keeps the bank's signed acknowledgement with `--out`, the
 customer's evidence) and `fx-status`.
+
+**Live test 2026-12-18 (passed):** the founder as customer (`pcpay`, a small signet and Nile wallet on val2,
+`next/bank-desk/pcpay.py`) sold 0.0003 BTC and 20 USDT, paid automatically about a minute after each
+payment was final; 0.001 BTC (49.5 P, over 20 P) waited and a treasurer paid by hand; 250 USDT (123.75 P,
+over 100 P) was approved by one operator, the desk refused to let the approver also pay, and a second
+treasurer paid (about 250 coins in one `FX_TRADE` by amount); a wrong BTC amount went to the queue, nothing
+was paid, and it was refunded by hand.
+
+## Step 4: the customer buys (agreed by the founder 2026-12-18)
+
+1. **Where to send.** A lock on our chain has no field for the customer's address on the other chain, and
+   none is added: the customer's wallet first sends `FX_ORDER` with the quote and their receiving address,
+   the bank's signed `ORDER_ACK` repeats both (with the customer's prime address: the receipt is evidence
+   in a dispute), and only then does the wallet lock the primes (`fx-buy --receive-address ADDR`, one
+   command). An order nobody locks expires; the lock must be in a block by the receipt's height.
+2. **The hot wallet.** One signet key and one Nile key on the desk's host, in a file only the desk's user
+   reads (`hot_wallet` in the config); about a day's volume, filled by hand. The deposit keys of step 3
+   stay offline.
+3. **The automatic path.** The desk sees the lock in the follower's index (`fx-orders --json`, which names
+   each lock's quote), matches it to the order by quote and customer, sends the coins from the hot wallet
+   and posts `FX_FILL` naming the transaction, without waiting for a confirmation. After the dispute
+   window the chain gives the primes to the bank. The bank pays the network fee (it is in the spread).
+4. **The same limits as selling:** 20 P a trade and 200 P a day automatic; above 20 P a treasurer sends
+   (`pcdesk send ID`, from the hot wallet); above 100 P one operator approves and another sends. The chain
+   gives the bank 240 blocks (parameter 72) to fill; if nobody acts by 40 blocks before that, the desk
+   refunds the primes rather than leave the customer waiting.
+5. **Buy-side refunds are automatic:** when the hot wallet cannot cover the order, near the deadline, after
+   a rejected approval, and for locks the desk did not agree to (no order, another address than the
+   order's, after the order's deadline, a second lock for one order) the desk posts `fx-refund`. Locks of
+   quotes the desk did not give (hand-made drill quotes) are left to a person.
+6. **Sell-side refunds become automatic:** a wrong or late payment goes back to the customer's refund
+   address from the hot wallet (BTC: less a 200 sat fee allowance; USDT: whole, the bank pays the TRX),
+   within the same limits; above them a treasurer sends it (`send ID`) or resolves it by hand. A new quote
+   instead stays a manual option. A USDT payment of an amount no order expects is not matched and stays
+   with a person.
+7. **Never sending twice.** The desk writes `sending` before it broadcasts; after a restart an order found
+   in `sending` goes to a person. The bank's Bitcoin sends do not signal replacement, and the desk keeps
+   the coins its own sends spent so a later send never reuses them. It watches its sends: one the network
+   drops (three passes unknown) or that fails on Tron goes to a person, never to an automatic resend.
+8. **No chain change, no reset.** Locks, fills and refunds exist since 2026-12-07.
+
+States of a purchase: ordered, locked, sending, sent, filling, filled, done (the dispute window ended); or
+cancel, refunding, refunded; a person is needed for waiting, approval, check, failed, disputed.
+
+**Built 2026-12-18:** `ORDER_ACK` names the customer and their other-chain address (an off-chain codec
+change; wallet and server change together); `fx-buy --receive-address` (orders, checks the receipt,
+keeps it with `--out`, then locks); `fx-orders --json` gives each lock's quote and fill deadline. Desk:
+`hotwallet.py` (sends through `pcpay`'s signing code), buy orders, the lock watcher, automatic send, fill
+and refunds, `send` and `hot` in the console (tests `next_bank_desk`: purchase to done, limits and two
+people, the deadline refund, the bank unable to pay, locks it did not agree to, restart and dropped sends,
+sale refunds). Also: `balance` shows the total; `fx-order` without `--quote` says so; `pcpay` names a bad
+address instead of a Python error.
 
 ## Decided (the founder, 2026-12-17)
 

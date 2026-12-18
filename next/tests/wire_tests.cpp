@@ -1412,7 +1412,7 @@ void bankTest() {
     hello.signature = sign(service, bp::signingPayload(hello));
     bp::Prices prices{kNetwork, bank, 100, 140, {{kFxBtc, Amount(49'500'000'000), Amount(50'500'000'000), Amount(1'000'000), Amount(500'000)}}, {}};
     prices.signature = sign(service, bp::signingPayload(prices));
-    bp::OrderAck ack{kNetwork, bank, {}, bp::quoteId(q), "tb1qexampledepositaddress", Amount(100'000), 130, {}};
+    bp::OrderAck ack{kNetwork, bank, {}, bp::quoteId(q), "pchy2_customer", "tb1qexamplerefundaddress", "tb1qexampledepositaddress", Amount(100'000), 130, {}};
     ack.order[1] = 1;
     ack.signature = sign(service, bp::signingPayload(ack));
     bp::OrderStatus status{kNetwork, bank, ack.order, "paid", "f00d", {}, 131, {}};

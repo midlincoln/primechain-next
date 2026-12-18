@@ -4,3 +4,34 @@ socket = "/var/lib/pcbank/desk.sock"    # primechain-next-bank asks here (group-
 quote_blocks = 8                        # a quote binds for this many blocks
 prices_blocks = 40                      # posted prices are indicative for this many blocks
 approval_move_pct = 10                  # a price move larger than this waits for a second operator
+
+# Step 3 and 4: our chain through the wallet, the other chains through public APIs (test networks).
+network = "pcnext-testnet-5"
+bank = "BANK_ID"
+wallet = "/opt/pcbank/primechain-next-wallet"
+connect = "127.0.0.1:9339"              # a validator, for the desk's transactions
+query = "/var/lib/pcnext/follower/query.sock"
+hot_key = "/var/lib/pcbank/hot-ops.key" # the service's operations key on our chain (small automatic trades)
+hot_wallet = "/var/lib/pcbank/hot-wallet.json"  # step 4: {"btc": hex, "tron": hex}, mode 0600; about a day's volume
+watch_seconds = 30
+lock_blocks = 20                        # a purchase: the lock must be in a block this many blocks after the quote's end
+fill_blocks = 240                       # parameter 72: from a lock to the bank's fill deadline
+fill_margin = 40                        # refund the primes this many blocks before the fill deadline if nobody sent
+
+[limits]                                # in P
+auto_trade = 20
+auto_day = 200
+second_approval = 100
+
+[btc]
+xpub = "vpub..."                        # deposits (step 3): the offline wallet's account key
+hrp = "tb"
+confirmations = 1
+deadline_blocks = 1200
+refund_fee = 200                        # sat kept from a refund for the network fee
+fee_reserve = 2000                      # sat the hot wallet keeps free for fees when promising a purchase
+
+[usdt]
+address = "T..."                        # deposits (step 3): the bank's one Nile address
+contract = "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf"
+deadline_blocks = 300

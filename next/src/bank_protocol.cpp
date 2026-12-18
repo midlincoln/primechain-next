@@ -68,6 +68,8 @@ void writeAckFields(Writer& w, const OrderAck& m) {
     w.hash(m.bank);
     w.hash(m.order);
     w.hash(m.quote);
+    w.text(m.customer);
+    w.text(m.other_address);
     w.text(m.deposit);
     w.amount(m.amount);
     w.varint(m.until);
@@ -124,7 +126,8 @@ bool readPrices(Reader& r, Prices& m) {
 }
 
 bool readAck(Reader& r, OrderAck& m) {
-    return r.text(m.network, kMaxText) && r.hash(m.bank) && r.hash(m.order) && r.hash(m.quote) && r.text(m.deposit, kMaxOtherAddress) &&
+    return r.text(m.network, kMaxText) && r.hash(m.bank) && r.hash(m.order) && r.hash(m.quote) && r.text(m.customer, kMaxText) &&
+           r.text(m.other_address, kMaxOtherAddress) && r.text(m.deposit, kMaxOtherAddress) &&
            r.amount(m.amount) && r.varint(m.until) && r.bytes(m.signature, kMaxSignature);
 }
 

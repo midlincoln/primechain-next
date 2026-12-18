@@ -61,6 +61,8 @@ def _decompress(b):
 def b58decode_check(s):
     n = 0
     for c in s:
+        if c not in B58:
+            raise ValueError(f"not a base58 string (the character {c!r})")
         n = n * 58 + B58.index(c)
     raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
     raw = b"\0" * (len(s) - len(s.lstrip("1"))) + raw
