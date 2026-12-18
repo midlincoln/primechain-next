@@ -2843,6 +2843,8 @@ int fxCommand(const std::string& what) {
         }
         if (!planMoney(*a, Amount(0), fee, none, b.fee_asset, error)) { std::cerr << what << ": " << error << "\n"; return 1; }
     }
+    // The public key is part of a first transaction (and so of the trade ID): show the ID it will have.
+    if (!a->key_registered) b.public_key = k.public_key;
     std::cout << what << ":\n";
     printBankTx(b, std::cout);
     if (!confirm(what)) return 1;
