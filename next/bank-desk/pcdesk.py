@@ -639,7 +639,7 @@ def main(argv=None):
                     f"select id, currency, primes, amount, state, until, note from orders {where} order by at desc limit 50"):
                 name, d = BY_NUMBER[cur]
                 flag = " <- needs a person" if state in Desk.ATTENTION else ""
-                print(f"  {oid[:16]} {state:10} {amount / 10**d:g} {name} for {primes / MICRO:,.6f} P, deadline {until}{flag}"
+                print(f"  {oid[:16]} {state:10} {amount / 10**d:.{d}f} {name} for {primes / MICRO:,.6f} P, deadline {until}{flag}"
                       + (f"\n{'':19}{note}" if note and flag else ""))
         elif c[:1] == ["order"] and len(c) == 2:
             desk.operator(a.as_name)
