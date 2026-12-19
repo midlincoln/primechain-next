@@ -1948,13 +1948,17 @@ mines.
 - **What does not split:** the final linear algebra over all relations is one
   large job; anyone may do it, since all relations are on chain, and anyone
   can check the resulting group.
-- **Rotation:** cash runs on the current prime while the blocks already
-  collect relations for the next one. When the next group is complete, a new
-  series opens on it; notes on the old prime are swapped for new ones, and the
-  old series is retired before it can be attacked. Each series has its own
-  prime, so retiring one touches no other. The retirement date is set by the
-  prime's security, not by storage (see the open question of notes that never
-  expire).
+- **Rotation (founder, 2026-12-19):** cash runs on the current prime while
+  the blocks already collect relations for the next one. When the next group
+  is complete, new notes are issued only on the new prime. Old notes are
+  never cancelled: they stay valid and redeemable for ever, and holders swap
+  them for new ones when they choose. The chain tells them plainly that an
+  old prime grows less safe with time.
+- **Risk stays inside its series:** each series has its own prime and its own
+  vault. If an old prime is broken, forged notes can only drain that series'
+  vault; the automatic freeze (more notes spent than signed) stops it, and its
+  remaining backing is paid pro rata to the notes presented. No other series
+  is touched, so the loss falls only on holders who did not swap.
 
 Open: the factor base size and the cost of one relation at 512 bits and
 above (if a relation takes much longer than a block, this becomes a track
@@ -1962,8 +1966,8 @@ behind the chain, like B and C); choosing P so it cannot be gamed (for example
 from a block hash, with the CSIDH shape 4·ℓ1·…·ℓn − 1); a blind signature
 from isogenies, which private notes need and which is still young research;
 PEGASIS (2025), which evaluates the action without the class group and could
-make the computation unnecessary; and how a retired series ends if some notes
-are never swapped. The STARK pool stays the main candidate; this would be a
+make the computation unnecessary; and how wallets warn holders of an old series
+(for example by its age or a vote that it is weakening). The STARK pool stays the main candidate; this would be a
 second kind of note under the version and series rules.
 
 ### Note design ideas (2026-11-24; display and metadata, not protocol)
