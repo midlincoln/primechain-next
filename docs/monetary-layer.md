@@ -1970,6 +1970,31 @@ make the computation unnecessary; and how wallets warn holders of an old series
 (for example by its age or a vote that it is weakening). The STARK pool stays the main candidate; this would be a
 second kind of note under the version and series rules.
 
+### Cryptography that improves with time (principle, founder, 2026-12-19)
+
+No scheme is fixed for ever; the chain upgrades by version, and the work the
+blocks do pays for and builds the next, stronger cash.
+
+- **Everything has a version:** addresses (the `pchy2_` prefix is one),
+  cash series and validator keys. A new scheme is added as a new version;
+  holders move to it when they choose, and nothing old breaks. Accounts are
+  not bound to ML-DSA: a hash-based standard (SLH-DSA, signatures about 8 to
+  30 KB) can be offered as the conservative choice.
+- **Cash is the conservative store:** a holder may change primes into cash,
+  give up the income, and know the notes can be swapped back for units at par
+  decades later. Vaults have no key, so breaking signatures cannot steal the
+  backing; a STARK pool rests on hash functions only, the weakest assumption.
+- **The extra work makes cash stronger:** the relations the blocks collect
+  (see "Isogeny cash from block work") build the class group of the next,
+  larger prime. Each new series can therefore use a bigger prime than the
+  last, so cash security grows with the chain's own work, and the evidence is
+  work cash needs, not work added for its own sake.
+- **Limits, said openly:** cash is never safer than the consensus (forged
+  blocks could drain any vault), so validator keys are upgraded first and most
+  carefully; a broken cash scheme pays only its own backing pro rata, never
+  more; and an untouched holding, cash or account, must still be swapped
+  before its scheme weakens.
+
 ### Note design ideas (2026-11-24; display and metadata, not protocol)
 
 - **Mint marks:** each note shows the seal of the validator that signed it,
