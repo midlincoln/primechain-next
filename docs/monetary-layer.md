@@ -320,8 +320,26 @@ founder, not decided except where marked.
   divides it. The vote also chooses whether the budget is new issuance (like
   ring spin-offs) or a share of the block reward (supply unchanged).
 
+- **Forward links are ring rows (founder's reading):** a row in a PID ring is
+  a split prime with a generator of norm q. In Q(√−p) only the principal
+  class has generators, and the link q = x² + p·y² is exactly the generator
+  x + y·√−p. So the block prime p opens the non-PID ring Q(√−p)
+  automatically, with its class group as the opening certificate; its rows
+  are the later primes principal in it; the R11 split can apply (the row's
+  miner, the upstream holders of q, and the founder side: holders of p and
+  the solver); and the voted budget is this ring family's issuance lever, as
+  κ is for PID rings.
+- **Principle: every field is a ring.** PID rings record all their split
+  primes; non-PID rings record their principal primes. Scope: imaginary
+  Q(√−p) now (cheap, unconditional); real Q(√p) are mostly PIDs (odd class
+  number, often 1; bound about √p/2, always below the frontier) and fit the
+  rings layer as it is; non-PID real fields (fundamental units of hundreds of
+  digits, infinitely many generators through units) and higher degrees come
+  later.
+
 Open: the share of the block reward for the duty and its solver; the royalty;
-whether the duty pays at all before the forward credit is switched on.
+whether the duty pays at all before the forward credit is switched on; how
+the R11 split and the voted budget combine.
 
 **Inventory of the evidence (2026-12-15).**
 
