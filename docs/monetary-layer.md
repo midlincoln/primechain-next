@@ -277,6 +277,52 @@ Certificate: generators and relations (Minkowski generation, genus theory
 for the 2-part) are cheap to check; an unconditional class number is the
 costly part (counting reduced forms; GRH methods are fast but conditional).
 
+**The block's class group and forward links (sketch, 2026-12-19).** A
+duty for every block and a reward rule built on it; discussed with the
+founder, not decided except where marked.
+
+- **Duty:** the block that closes at prime p carries the class group of
+  Q(√−p): for p ≡ 1 mod 4 the group of discriminant −4p (the ring of
+  integers Z[√−p]); for p ≡ 3 mod 4 both −p (the ring of integers) and −4p
+  (the order Z[√−p], h(−4p) = h(−p) or 3·h(−p) for p ≡ 7 or 3 mod 8). Each
+  record gives h, the structure Z/d₁ × … × Z/d_k and one reduced form per
+  factor; any valid generators are accepted (no canonical record).
+  Validators count the reduced forms and rebuild the group: milliseconds at
+  our sizes (h ≈ 1,300 at p ≈ 3·10⁶), unconditional, and genus theory gives
+  a free check (h(−4p) even, h(−p) odd). It always exists, so the block can
+  never stall on it.
+- **Why this group:** the class groups of −p and −4p act freely and
+  transitively on the supersingular curves over F_p (surface and floor of a
+  height-1 volcano, joined by 2-isogenies), so the record describes the same
+  prime's curves as A's isogeny graphs. Characters of the group give the
+  dihedral weight-1 forms and Artin representations of level p and CM forms;
+  the table is complete, with nothing missed.
+- **Which primes the field involves:** no prime ℓ < p is principal in
+  Q(√−p) (that needs ℓ = x² + p·y² with y ≥ 1, so ℓ ≥ p), so every split
+  prime below p is non-principal. Crediting only the split primes below the
+  Minkowski bound (about 1.27·√p) was rejected: it moves income from new
+  primes to the small old ones for ever.
+- **Forward links:** from p upward, about 1 in 2h split primes is principal
+  (Chebotarev): q = x² + p·y². When block q closes, it lists every earlier
+  block prime p with such a representation (a search over x, y ≤ √q with a
+  lookup of the chain's primes; validators redo it, so the list is complete).
+  Measured: q = 3,000,161 is principal in 264 earlier fields with p ≡ 1 mod 4
+  (about twice that in all).
+- **Forward credit:** a link may credit the holders of p, pro rata, through a
+  per-prime growth index (no per-owner writes), weighted by h_p, the class
+  number certified at block p. The weight evens out the rates: a field
+  catches new primes at 1/(2h_p), so every prime expects the same income.
+  Optionally a small royalty to the solver of p's record.
+- **A voted parameter, starting at zero (agreed with the founder):** rings
+  issue only when the protocol lets new rings open; forward credit would
+  otherwise issue in every block by default. So its size is a fixed budget
+  per block set by vote, 0 until switched on, and the number of links only
+  divides it. The vote also chooses whether the budget is new issuance (like
+  ring spin-offs) or a share of the block reward (supply unchanged).
+
+Open: the share of the block reward for the duty and its solver; the royalty;
+whether the duty pays at all before the forward credit is switched on.
+
 **Inventory of the evidence (2026-12-15).**
 
 | Evidence | Where | Cost per item | Proof of completeness |
