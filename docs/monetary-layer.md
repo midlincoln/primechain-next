@@ -1919,6 +1919,53 @@ The model follows real currency.
 - **Measures, at every block:** notes in validator vaults, in bank vaults,
   and with the public (M0); backing (= M0); deposits; M1 = cash + deposits.
 
+### Isogeny cash from block work (research idea, 2026-12-19; not a decision)
+
+The founder's idea: the evidence the blocks produce should be work that cash
+actually needs, not work added for its own sake. Isogeny cash (the CSIDH
+family, signatures as in CSI-FiSh) needs the class group of Z[√−P] for one
+large prime P, and that group can be built from the small primes the chain
+mines.
+
+- **Why a large P:** the group acts on about √P supersingular curves over F_P,
+  and a key is broken with about P^(1/4) work. Our block primes are far too
+  small (10^5 breaks in microseconds, 10^15 in about a second); about 512 bits
+  (10^154) is needed against ordinary computers, and many researchers ask for
+  2,000 to 4,000 bits against quantum computers.
+- **The group may be public:** the secret is a holder's path from the start
+  curve, not the group. CSI-FiSh already relies on a published class group
+  (the 512-bit computation of 2019, about 52 core-years). A known group
+  slightly helps the quantum attack (Kuperberg), which the size must allow for.
+- **Built from small primes:** the computation works over a factor base of
+  small primes ℓ with −P a square mod ℓ; a relation is a product of the prime
+  ideals above them that is trivial in the group. Relations are hard to find
+  and cheap to check (multiply quadratic forms, get the identity), the pattern
+  of our evidence.
+- **Block duty (sketch):** a block whose prime ℓ splits in Q(√−P) carries a
+  relation containing the ideal above ℓ; validators check it in milliseconds.
+  As the frontier passes the factor base bound, relation collection is
+  complete. The 2-part comes free from genus theory.
+- **What does not split:** the final linear algebra over all relations is one
+  large job; anyone may do it, since all relations are on chain, and anyone
+  can check the resulting group.
+- **Rotation:** cash runs on the current prime while the blocks already
+  collect relations for the next one. When the next group is complete, a new
+  series opens on it; notes on the old prime are swapped for new ones, and the
+  old series is retired before it can be attacked. Each series has its own
+  prime, so retiring one touches no other. The retirement date is set by the
+  prime's security, not by storage (see the open question of notes that never
+  expire).
+
+Open: the factor base size and the cost of one relation at 512 bits and
+above (if a relation takes much longer than a block, this becomes a track
+behind the chain, like B and C); choosing P so it cannot be gamed (for example
+from a block hash, with the CSIDH shape 4·ℓ1·…·ℓn − 1); a blind signature
+from isogenies, which private notes need and which is still young research;
+PEGASIS (2025), which evaluates the action without the class group and could
+make the computation unnecessary; and how a retired series ends if some notes
+are never swapped. The STARK pool stays the main candidate; this would be a
+second kind of note under the version and series rules.
+
 ### Note design ideas (2026-11-24; display and metadata, not protocol)
 
 - **Mint marks:** each note shows the seal of the validator that signed it,
