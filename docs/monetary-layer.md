@@ -1921,6 +1921,19 @@ The model follows real currency.
 
 ### Isogeny cash from block work (research idea, 2026-12-19; not a decision)
 
+**Update the same day: the block-work part does not hold.** PEGASIS (Dartois
+et al., 2025) acts with any element of the class group through one
+4-dimensional 2^e-isogeny (two equivalent ideals with uN(b) + vN(c) = 2^e,
+Kani's lemma) and "does not require the computation of the structure of the
+class group": 1.5 s at the CSIDH-512 level, 21 s at 2048, about 2 minutes at
+4096 (SageMath). The paper also cites work that 512 bits is below NIST level 1
+and more than 2,000 bits are needed, where the class group computation is
+infeasible. So the group is not needed, and at safe sizes it could not be
+finished even block by block. What stays: isogeny cash at large sizes is
+practical, and the rotation rule below. The link between block work and
+security is now the challenge ladder (see "Cryptography that improves with
+time").
+
 The founder's idea: the evidence the blocks produce should be work that cash
 actually needs, not work added for its own sake. Isogeny cash (the CSIDH
 family, signatures as in CSI-FiSh) needs the class group of Z[√−P] for one
@@ -1984,16 +1997,31 @@ blocks do pays for and builds the next, stronger cash.
   give up the income, and know the notes can be swapped back for units at par
   decades later. Vaults have no key, so breaking signatures cannot steal the
   backing; a STARK pool rests on hash functions only, the weakest assumption.
-- **The extra work makes cash stronger:** the relations the blocks collect
-  (see "Isogeny cash from block work") build the class group of the next,
-  larger prime. Each new series can therefore use a bigger prime than the
-  last, so cash security grows with the chain's own work, and the evidence is
-  work cash needs, not work added for its own sake.
+- **The extra work measures the margin (challenge ladder):** work cannot make
+  a scheme stronger, but it can show how strong it still is. For each scheme
+  in use (lattices for ML-DSA, isogeny walks, hashes, small RSA numbers) the
+  chain posts a ladder of public challenges at sizes far below the live one,
+  made from block hashes so nobody knows the answers in advance. A solution is
+  hard to find and cheap to check, goes on chain, and is paid from cash
+  seigniorage. The highest rung solved is a public record of the attack
+  frontier; when it comes within a set distance of the live size, the chain
+  opens a new series on stronger settings and wallets warn holders to swap.
+  So cash pays for its own safety watch, and the evidence is work security
+  needs, not work added for its own sake.
+- **Quantum canary:** one rung is a small RSA or elliptic-curve challenge
+  beyond ordinary computers but within reach of a modest quantum computer. A
+  solution is public evidence of quantum capability and can trigger an
+  emergency rotation before large quantum computers exist.
+- **RSA cannot be improved by size:** Shor's algorithm factors any size, so
+  RSA is not a long-term choice; it appears only as a canary.
 - **Limits, said openly:** cash is never safer than the consensus (forged
   blocks could drain any vault), so validator keys are upgraded first and most
   carefully; a broken cash scheme pays only its own backing pro rata, never
-  more; and an untouched holding, cash or account, must still be swapped
-  before its scheme weakens.
+  more; an untouched holding, cash or account, must still be swapped
+  before its scheme weakens; and a strong attacker may break the live system
+  without solving the ladder in public, so rewards must make showing a
+  solution pay better than keeping quiet, which cannot be promised against a
+  state.
 
 ### Note design ideas (2026-11-24; display and metadata, not protocol)
 
