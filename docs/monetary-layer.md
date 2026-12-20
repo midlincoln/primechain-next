@@ -1837,7 +1837,21 @@ the end height, and the rent (an amount paid in the same transaction, and/or a r
 
 ## Cash (exploratory, 2026-11-23; still being thought through)
 
-**Decided (2026-11-25, replaces the class-group decision of 2026-11-24):** cash
+**Decided (2026-12-20, founder; replaces the RSA-first decision of
+2026-11-25):** cash starts on the **STARK note pool** described below, with no
+RSA stage. Reasons: it rests on hash functions only, so it is post-quantum
+from the first note like the rest of Next; there is no signing key to
+generate, share, break or steal, which matches keyless vaults; and no later
+migration of RSA notes is needed. RSA remains only as a quantum canary
+challenge (see "Puzzles and prizes"). The RSA-specific points below (key
+size, threshold RSA, tranches per key, blind signing at refresh, "more spent
+than signed" as the automatic freeze trigger) are kept as history and must be
+restated for the pool. First step before any chain rules: an off-chain
+measurement of proof size, proving time on an ordinary PC and verification
+time, on one or two proof libraries.
+
+**Earlier decision (2026-11-25, replaced 2026-12-20; it replaced the
+class-group decision of 2026-11-24):** cash
 starts with **RSA blind signatures, in small tranches**, with a **post-quantum
 version planned later**: a STARK-based pool is the main candidate, and another
 scheme may replace it if it proves better. Everything else in Next stays
@@ -1998,6 +2012,20 @@ practical, and the rotation rule below. The link between block work and
 security is now the challenge ladder (see "Cryptography that improves with
 time").
 
+**Papers checked 2026-12-20** (read from author copies; a few only as
+abstracts): a group built from block primes is unsafe. SCALLOP keeps its
+conductor one large prime on purpose, and PEARL-SCALLOP describes the attack
+on a conductor of small primes: climb the oriented volcano one prime at a
+time. A threshold signature without a known group order exists on paper
+(PQarrots, 2026 draft, on PEGASIS; honest-majority key generation). The
+trusted-curve ceremony ("Supersingular curves you can trust", 2023) works if
+one participant is honest, but CSIDH does not need it and its proofs are "not
+well adapted" to curves over F_p. Isogeny blind signatures are the weak
+point: CSI-Otter falls to concurrent attacks; Tanuki (2025) fixes that but
+needs a known class group, so only at the unsafe 512-bit size. No blind
+threshold isogeny signature exists at safe sizes. Hence the STARK decision
+above, and isogenies as prize rungs first ("Puzzles and prizes").
+
 The founder's idea: the evidence the blocks produce should be work that cash
 actually needs, not work added for its own sake. Isogeny cash (the CSIDH
 family, signatures as in CSI-FiSh) needs the class group of Z[√−P] for one
@@ -2086,6 +2114,61 @@ blocks do pays for and builds the next, stronger cash.
   without solving the ladder in public, so rewards must make showing a
   solution pay better than keeping quiet, which cannot be promised against a
   state.
+
+### Puzzles and prizes (sketch, founder, 2026-12-20; not built)
+
+The founder's idea: issuing cash is a protocol duty, so the protocol itself
+also issues prizes for cryptographic puzzles. Each puzzle teaches a topic,
+and solving or breaking it pays. Unlike puzzles set by a person outside a
+chain (Bitcoin's puzzle keys, RSA's and Certicom's challenges), these are
+issued, held and paid by the protocol.
+
+- **A puzzle is data, never a protocol patch.** It has three parts: a prize
+  vault (keyless, like cash vaults), a statement (public inputs such as p, g,
+  h for a discrete log, or a curve and two points), and a check. Adding a
+  puzzle never changes validator code.
+- **One general check: the STARK verifier.** The cash pool needs a verifier
+  for one fixed program (note in the tree, nullifier new). The same verifier
+  checks any program given its hash. A puzzle names a program hash; a claim is
+  a proof of knowing a witness that makes that program accept. Validators run
+  only the one verifier, for every puzzle. Program sources sit on the site
+  next to the explanation, and must build reproducibly to the same hash.
+- **Direct checks for common shapes (optional):** proving a simple answer
+  inside a STARK costs the solver much more than stating it. A few plain
+  checks (modular power, point multiple, norm bound, Hamming distance, one
+  AES call) may be built in as well; the verifier stays the general fallback.
+- **Claims are bound to the claimant:** commit to a hash of answer and
+  address first, reveal in a later block, so nobody who sees an answer in
+  flight can take the prize.
+- **Teaching:** each puzzle carries a short explanation (its hash on chain,
+  the text on primechainlabs.com): what the problem is, why it matters, what
+  a solution would mean. The site lists open puzzles, prizes and solvers.
+- **Pace without a clock:** not a puzzle every block. A voted share of each
+  block's issuance accrues to a puzzle budget; a queued puzzle opens when the
+  budget covers its prize; a cap limits how many are open at once. Ladder
+  rungs open when the rung below is solved. All of it counts blocks and
+  solutions, never time.
+- **Weak cash as rungs (founder's idea):** series on deliberately small cash
+  primes (for isogenies, about 160 bits for 2^40 work up to 320 bits for
+  2^80; always far larger than block primes) are prize vaults only, never
+  sold or circulated. Breaking one empties its vault; the next rung then
+  opens; live sizes are set with a margin above the highest rung broken. At
+  these sizes the class group, signatures and blind signatures are all
+  feasible, so the rungs also rehearse a full isogeny note system in public.
+  Nobody may know a rung's secret: a ceremony in which each block adds one
+  secret step, safe if one contributor was honest, is the natural fit.
+- **Families, from the founder's table:** discrete log in F_p (Diffie–Hellman,
+  ElGamal), ECDLP (over F_p and F_2^m), AES with reduced rounds or key size,
+  Reed–Solomon decoding (teaching only: error correction has no secret),
+  McEliece decoding, pairing problems (BLS, SNARKs); plus isogeny rungs,
+  lattice rungs (a watch on ML-DSA) and a small RSA or ECDLP rung as the
+  quantum canary.
+
+First step after the cash measurement: one puzzle by hand on a testnet (a
+discrete log in F_p), to try vault, claim and payout. Open: the prize source
+(issuance, block reward share or seigniorage; a voted parameter starting
+small), units or cash notes as prizes (units until cash exists), who sets
+puzzles (the founder first, a vote later), and the ceremony for rungs.
 
 ### Note design ideas (2026-11-24; display and metadata, not protocol)
 
