@@ -22,6 +22,7 @@ struct PrimeContents {
     std::vector<NoteTx> notes;             // M2
     std::vector<BankTx> banks;             // M3
     std::vector<RefusalMark> refused;          // bank drill fix 1: included as refused
+    std::vector<PuzzleTx> puzzles;             // puzzles part 1
     Hash256 header_hash{};
 };
 

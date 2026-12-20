@@ -258,10 +258,10 @@ public:
     // counted here; included ones are not counted. Statistics of this process, not state.
     struct MempoolDrops {
         std::uint64_t ranges{0}, primes{0}, transfers{0}, governance{0}, ring_commits{0}, ring_payees{0},
-            ring_reveals{0}, ring_works{0}, notes{0}, banks{0};
+            ring_reveals{0}, ring_works{0}, notes{0}, banks{0}, puzzles{0};
         std::uint64_t total() const {
             return ranges + primes + transfers + governance + ring_commits + ring_payees + ring_reveals + ring_works + notes +
-                   banks;
+                   banks + puzzles;
         }
     };
     const MempoolDrops& mempoolDrops() const { return drops_; }
@@ -270,7 +270,7 @@ public:
     std::size_t mempoolCount() const {
         return pending_.size() + pending_primes_.size() + pending_transfers_.size() + pending_governance_.size() +
                pendingRingCount() + pending_works_.size() + pending_notes_.size() +
-               pending_banks_.size();
+               pending_banks_.size() + pending_puzzles_.size();
     }
 
     // M2 Notes, part 1 (engine_notes.cpp). Submission checks form, signatures, fee minimum and that the
@@ -285,6 +285,12 @@ public:
     bool submitBank(const BankTx& tx, std::string& error);
     const BankTable& banks() const { return banks_; }  // the banks and pending redemptions (state)
     std::size_t pendingBankCount() const { return pending_banks_.size(); }
+
+    // Puzzles, part 1 (engine_puzzles.cpp). Commits: form, signature, fee and nonce ahead at submission;
+    // reveals: form only. State checks at inclusion. At most [8] waiting.
+    bool submitPuzzle(const PuzzleTx& tx, std::string& error);
+    const PuzzleTable& puzzles() const { return puzzles_; }
+    std::size_t pendingPuzzleCount() const { return pending_puzzles_.size(); }
 
     // Key registry: each key is stored once (in the block where it is first accepted).
     bool hasKey(const Address& address) const;  // a registered key (state store: accounts)
@@ -526,7 +532,7 @@ private:
     // per sender at most kMaxWaitingPerSender items and nonces at most kMaxNonceAhead past the chain's; per
     // list at most kMaxWaitingBytes; an item still waiting after kMaxWaitingBlocks is dropped. Rebuilt after
     // every block from the lists themselves (rebuildWaiting).
-    enum WaitingList : std::size_t { kWaitTransfers, kWaitGovernance, kWaitCommits, kWaitPayees, kWaitNotes, kWaitBanks, kWaitLists };
+    enum WaitingList : std::size_t { kWaitTransfers, kWaitGovernance, kWaitCommits, kWaitPayees, kWaitNotes, kWaitBanks, kWaitPuzzles, kWaitLists };
     std::map<Hash256, std::uint64_t> waiting_since_;      // item hash -> the height when it arrived
     std::map<std::string, std::size_t> waiting_by_;       // sender (or "key:" + a governance signer) -> items waiting
     std::array<std::size_t, kWaitLists> waiting_bytes_{}; // encoded bytes per list
@@ -569,6 +575,16 @@ private:
     DiversionTable diverted_;                                 // account liens: rings whose income goes to a creditor (state; light)
     AuctionTable auctions_;                                   // ring mortgages: rings at auction (state; light)
     std::set<std::uint64_t> auction_liens_;                   // rings pledged by a version 3 issue: part 2 rules (state; light)
+    std::vector<PuzzleTx> pending_puzzles_, included_puzzles_; // puzzles part 1
+    PuzzleTable puzzles_;                                     // puzzles part 1 (state; light, as notes_)
+    bool checkPuzzleForm(const PuzzleTx& tx, std::string& error) const;
+    bool checkPuzzleProposal(const GovernanceProposal& p, std::string& error) const;
+    bool applyPuzzle(const PuzzleTx& tx, std::uint64_t index, std::string& error);
+    void fundPuzzles();                                       // start of the puzzle section: openings take their prize
+    void puzzleStep();                                        // end of the puzzle section: settle, expire, close
+    void encodePuzzles(Writer& w) const;
+    bool decodePuzzles(Reader& r, std::string& error);
+    Hash256 puzzlesRoot() const;
     std::set<Hash256> reserve_moved_;                         // M3: banks that moved primes into their reserve in the open block (not state)
     // M2: financeRoot(notes_), recomputed only after the notes change (stateRoot and the header use it).
     // Not state. Before main net: make the table a journaled heavy member (b3.7 problem 1) and its root incremental.

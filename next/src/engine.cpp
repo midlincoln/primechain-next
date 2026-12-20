@@ -178,6 +178,10 @@ Hash256 Engine::stateRoot() const {
         w.text("primechain-next/notes");
         w.hash(cachedFinanceRoot());
     }
+    if (!puzzles_.empty()) {  // puzzles part 1 (absent: the root is unchanged)
+        w.text("primechain-next/puzzles");
+        w.hash(puzzlesRoot());
+    }
     return sha3(w.data());
 }
 
@@ -493,6 +497,12 @@ void Engine::rebuildWaiting() {
           [&](const NoteTx& n) { return canPay(n.signer, n.fee_asset, n.fee); });
     sweep(pending_banks_, kWaitBanks, drops_.banks, [](const BankTx& b) { return b.signer; },
           [&](const BankTx& b) { return canPay(b.signer, b.fee_asset, b.fee); });
+    sweep(pending_puzzles_, kWaitPuzzles, drops_.puzzles, [](const PuzzleTx& z) { return z.solver; },
+          [&](const PuzzleTx& z) {
+              if (z.kind != PuzzleKind::Commit) return true;
+              const auto cost = z.deposit.add(min_fee);
+              return cost && canPay(z.solver, z.deposit_asset, *cost);
+          });
     waiting_since_ = std::move(since);
     waiting_by_ = std::move(by);
     waiting_bytes_ = bytes;
@@ -565,6 +575,7 @@ bool Engine::checkGovernanceForm(const GovernanceTx& tx, std::string& error) con
         }
     }
     if (!checkPauseProposal(p, error)) return false;
+    if (!checkPuzzleProposal(p, error)) return false;
     if (tx.kind == GovernanceTxKind::Ready) {
         if (p.kind != GovernanceKind::ValidatorAdd || tx.signer_key != p.validator.consensus_key) {
             error = "governance: ready must be signed by the validator being added";
@@ -652,6 +663,14 @@ bool Engine::applyGovernance(const GovernanceTx& tx, std::string& error) {
         error = "governance: unknown ring";
         return false;
     }
+    if (p.kind == GovernanceKind::PuzzleClose) {
+        const auto it = puzzles_.find(p.puzzle_id);
+        if (it == puzzles_.end() || (it->second.status != Puzzle::Status::Open && it->second.status != Puzzle::Status::Opening)) {
+            error = "governance: no open puzzle with that ID";
+            return false;
+        }
+    }
+    if (p.kind == GovernanceKind::PuzzleOpen && puzzles_.count(id)) { error = "governance: puzzle already opened"; return false; }
     auto& tally = tallies_[id];
     tally.proposal = p;
     if (!tally.voters.insert(voter).second) { error = "governance: duplicate vote"; return false; }
@@ -703,6 +722,23 @@ void Engine::activateScheduled(std::uint64_t height) {
             if (p.ring != 0) registry_.setPaused(p.ring, true);
             else if (params_.value(Param::RingsPaused, height) == 0)
                 params_.set(height, {{static_cast<std::uint32_t>(Param::RingsPaused), 1}});
+        } else if (p.kind == GovernanceKind::PuzzleOpen) {  // puzzles part 1: h from the block just sealed
+            const std::size_t live = static_cast<std::size_t>(std::count_if(puzzles_.begin(), puzzles_.end(), [](const auto& e) {
+                return e.second.status == Puzzle::Status::Opening || e.second.status == Puzzle::Status::Open;
+            }));
+            if (live < kMaxOpenPuzzles && !puzzles_.count(id)) {
+                Puzzle z;
+                z.spec = p.puzzle;
+                z.status = Puzzle::Status::Opening;  // funded from the Fed fund in the next block, or dropped
+                z.target = puzzleTarget(p.puzzle.p, tip_, id);
+                z.opened = height;
+                puzzles_.emplace(id, std::move(z));
+            }
+        } else if (p.kind == GovernanceKind::PuzzleClose) {
+            const auto it = puzzles_.find(p.puzzle_id);
+            if (it != puzzles_.end() &&
+                (it->second.status == Puzzle::Status::Open || it->second.status == Puzzle::Status::Opening))
+                it->second.status = Puzzle::Status::Closing;
         } else if (p.kind == GovernanceKind::ValidatorRemove && validators_.size() > 1) {
             const auto before = validators_.size();
             std::erase_if(validators_, [&](const ValidatorRecord& x) { return sha3(x.consensus_key) == p.remove_key_hash; });
@@ -806,6 +842,8 @@ std::optional<Block> Engine::closeBlock(const PrimeSubmission& prime, std::strin
     pending_notes_.clear();
     candidates.banks = std::move(pending_banks_);
     pending_banks_.clear();
+    candidates.puzzles = std::move(pending_puzzles_);
+    pending_puzzles_.clear();
     auto block = closeAccepted(accepted, candidates, /*strict=*/false, error);
     rebuildWaiting();
     std::erase_if(pending_ring_reveals_, [&](const RingReveal& v) {
@@ -835,7 +873,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     if (strict) {
         if (contents.transfers.size() > max_items || contents.governance.size() > max_items ||
             contents.ring_commits.size() > max_items || contents.ring_payees.size() > max_items ||
-            contents.notes.size() > max_items || contents.banks.size() > max_items) {
+            contents.notes.size() > max_items || contents.banks.size() > max_items || contents.puzzles.size() > max_items) {
             error = "block holds more items than parameter 8 allows";
             return std::nullopt;
         }
@@ -846,6 +884,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
         for (const auto& q : contents.ring_payees) total += encode(q).size() + 8;
         for (const auto& n : contents.notes) total += encode(n).size() + 8;
         for (const auto& b : contents.banks) total += encode(b).size() + 8;
+        for (const auto& z : contents.puzzles) total += encode(z).size() + 8;
         if (total > value_limit) {
             error = "block contents exceed the validator message size (parameter 72)";
             return std::nullopt;
@@ -968,6 +1007,21 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     settleOverdueRedemptions();
     bankStep();
     fxStep();
+    // 1b'''. Puzzles part 1: openings take their prize, then commits and reveals, then settlement.
+    // An invalid puzzle transaction is left out (live) or makes the block invalid (strict); never refused.
+    fundPuzzles();
+    included_puzzles_.clear();
+    for (const auto& z : contents.puzzles) {
+        std::string reason;
+        if (!strict && !fits(encode(z), included_puzzles_.size())) break;
+        if (checkPuzzleForm(z, reason) && applyPuzzle(z, included_puzzles_.size(), reason)) {
+            included_puzzles_.push_back(z);
+        } else if (strict) {
+            error = "invalid puzzle transaction in block: " + reason;
+            return std::nullopt;
+        }
+    }
+    puzzleStep();
     // 1c. Governance votes and ready messages (A3-2), after the transfers.
     included_governance_.clear();
     for (const auto& g : contents.governance) {
@@ -1037,6 +1091,8 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     included_notes_.clear();
     block.banks = std::move(included_banks_);
     included_banks_.clear();
+    block.puzzles = std::move(included_puzzles_);
+    included_puzzles_.clear();
     block.refused = std::move(included_refused_);  // in section order, then position: increasing
     included_refused_.clear();
     block.prime = accepted;
@@ -1057,6 +1113,7 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     for (const auto& p : block.ring_payees) tx_leaves.push_back(encode(p));
     for (const auto& n : block.notes) tx_leaves.push_back(encode(n));
     for (const auto& b : block.banks) tx_leaves.push_back(encode(b));
+    for (const auto& z : block.puzzles) tx_leaves.push_back(encode(z));
     if (!block.refused.empty()) tx_leaves.push_back(encodeRefusals(block.refused));  // fix 1: the marks are committed
     h.transactions_root = merkleRoot(tx_leaves);
     h.state_root = stateRoot();
@@ -1266,6 +1323,7 @@ bool Engine::applyBlock(const Block& b, std::string& error) {
     contents.notes = b.notes;
     contents.banks = b.banks;
     contents.refused = b.refused;
+    contents.puzzles = b.puzzles;
     const auto rebuilt = closeAccepted(*b.prime, contents, /*strict=*/true, error);
     if (!rebuilt) {
         error += where;
@@ -1413,6 +1471,10 @@ Bytes Engine::encodeState() const {
         w.u8(5);
         encodeAuctions(w);
     }
+    if (!puzzles_.empty()) {  // puzzles part 1
+        w.u8(6);
+        encodePuzzles(w);
+    }
     return w.data();
 }
 
@@ -1491,6 +1553,7 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
     diverted_.clear();
     auctions_.clear();
     auction_liens_.clear();
+    puzzles_.clear();
     finance_root_cache_.reset();
     for (std::uint8_t last = 0; !r.done();) {  // M2/M3: optional sections in tag order
         std::uint8_t tag = 0;
@@ -1549,6 +1612,9 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
                 }
                 if (!notes_.count(x.note) || !liens_.count(ring) || !auctions_.emplace(ring, std::move(x)).second) return fail("bad auction");
             }
+        } else if (tag == 6) {
+            std::string inner;
+            if (!decodePuzzles(r, inner) || puzzles_.empty()) return fail("bad puzzle table: " + inner);
         } else {
             return fail("unknown state section");
         }
@@ -1840,6 +1906,7 @@ std::set<Hash256> Engine::mempoolHashes() const {
     for (const auto& w : pending_works_) out.insert(sha3(encode(w.work)));
     for (const auto& n : pending_notes_) out.insert(sha3(encode(n)));
     for (const auto& b : pending_banks_) out.insert(sha3(encode(b)));
+    for (const auto& z : pending_puzzles_) out.insert(sha3(encode(z)));
     return out;
 }
 
@@ -1870,6 +1937,7 @@ std::optional<Engine::PrimeContents> Engine::buildPrimeContents(const PrimeSubmi
     candidates.ring_payees = pending_ring_payees_;
     candidates.notes = pending_notes_;
     candidates.banks = pending_banks_;
+    candidates.puzzles = pending_puzzles_;
     PrimeContents out;
     const bool ok = dryRun([&](Engine& sim) {
         if (!sim.validatePrime(prime, error)) return false;
@@ -1883,6 +1951,7 @@ std::optional<Engine::PrimeContents> Engine::buildPrimeContents(const PrimeSubmi
         out.notes = block->notes;
         out.banks = block->banks;
         out.refused = block->refused;
+        out.puzzles = block->puzzles;
         out.header_hash = blockHash(block->header);
         return true;
     });
@@ -1992,6 +2061,17 @@ std::optional<Block> Engine::applyDecidedPrime(const PrimeSubmission& prime, con
         if (included_banks.count(sha3(encode(b)))) return true;
         const bool stale = b.nonce <= nonce(b.signer);
         drops_.banks += stale ? 1 : 0;
+        return stale;
+    });
+    std::set<Hash256> included_puzzles;  // puzzles part 1: included, stale commit nonces, reveals of settled puzzles
+    for (const auto& z : block->puzzles) included_puzzles.insert(sha3(encode(z)));
+    std::erase_if(pending_puzzles_, [&](const PuzzleTx& z) {
+        if (included_puzzles.count(sha3(encode(z)))) return true;
+        const auto it = puzzles_.find(z.puzzle);
+        const bool stale = it == puzzles_.end() ||
+                           (it->second.status != Puzzle::Status::Open && it->second.status != Puzzle::Status::Opening) ||
+                           (z.kind == PuzzleKind::Commit && z.nonce <= nonce(z.solver));
+        drops_.puzzles += stale ? 1 : 0;
         return stale;
     });
     drops_.ring_reveals += std::erase_if(pending_ring_reveals_, [&](const RingReveal& v) {  // revealed in a batch, or expired

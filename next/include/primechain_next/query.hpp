@@ -176,11 +176,16 @@ struct RingsRequest {
     std::uint64_t after{0};
     bool operator==(const RingsRequest&) const = default;
 };
+// Puzzles part 1 (type 69): the protocol puzzles, by ID after `after` (zero: from the first), at most kDefaultPage.
+struct PuzzlesRequest {
+    Hash256 after{};
+    bool operator==(const PuzzlesRequest&) const = default;
+};
 // In type order: alternative i is type 53 + i for i <= 9; NotesRequest (alternative 10) is type 65,
-// BanksRequest (alternative 11) type 66, RingsRequest (12) type 67.
+// BanksRequest (alternative 11) type 66, RingsRequest (12) type 67, PuzzlesRequest (13) type 69.
 using Request = std::variant<HistoryRequest, ItemRequest, BlockRequest, LatestRequest, RewardsRequest, PoolRequest,
                              FactorRequest, PrattRequest, ValidatorsRequest, StatusRequest, NotesRequest, BanksRequest,
-                             RingsRequest>;
+                             RingsRequest, PuzzlesRequest>;
 wire::Type typeOf(const Request& request);
 bool isRequestType(std::uint8_t type);
 Bytes encodeRequest(const Request& request);
@@ -399,9 +404,23 @@ struct RingsAnswer {
     bool more{false};               // more: ask again with after = the last number
     bool operator==(const RingsAnswer&) const = default;
 };
-// In the order of the requests: alternative i answers type 53 + i (NotesAnswer: 65, BanksAnswer: 66, RingsAnswer: 67).
+struct PuzzleInfo {
+    Hash256 id{};
+    Puzzle puzzle;              // spec, status, h, winner and answer, open commits
+    Amount vault;               // main-chain units in the puzzle's vault now
+    bool operator==(const PuzzleInfo&) const = default;
+};
+struct PuzzlesAnswer {
+    std::uint64_t height{0};
+    std::vector<PuzzleInfo> puzzles;  // by ID
+    bool more{false};                 // more: ask again with after = the last ID
+    bool operator==(const PuzzlesAnswer&) const = default;
+};
+// In the order of the requests: alternative i answers type 53 + i (NotesAnswer: 65, BanksAnswer: 66, RingsAnswer: 67,
+// PuzzlesAnswer: 69).
 using Answer = std::variant<HistoryAnswer, ItemAnswer, BlockAnswer, LatestAnswer, RewardsAnswer, PoolAnswer, FactorAnswer,
-                            PrattAnswer, ValidatorsAnswer, StatusAnswer, NotesAnswer, BanksAnswer, RingsAnswer>;
+                            PrattAnswer, ValidatorsAnswer, StatusAnswer, NotesAnswer, BanksAnswer, RingsAnswer,
+                            PuzzlesAnswer>;
 wire::Type requestTypeOf(const Answer& answer);
 Bytes encodeAnswer(const Answer& answer);  // the QUERY_ANSWER body: the request's type, then the answer
 bool decodeAnswer(const Bytes& body, Answer& out, std::string& error);

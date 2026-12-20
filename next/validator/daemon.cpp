@@ -2258,6 +2258,8 @@ bool Daemon::stale(const consensus::Message& m, const std::string& error) const 
                 return x.nonce <= e.nonce(x.sender);
             else if constexpr (std::is_same_v<T, NoteTx> || std::is_same_v<T, BankTx>)
                 return x.nonce <= e.nonce(x.signer);
+            else if constexpr (std::is_same_v<T, PuzzleTx>)
+                return x.kind == PuzzleKind::Commit && x.nonce <= e.nonce(x.solver);
             else
                 return false;
         },

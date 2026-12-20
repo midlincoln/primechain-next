@@ -11,12 +11,12 @@ namespace {
 enum Tag : std::uint64_t {
     kRangeTag = 1, kPrimeTag = 2, kAcceptedTag = 3, kHeaderTag = 4, kBlockTag = 5, kAcceptedPrimeTag = 6, kKeyTag = 7,
     kTransferTag = 8, kValidatorTag = 9, kProposalTag = 10, kGovernanceTag = 11, kRingCommitTag = 12,
-    kRingRevealTag = 13, kRingPayeeTag = 14, kNoteTag = 15, kBankTag = 16
+    kRingRevealTag = 13, kRingPayeeTag = 14, kNoteTag = 15, kBankTag = 16, kPuzzleTag = 17
 };
 
 // Optional sections after a block's ring payees (and after a consensus value's header hash, and in a
 // snapshot): a tag byte, then a non-empty list; present only when non-empty, in increasing tag order.
-constexpr std::uint8_t kSectionNotes = 1, kSectionBanks = 2, kSectionRefused = 3;
+constexpr std::uint8_t kSectionNotes = 1, kSectionBanks = 2, kSectionRefused = 3, kSectionPuzzles = 4;
 
 void writeRangeFields(Writer& w, const RangeSubmission& r) {
     w.varint(kRangeTag);
@@ -345,7 +345,7 @@ bool readHeader(Reader& r, BlockHeader& h, const Limits& l) {
 
 bool readProposal(Reader& r, GovernanceProposal& p, const Limits& l) {
     std::uint8_t kind = 0;
-    if (!expectTag(r, kProposalTag, p.version) || !r.text(p.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 5)
+    if (!expectTag(r, kProposalTag, p.version) || !r.text(p.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 7)
         return false;
     p.kind = static_cast<GovernanceKind>(kind);
     if (p.kind == GovernanceKind::ParamChange) {
@@ -368,6 +368,13 @@ bool readProposal(Reader& r, GovernanceProposal& p, const Limits& l) {
         p.pause = pause == 1;
     }
     if (p.kind == GovernanceKind::EmergencyPause && (!r.varint(p.ring) || !r.hash(p.evidence))) return false;
+    if (p.kind == GovernanceKind::PuzzleOpen) {
+        auto& z = p.puzzle;
+        if (!r.varint(z.check) || !r.integer(z.p) || !readPratt(r, z.witness, z.factors, z.steps) || !r.amount(z.prize) ||
+            !r.amount(z.deposit) || !r.varint(z.reveal_window) || !r.hash(z.explanation))
+            return false;
+    }
+    if (p.kind == GovernanceKind::PuzzleClose && !r.hash(p.puzzle_id)) return false;
     return r.varint(p.effective_height) && r.varint(p.expiry_height) && r.varint(p.sequence) &&
            r.hash(p.validator_set_digest);
 }
@@ -378,6 +385,37 @@ bool readGovernance(Reader& r, GovernanceTx& t, const Limits& l) {
     t.kind = static_cast<GovernanceTxKind>(kind);
     return readProposal(r, t.proposal, l) && r.bytes(t.signer_key, l.max_key_bytes) &&
            r.bytes(t.signature, l.max_signature_bytes);
+}
+
+void writePuzzleFields(Writer& w, const PuzzleTx& t) {
+    w.varint(kPuzzleTag);
+    w.varint(t.version);
+    w.text(t.network_id);
+    w.u8(static_cast<std::uint8_t>(t.kind));
+    w.hash(t.puzzle);
+    w.text(t.solver);
+    if (t.kind == PuzzleKind::Commit) {
+        w.hash(t.commitment);
+        w.integer(t.deposit_asset);
+        w.amount(t.deposit);
+        w.varint(t.nonce);
+        w.bytes(t.public_key);
+    } else {
+        w.bytes(t.salt);
+        w.integer(t.answer);
+    }
+}
+
+bool readPuzzle(Reader& r, PuzzleTx& t, const Limits& l) {
+    std::uint8_t kind = 0;
+    if (!expectTag(r, kPuzzleTag, t.version) || !r.text(t.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 2 ||
+        !r.hash(t.puzzle) || !r.text(t.solver, l.max_text))
+        return false;
+    t.kind = static_cast<PuzzleKind>(kind);
+    if (t.kind == PuzzleKind::Commit)
+        return r.hash(t.commitment) && r.integer(t.deposit_asset) && r.amount(t.deposit) && r.varint(t.nonce) &&
+               r.bytes(t.public_key, l.max_key_bytes) && r.bytes(t.signature, l.max_signature_bytes);
+    return r.bytes(t.salt, kPuzzleSaltBytes) && r.integer(t.answer);
 }
 
 bool readRingCommit(Reader& r, RingCommit& c, const Limits& l) {
@@ -612,6 +650,17 @@ Bytes encode(const GovernanceProposal& p) {
         w.varint(p.ring);
         w.hash(p.evidence);
     }
+    if (p.kind == GovernanceKind::PuzzleOpen) {  // puzzles part 1: kind-specific fields only (older kinds keep their encoding)
+        const auto& z = p.puzzle;
+        w.varint(z.check);
+        w.integer(z.p);
+        writePratt(w, z.witness, z.factors, z.steps);
+        w.amount(z.prize);
+        w.amount(z.deposit);
+        w.varint(z.reveal_window);
+        w.hash(z.explanation);
+    }
+    if (p.kind == GovernanceKind::PuzzleClose) w.hash(p.puzzle_id);
     w.varint(p.effective_height);
     w.varint(p.expiry_height);
     w.varint(p.sequence);
@@ -691,6 +740,11 @@ Bytes encode(const Block& block) {
     if (!block.refused.empty()) {  // fix 1
         w.u8(kSectionRefused);
         w.bytes(encodeRefusals(block.refused));
+    }
+    if (!block.puzzles.empty()) {  // puzzles part 1 (never marked refused: an invalid one is left out)
+        w.u8(kSectionPuzzles);
+        w.varint(block.puzzles.size());
+        for (const auto& z : block.puzzles) w.bytes(encode(z));
     }
     return w.data();
 }
@@ -776,6 +830,7 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
         b.notes.clear();
         b.banks.clear();
         b.refused.clear();
+        b.puzzles.clear();
         // M2/M3: optional sections, each present only when non-empty, in tag order (one encoding per block).
         const std::size_t note_bytes = 2 * limits.max_text + 2 * limits.max_key_bytes + 2 * limits.max_signature_bytes +
                                        kMaxNoteSchedule * 24 + kMaxNoteMoney * (limits.max_integer_bytes + 24) + 512;
@@ -802,6 +857,8 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
                                                                                      : b.banks.size();
                     if (x.position >= n) return false;
                 }
+            } else if (tag == kSectionPuzzles) {
+                if (!readList(b.puzzles, tx_bytes, limits.max_block_items) || b.puzzles.empty()) return false;
             } else {
                 return false;
             }
@@ -1065,6 +1122,114 @@ std::vector<Bytes> rangesRootLeaves(const Block& block) {
     for (const auto& key : block.new_keys) leaves.push_back(encode(key));
     if (block.prime) leaves.push_back(encode(*block.prime));
     return leaves;
+}
+
+
+Bytes puzzleSigningPayload(const PuzzleTx& tx) {
+    Writer w;
+    w.text("primechain-next/puzzle");
+    writePuzzleFields(w, tx);
+    return w.data();
+}
+
+Bytes encode(const PuzzleTx& tx) {
+    Writer w;
+    writePuzzleFields(w, tx);
+    if (tx.kind == PuzzleKind::Commit) w.bytes(tx.signature);
+    return w.data();
+}
+
+bool decode(const Bytes& data, PuzzleTx& out, const Limits& limits, std::string& error) {
+    return decodeStrict(data, out, limits, error, [&](Reader& r, PuzzleTx& o) { return readPuzzle(r, o, limits); });
+}
+
+Hash256 puzzleCommitment(const std::string& network_id, const Hash256& puzzle, const Address& solver, const Bytes& salt,
+                         const Integer& answer) {
+    Writer w;
+    w.text("primechain-next/puzzle-commitment");
+    w.text(network_id);
+    w.hash(puzzle);
+    w.text(solver);
+    w.bytes(salt);
+    w.integer(answer);
+    return sha3(w.data());
+}
+
+Address puzzleVaultAddress(const Hash256& puzzle) {
+    Writer w;
+    w.text("primechain-next/puzzle-vault");
+    w.hash(puzzle);
+    return keylessAddress("pcpz1_", sha3(w.data()));
+}
+
+Integer puzzleTarget(const Integer& p, const Hash256& previous_block, const Hash256& puzzle) {
+    // Enough hash output to exceed p by 128 bits, so the reduction is close to uniform.
+    const std::size_t want = (mpz_sizeinbase(p.get_mpz_t(), 2) + 128 + 7) / 8;
+    Bytes stream;
+    for (std::uint64_t i = 0; stream.size() < want; ++i) {
+        Writer w;
+        w.text("primechain-next/puzzle-target");
+        w.hash(previous_block);
+        w.hash(puzzle);
+        w.varint(i);
+        const Hash256 d = sha3(w.data());
+        stream.insert(stream.end(), d.begin(), d.end());
+    }
+    Integer x;
+    mpz_import(x.get_mpz_t(), want, 1, 1, 1, 0, stream.data());
+    const Integer range = p - 3;  // h in [2, p - 2]
+    return Integer(x % range) + 2;
+}
+
+
+void encode(Writer& w, const Hash256& id, const Puzzle& z) {
+    w.hash(id);
+    GovernanceProposal carrier;  // the spec, in its proposal encoding
+    carrier.kind = GovernanceKind::PuzzleOpen;
+    carrier.puzzle = z.spec;
+    w.bytes(encode(carrier));
+    w.u8(static_cast<std::uint8_t>(z.status));
+    w.integer(z.target);
+    w.varint(z.opened);
+    w.varint(z.first_valid);
+    w.varint(z.settled);
+    w.text(z.winner);
+    w.integer(z.answer);
+    w.varint(z.commits.size());
+    for (const auto& c : z.commits) {
+        w.varint(c.height);
+        w.varint(c.index);
+        w.text(c.solver);
+        w.hash(c.commitment);
+        w.integer(c.deposit_asset);
+        w.amount(c.deposit);
+        w.u8(c.revealed ? 1 : 0);
+    }
+}
+
+bool decode(Reader& r, Hash256& id, Puzzle& z, const Limits& l) {
+    Bytes raw;
+    GovernanceProposal carrier;
+    std::string inner;
+    std::uint8_t status = 0, revealed = 0;
+    std::uint64_t commits = 0;
+    z = Puzzle{};
+    if (!r.hash(id) || !r.bytes(raw, 64u << 10) || !decode(raw, carrier, l, inner) || carrier.kind != GovernanceKind::PuzzleOpen ||
+        !r.u8(status) || status < 1 || status > 5 || !r.integer(z.target) || !r.varint(z.opened) || !r.varint(z.first_valid) ||
+        !r.varint(z.settled) || !r.text(z.winner, l.max_text) || !r.integer(z.answer) || !r.varint(commits) ||
+        commits > kMaxPuzzleCommits)
+        return false;
+    z.spec = carrier.puzzle;
+    z.status = static_cast<Puzzle::Status>(status);
+    for (std::uint64_t j = 0; j < commits; ++j) {
+        PuzzleCommitRecord c;
+        if (!r.varint(c.height) || !r.varint(c.index) || !r.text(c.solver, l.max_text) || !r.hash(c.commitment) ||
+            !r.integer(c.deposit_asset) || !r.amount(c.deposit) || !r.u8(revealed) || revealed > 1)
+            return false;
+        c.revealed = revealed == 1;
+        z.commits.push_back(std::move(c));
+    }
+    return true;
 }
 
 }  // namespace primechain::next

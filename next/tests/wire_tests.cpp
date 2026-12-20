@@ -290,6 +290,21 @@ BankTx makeBankTx(const World& w) {  // M3: a redemption
     return b;
 }
 
+PuzzleTx makePuzzleTx(const World& w) {  // puzzles part 1: a commit
+    PuzzleTx t;
+    t.network_id = kNetwork;
+    t.kind = PuzzleKind::Commit;
+    t.puzzle = hashOf(11);
+    t.solver = w.miner.address;
+    t.commitment = hashOf(12);
+    t.deposit_asset = Integer(97);
+    t.deposit = Amount(10);
+    t.nonce = 6;
+    t.public_key = w.miner.pair.public_key;
+    t.signature = sign(w.miner, puzzleSigningPayload(t));
+    return t;
+}
+
 // `coefficient_bytes` > 0 makes big generators (size tests).
 RingWork makeWork(const World& w, std::size_t segments = 2, std::size_t coefficient_bytes = 0) {
     RingWork x;
@@ -483,6 +498,7 @@ std::vector<Sample> samples(const World& w) {
     s.push_back({"ring payee", makePayee(w)});
     s.push_back({"note", makeNoteTx(w)});
     s.push_back({"bank", makeBankTx(w)});
+    s.push_back({"puzzle", makePuzzleTx(w)});
     s.push_back({"ring reveal", makeReveal()});
     s.push_back({"ring work", makeWork(w)});
     s.push_back({"status request", StatusRequest{}});
@@ -569,6 +585,8 @@ bool verifySignatures(const World& w, const Message& m) {
                 return key(x.public_key, noteSigningPayload(x), x.signature);
             } else if constexpr (std::is_same_v<T, BankTx>) {
                 return key(x.public_key, bankSigningPayload(x), x.signature);
+            } else if constexpr (std::is_same_v<T, PuzzleTx>) {
+                return x.kind != PuzzleKind::Commit || key(x.public_key, puzzleSigningPayload(x), x.signature);
             } else {
                 return true;  // unsigned: requests, status, results, reveals (matched to their commit)
             }
@@ -627,10 +645,10 @@ void unitTest() {
         const bool bank = static_cast<std::uint8_t>(t.type) >= kFirstBankType && static_cast<std::uint8_t>(t.type) <= kLastBankType;
         require(bank == (t.sides == kBankService) && (bank || !(t.sides & kBankService)), std::string("bank side only: ") + t.name);
         // T1a: the query socket's types (53-64) are local only, and on no other side (index_tests `codec`).
-        const bool local = static_cast<std::uint8_t>(t.type) >= kFirstQueryType && static_cast<std::uint8_t>(t.type) <= kLastQueryType;
+        const bool local = isLocalQueryType(static_cast<std::uint8_t>(t.type));
         require(local == ((t.sides & kLocalQuery) != 0) && (!local || t.sides == kLocalQuery), std::string("local only: ") + t.name);
     }
-    require(typeTable().size() == std::variant_size_v<Message> + static_cast<std::size_t>(kLastQueryType - kFirstQueryType + 1) +
+    require(typeTable().size() == std::variant_size_v<Message> + static_cast<std::size_t>(kLastQueryType - kFirstQueryType + 1) + 1 +
                                       static_cast<std::size_t>(kLastBankType - kFirstBankType + 1),
             "one table entry per message type (and per query-socket and bank-protocol type)");
     // Rule 7: consensus messages only on validator links; submissions on the public port.

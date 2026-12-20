@@ -63,6 +63,7 @@ const std::vector<TypeInfo> kTypes = {
     {Type::RingWork, "RING_WORK", kSubmission, LimitSource::MiningMessageBytes, 0},
     {Type::Note, "NOTE", kSubmission, LimitSource::MessageBytes, 0},
     {Type::Bank, "BANK", kSubmission, LimitSource::MessageBytes, 0},
+    {Type::Puzzle, "PUZZLE", kSubmission, LimitSource::MessageBytes, 0},
     {Type::StatusRequest, "STATUS_REQUEST", kAll, LimitSource::Fixed, 0},
     {Type::Status, "STATUS", kAll, LimitSource::Fixed, kStatusBytes},
     {Type::SubmissionResult, "SUBMISSION_RESULT", kSubmission, LimitSource::Fixed, kResultBytes},
@@ -85,6 +86,7 @@ const std::vector<TypeInfo> kTypes = {
     {Type::NotesRequest, "NOTES_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
     {Type::BanksRequest, "BANKS_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
     {Type::RingsRequest, "RINGS_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
+    {Type::PuzzlesRequest, "PUZZLES_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
     {Type::BankHelloRequest, "BANK_HELLO_REQUEST", kBankService, LimitSource::Fixed, 64},
     {Type::BankHello, "BANK_HELLO", kBankService, LimitSource::Fixed, 64u << 10},
     {Type::BankPricesRequest, "BANK_PRICES_REQUEST", kBankService, LimitSource::Fixed, 64},
@@ -293,7 +295,7 @@ bool ourNetwork(const Message& m, const std::string& n) {
             else if constexpr (std::is_same_v<T, RangeSubmission> || std::is_same_v<T, PrimeSubmission> ||
                                std::is_same_v<T, Transfer> || std::is_same_v<T, RingCommit> ||
                                std::is_same_v<T, RingPayee> || std::is_same_v<T, RingWork> || std::is_same_v<T, NoteTx> ||
-                               std::is_same_v<T, BankTx>)
+                               std::is_same_v<T, BankTx> || std::is_same_v<T, PuzzleTx>)
                 return x.network_id == n;
             else return true;  // no network ID inside (votes, requests, reveals, status)
         },
@@ -470,6 +472,7 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
     case Type::RingPayee: return decodeCanonical<RingPayee>(body, out, limits, error);
     case Type::Note: return decodeCanonical<NoteTx>(body, out, limits, error);
     case Type::Bank: return decodeCanonical<BankTx>(body, out, limits, error);
+    case Type::Puzzle: return decodeCanonical<PuzzleTx>(body, out, limits, error);
     case Type::RingReveal: return decodeCanonical<RingReveal>(body, out, limits, error);
     case Type::RingWork: {
         RingWork work;
@@ -480,7 +483,7 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
     case Type::HistoryRequest: case Type::ItemRequest: case Type::BlockRequest: case Type::LatestRequest:
     case Type::RewardsRequest: case Type::PoolRequest: case Type::FactorRequest: case Type::PrattRequest:
     case Type::ValidatorsRequest: case Type::QueryStatusRequest: case Type::QueryAnswer: case Type::QueryRefused:
-    case Type::NotesRequest: case Type::BanksRequest: case Type::RingsRequest:
+    case Type::NotesRequest: case Type::BanksRequest: case Type::RingsRequest: case Type::PuzzlesRequest:
         return fail("a local query message (decoded by query.hpp)");  // T1a: never a wire::Message
     case Type::BankHelloRequest: case Type::BankHello: case Type::BankPricesRequest: case Type::BankPrices:
     case Type::BankQuoteRequest: case Type::BankQuote: case Type::BankFxOrder: case Type::BankOrderAck:
@@ -588,7 +591,8 @@ Type typeOf(const Message& m) {
                                       Type::Transfer,  Type::Governance, Type::RingCommit,       Type::RingPayee,
                                       Type::RingReveal, Type::RingWork,  Type::StatusRequest,    Type::Status,
                                       Type::SubmissionResult, Type::Hello, Type::Auth, Type::AccountRequest,
-                                      Type::Account, Type::Note, Type::Bank, Type::AccountPageRequest};
+                                      Type::Account, Type::Note, Type::Bank, Type::AccountPageRequest,
+                                      Type::Puzzle};
     static_assert(std::size(kOrder) == std::variant_size_v<Message>);
     return kOrder[m.index()];
 }

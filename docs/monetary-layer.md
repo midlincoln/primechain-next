@@ -2172,7 +2172,7 @@ approved by a validator vote, so no single validator can move reserve into a
 puzzle. Open: units or cash notes as prizes (units until cash exists), who sets
 puzzles (the founder first, a vote later), and the ceremony for rungs.
 
-#### Puzzles, part 1: discrete log in F_p (agreed 2026-12-20, being built)
+#### Puzzles, part 1: discrete log in F_p (agreed and built 2026-12-20)
 
 - **Opening:** a validator vote of a new kind, PuzzleOpen. It carries the check
   kind (1 = discrete log in F_p), p with a Pratt certificate whose witness is
@@ -2180,8 +2180,13 @@ puzzles (the founder first, a vote later), and the ceremony for rungs.
   micro-units, and the hash of the explanation text. When it takes effect, the
   prize moves from the Fed fund to the puzzle's keyless vault; if the fund holds
   less, the puzzle does not open. h is derived from the hash of the block
-  before the opening, so nobody knows x with g^x = h. p is at most a voted
-  number of bits; at most a voted number of puzzles are open at once.
+  before the opening, so nobody knows x with g^x = h. The same vote sets the
+  puzzle's commit deposit and reveal window (3 blocks to start). Fixed limits
+  bound the work: p at most the chain's integer size (64 bytes, 512 bits), at
+  most 16 puzzles open at once, at most 64 open commits per puzzle; a commit
+  not revealed within 100 blocks expires and its deposit goes to the fee
+  pool. (No
+  new table parameters: adding one changes the state root and needs a reset.)
 - **Claiming (main-block transactions):** PuzzleCommit carries a hash of
   (network, solver, salt, answer), a deposit (voted parameter) and the fee,
   signed by the solver. PuzzleReveal, at least one block later, carries the salt
@@ -2193,6 +2198,21 @@ puzzles (the founder first, a vote later), and the ceremony for rungs.
 - **Closing unsolved:** a PuzzleClose vote returns the prize to the Fed fund.
 - **No reset:** puzzle data is encoded only when present, so old blocks and
   state roots are unchanged.
+- **As built:** `next/src/engine_puzzles.cpp` (rules), the PUZZLE message
+  (wire type 42), the puzzle table in snapshots and the state root, and the
+  local query PUZZLES_REQUEST (type 69). Wallet: `puzzles` lists them (p, g,
+  h, prize, status, winner); `puzzle-solve --puzzle ID --answer X` checks x
+  locally, commits, waits a block, reveals and reports the result. Votes:
+  `experiments/drill/puzzle_vote.cpp` (testnet tool; every validator runs it
+  with the same arguments). Deposits and refunds show in wallets as ordinary
+  sent and received entries, so older wallets read them. Tested: the
+  `puzzles` mode of the engine tests (front-running, wrong answers, deposits,
+  closing, an unfunded opening, restart) and an end-to-end run on a local
+  testnet (votes, opening, wallet solve, prize paid).
+- **Funding until the Fed tax is built:** the tax (parameter 92) is decided
+  but not built, so nothing flows into the Fed fund on its own yet. On
+  testnet 5 the first prizes are put into the Fed fund by a transfer; the tax
+  comes at the next testnet reset (agreed 2026-12-20).
 
 ### Note design ideas (2026-11-24; display and metadata, not protocol)
 

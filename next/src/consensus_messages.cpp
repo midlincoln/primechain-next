@@ -98,6 +98,11 @@ Bytes encode(const Value& v) {
             w.u8(4);
             w.bytes(encodeRefusals(v.contents.refused));
         }
+        if (!v.contents.puzzles.empty()) {  // puzzles part 1: marker byte 5, only with puzzle transactions
+            w.u8(5);
+            w.varint(v.contents.puzzles.size());
+            for (const auto& z : v.contents.puzzles) w.bytes(primechain::next::encode(z));
+        }
     }
     w.u8(v.previous ? 1 : 0);
     if (v.previous) w.bytes(encode(*v.previous));
@@ -259,6 +264,11 @@ bool decode(const Bytes& data, Value& out, const Limits& limits, std::string& er
             if (!r.bytes(raw, data.size()) || !decodeRefusals(raw, out.contents.refused, 4 * limits.max_block_items))
                 return fail("bad refusal list");
         }
+        if (r.remaining() > 0 && data[data.size() - r.remaining()] == 5) {
+            std::uint8_t marker = 0;
+            r.u8(marker);
+            if (!list(out.contents.puzzles, "puzzle transaction") || out.contents.puzzles.empty()) return fail("bad puzzle list");
+        }
     } else {
         return fail("unknown value kind");
     }
@@ -289,6 +299,7 @@ Value sealedValue(const Block& block, const Seal& seal) {
     v.contents.notes = block.notes;
     v.contents.banks = block.banks;
     v.contents.refused = block.refused;
+    v.contents.puzzles = block.puzzles;
     v.contents.header_hash = blockHash(block.header);
     v.previous = seal.previous;
     return v;

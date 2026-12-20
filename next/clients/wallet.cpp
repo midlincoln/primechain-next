@@ -106,6 +106,10 @@ int usage() {
                  "                                        make its certificate with PARI/GP (apt install pari-gp), check it\n"
                  "                                        with the chain's verifier and write it; --open then runs ring-open\n"
                  "  ring-payee --network ID --connect HOST:PORT --key FILE --ring N --to ADDR [--fee X] [--yes]\n"
+                 "  puzzles --network ID --query PATH     the protocol puzzles: p, g, h, prize, status, winner\n"
+                 "  puzzle-solve --network ID --connect HOST:PORT --query PATH --key FILE --puzzle ID --answer X\n"
+                 "                                        commit to x (with the puzzle's deposit), then reveal it;\n"
+                 "                                        the earliest commit with a valid reveal wins [--yes]\n"
                  "                                        as the ring's payee, name the next payee\n"
                  "  banks (M3; a deposit is a send to the bank's deposit address):\n"
                  "  bank-found --network ID --connect HOST:PORT --key FILE --founders YOU:X[,ADDR:X...]\n"
@@ -2480,6 +2484,213 @@ int ringPayee() {
     return r->code == wire::ResultCode::Accepted ? 0 : 1;
 }
 
+// Puzzles part 1 (monetary-layer.md, "Puzzles, part 1"): list the protocol puzzles; solve one by commit and reveal.
+std::vector<query::PuzzleInfo> allPuzzles(std::uint64_t& height, std::string& error) {
+    std::vector<query::PuzzleInfo> out;
+    if (opt("query").empty()) { error = "needs --query PATH (the follower's query.sock)"; return out; }
+    query::PuzzlesRequest q;
+    for (;;) {
+        bool refused = false;
+        const auto ans = ask(opt("query"), opt("network"), q, error, refused);
+        const auto* a = ans ? std::get_if<query::PuzzlesAnswer>(&*ans) : nullptr;
+        if (!a) {
+            if (error.empty()) error = "no answer";
+            return {};
+        }
+        height = a->height;
+        out.insert(out.end(), a->puzzles.begin(), a->puzzles.end());
+        if (!a->more || a->puzzles.empty()) return out;
+        q.after = a->puzzles.back().id;
+    }
+}
+
+const char* puzzleStatusName(Puzzle::Status s) {
+    switch (s) {
+    case Puzzle::Status::Opening: return "opening";
+    case Puzzle::Status::Open: return "open";
+    case Puzzle::Status::Solved: return "solved";
+    case Puzzle::Status::Closing: return "closing";
+    case Puzzle::Status::Closed: return "closed";
+    }
+    return "?";
+}
+
+int puzzlesList() {
+    std::string error;
+    std::uint64_t height = 0;
+    const auto list = allPuzzles(height, error);
+    if (!error.empty()) { std::cerr << "puzzles: " << error << "\n"; return 2; }
+    std::cout << "height " << height << ": " << list.size() << " puzzle(s)\n";
+    for (const auto& x : list) {
+        const Puzzle& z = x.puzzle;
+        std::cout << "puzzle " << hex(x.id) << "  " << puzzleStatusName(z.status) << "\n"
+                  << "  discrete log in F_p: find x with g^x = h mod p\n"
+                  << "  p = " << z.spec.p.get_str() << " (" << mpz_sizeinbase(z.spec.p.get_mpz_t(), 2) << " bits)\n"
+                  << "  g = " << z.spec.witness.get_str() << "\n"
+                  << "  h = " << z.target.get_str() << "\n"
+                  << "  prize " << primeText(z.spec.prize) << " P (vault holds " << primeText(x.vault) << " P), deposit "
+                  << primeText(z.spec.deposit) << " P, reveal window " << z.spec.reveal_window << " blocks\n"
+                  << "  opened at height " << z.opened << ", " << z.commits.size() << " open commit(s)"
+                  << (z.first_valid ? ", first valid reveal at height " + std::to_string(z.first_valid) : std::string()) << "\n"
+                  << "  explanation " << hex(z.spec.explanation) << "\n";
+        if (z.status == Puzzle::Status::Solved)
+            std::cout << "  SOLVED at height " << z.settled << " by " << z.winner << ": x = " << z.answer.get_str() << "\n";
+    }
+    return 0;
+}
+
+// State of a solve in progress, so a rerun resumes it: ~/.primechain-next/puzzle-<network>-<ID>.
+std::string puzzleSolvePath(const std::string& id) {
+    const char* home = std::getenv("HOME");
+    return std::string(home ? home : ".") + "/.primechain-next/puzzle-" + opt("network") + "-" + id;
+}
+
+int puzzleSolve() {
+    std::string error;
+    KeyPair k;
+    if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << "puzzle-solve: " << error << "\n"; return 1; }
+    const Address me = addressOfKey(k.public_key);
+    if (opt("puzzle").empty() || opt("answer").empty() || opt("query").empty()) {
+        std::cerr << "puzzle-solve: needs --puzzle ID, --answer X and --query PATH\n";
+        return 64;
+    }
+    Bytes raw_id;
+    Hash256 id{};
+    if (!unhex(opt("puzzle"), raw_id) || raw_id.size() != id.size()) { std::cerr << "puzzle-solve: bad --puzzle\n"; return 64; }
+    std::copy(raw_id.begin(), raw_id.end(), id.begin());
+    Integer answer;
+    if (answer.set_str(opt("answer"), 10) != 0 || answer < 0) { std::cerr << "puzzle-solve: bad --answer\n"; return 64; }
+    auto find = [&](std::uint64_t& height) -> std::optional<query::PuzzleInfo> {
+        for (const auto& x : allPuzzles(height, error))
+            if (x.id == id) return x;
+        return std::nullopt;
+    };
+    std::uint64_t height = 0;
+    auto info = find(height);
+    if (!info) { std::cerr << "puzzle-solve: " << (error.empty() ? "no such puzzle" : error) << "\n"; return 1; }
+    {  // check the answer locally first: a wrong one would only lose the deposit
+        Integer y;
+        mpz_powm(y.get_mpz_t(), info->puzzle.spec.witness.get_mpz_t(), answer.get_mpz_t(), info->puzzle.spec.p.get_mpz_t());
+        if (y != info->puzzle.target || answer >= info->puzzle.spec.p - 1) {
+            std::cerr << "puzzle-solve: g^x mod p is not h (or x > p - 2): not a solution\n";
+            return 1;
+        }
+    }
+    Connection conn(opt("network"));
+    if (!connect(conn, error)) { std::cerr << "puzzle-solve: " << error << "\n"; return 2; }
+    const std::string state_path = puzzleSolvePath(opt("puzzle"));
+    Bytes salt;
+    {
+        std::ifstream in(state_path);
+        std::string salt_hex;
+        if (in >> salt_hex && !(unhex(salt_hex, salt) && salt.size() == kPuzzleSaltBytes)) salt.clear();
+    }
+    const Hash256 commitment = [&] {
+        if (salt.empty()) return Hash256{};
+        return puzzleCommitment(opt("network"), id, me, salt, answer);
+    }();
+    const bool committed = !salt.empty() && std::any_of(info->puzzle.commits.begin(), info->puzzle.commits.end(),
+                                                         [&](const PuzzleCommitRecord& c) { return c.commitment == commitment; });
+    if (salt.empty()) {
+        if (info->puzzle.status != Puzzle::Status::Open || info->puzzle.first_valid != 0) {
+            std::cerr << "puzzle-solve: the puzzle is " << puzzleStatusName(info->puzzle.status)
+                      << (info->puzzle.first_valid ? " and already has a valid reveal: commits are closed" : "") << "\n";
+            return 1;
+        }
+        const Amount deposit = info->puzzle.spec.deposit;
+        Amount fee;
+        if (!feeArg(fee, error)) { std::cerr << "puzzle-solve: " << error << "\n"; return 64; }
+        const auto a = spendableAccount(conn, me, error);
+        if (!a) { std::cerr << "puzzle-solve: " << error << "\n"; return 2; }
+        const Amount need = *deposit.add(fee);
+        const wire::AccountHolding* best = nullptr;
+        for (const auto& h : a->holdings)
+            if (h.ring == 0 && !(h.amount < need) && (!best || best->amount < h.amount)) best = &h;
+        if (!best) { std::cerr << "puzzle-solve: no main-chain prime holding covers the deposit and fee (" << primeText(need) << " P)\n"; return 1; }
+        salt.assign(kPuzzleSaltBytes, 0);
+        if (::getrandom(salt.data(), salt.size(), 0) != static_cast<ssize_t>(salt.size())) { std::cerr << "puzzle-solve: no randomness\n"; return 1; }
+        PuzzleTx c;
+        c.network_id = opt("network");
+        c.kind = PuzzleKind::Commit;
+        c.puzzle = id;
+        c.solver = me;
+        c.commitment = puzzleCommitment(c.network_id, id, me, salt, answer);
+        c.deposit_asset = best->asset;
+        c.deposit = deposit;
+        c.nonce = freeNonces(*a, readSentLog(), 1).at(0);
+        if (!a->key_registered) c.public_key = k.public_key;
+        auto sig = signWithKey(k.secret_key, puzzleSigningPayload(c), error);
+        if (!sig) { std::cerr << "puzzle-solve: " << error << "\n"; return 1; }
+        c.signature = *sig;
+        std::cout << "puzzle-solve: commit to your answer (hidden until the reveal), deposit " << primeText(deposit) << " P of p"
+                  << best->asset.get_str() << ", returned with a valid reveal\n";
+        if (!confirm("puzzle-solve")) return 1;
+        std::filesystem::create_directories(std::filesystem::path(state_path).parent_path());
+        {
+            std::ofstream out(state_path, std::ios::trunc);
+            out << hex(salt) << "\n";
+            if (!out.flush()) { std::cerr << "puzzle-solve: cannot write " << state_path << "\n"; return 1; }
+        }
+        const Hash256 h = sha3(encode(c));
+        appendSentLog("tx " + hex(h) + " " + std::to_string(c.nonce) + " " + std::to_string(std::time(nullptr)) + " puzzle-commit 0 " +
+                          c.deposit_asset.get_str() + "\n", error);
+        const auto r = conn.submit(c, 10, error);
+        if (!r || r->code != wire::ResultCode::Accepted) {
+            std::cerr << "puzzle-solve: commit " << (r ? std::string(resultName(r->code)) + " " + r->reason : error) << "\n";
+            std::filesystem::remove(state_path);
+            return 1;
+        }
+        std::cout << "commit sent: " << hex(h) << "\n";
+    } else {
+        std::cout << "puzzle-solve: resuming (salt in " << state_path << ")\n";
+    }
+    // Wait until the commit is in a block, then reveal in a later block.
+    const Hash256 mine = puzzleCommitment(opt("network"), id, me, salt, answer);
+    std::uint64_t committed_at = 0;
+    for (int i = 0; !committed && committed_at == 0; ++i) {
+        info = find(height);
+        if (!info) { std::cerr << "puzzle-solve: the puzzle is gone: " << error << "\n"; return 1; }
+        for (const auto& c : info->puzzle.commits)
+            if (c.commitment == mine) committed_at = c.height;
+        if (committed_at) break;
+        if (info->puzzle.status != Puzzle::Status::Open) { std::cerr << "puzzle-solve: the puzzle is " << puzzleStatusName(info->puzzle.status) << "\n"; return 1; }
+        if (i > 200) { std::cerr << "puzzle-solve: the commit is not in a block after 10 minutes; rerun to keep waiting\n"; return 1; }
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+    }
+    for (int i = 0; height <= committed_at && i < 200; ++i) {  // the reveal goes in a block after the commit's
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        info = find(height);
+    }
+    PuzzleTx v;
+    v.network_id = opt("network");
+    v.kind = PuzzleKind::Reveal;
+    v.puzzle = id;
+    v.solver = me;
+    v.salt = salt;
+    v.answer = answer;
+    const auto r = conn.submit(v, 10, error);
+    if (!r) { std::cerr << "puzzle-solve: reveal: " << error << "\n"; return 2; }
+    std::cout << "reveal: " << resultName(r->code) << (r->reason.empty() ? "" : " (" + r->reason + ")") << "\n";
+    if (r->code != wire::ResultCode::Accepted && r->reason.find("already") == std::string::npos) return 1;
+    for (int i = 0; i < 300; ++i) {
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        info = find(height);
+        if (!info || info->puzzle.status != Puzzle::Status::Open) break;
+    }
+    if (!info) { std::cerr << "puzzle-solve: " << error << "\n"; return 2; }
+    if (info->puzzle.status == Puzzle::Status::Solved) {
+        std::filesystem::remove(state_path);
+        if (info->puzzle.winner == me) {
+            std::cout << "puzzle-solve: you won " << primeText(info->puzzle.spec.prize) << " P at height " << info->puzzle.settled << "\n";
+            return 0;
+        }
+        std::cout << "puzzle-solve: an earlier commit won (" << info->puzzle.winner << "); your deposit is returned\n";
+        return 1;
+    }
+    std::cout << "puzzle-solve: still open; rerun to keep watching\n";
+    return 1;
+}
+
 int bankCosign() {
     std::string error;
     KeyPair k;
@@ -3046,6 +3257,7 @@ int main(int argc, char** argv) {
         }
         if (command == "banks") return banksList();
         if (command == "rings") return ringsList();
+        if (command == "puzzles") return puzzlesList();
         if (command == "ring-find" && !flag("open")) return ringFind();  // --open needs --network and --connect (below)
         // Bank drill 2026-12-15: neither connects to a validator (a quote is only signed; orders come from the follower).
         if (command == "fx-quote") return fxQuote();
@@ -3110,6 +3322,7 @@ int main(int argc, char** argv) {
         if (command == "ring-open") return ringOpen();
         if (command == "ring-find") return ringFind();
         if (command == "ring-payee") return ringPayee();
+        if (command == "puzzle-solve") return puzzleSolve();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
         return 2;

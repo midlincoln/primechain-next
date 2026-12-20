@@ -2,6 +2,7 @@
 // Data model for the PrimeChain Next main chain (design decisions D2, D4, D9, D10, D12).
 #include "primechain_next/codec.hpp"
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -164,7 +165,9 @@ enum class GovernanceKind : std::uint8_t {
     ValidatorAdd = 2,
     ValidatorRemove = 3,
     RingPause = 4,
-    EmergencyPause = 5
+    EmergencyPause = 5,
+    PuzzleOpen = 6,   // puzzles, part 1 (monetary-layer.md, "Puzzles and prizes")
+    PuzzleClose = 7
 };
 
 // D20: one parameter changed from `old_value` (must be the value in force) to `new_value`.
@@ -172,6 +175,28 @@ struct ParameterChange {
     std::uint32_t id{0};
     u128 old_value{0};
     u128 new_value{0};
+};
+
+// Puzzles, part 1 (monetary-layer.md, "Puzzles, part 1"): a protocol puzzle opened by a validator vote.
+// Check kind 1: the discrete log in F_p. p comes with a Pratt certificate whose witness is g, so g
+// generates F_p*; h is derived when the puzzle opens (puzzleTarget). The prize moves from the Fed fund.
+constexpr std::uint64_t kPuzzleDiscreteLog = 1;
+constexpr std::size_t kMaxOpenPuzzles = 16;        // puzzles open at once, at most
+constexpr std::size_t kMaxPuzzleCommits = 64;      // open commits per puzzle, at most
+constexpr std::uint64_t kPuzzleCommitLife = 100;   // blocks a commit waits for its reveal
+constexpr std::uint64_t kMaxPuzzleRevealWindow = 100;
+constexpr std::size_t kPuzzleSaltBytes = 32;
+struct PuzzleSpec {
+    std::uint64_t check{kPuzzleDiscreteLog};
+    Integer p;                            // prime, at most the integer limit (64 bytes)
+    Integer witness;                      // g: the Pratt witness of p, a generator of F_p*
+    std::vector<Integer> factors;         // distinct prime factors of p - 1, ascending
+    std::vector<PrattStep> steps;
+    Amount prize;                         // micro-units of main-chain primes, from the Fed fund (> 0)
+    Amount deposit;                       // with each commit (0 allowed), in one main-chain prime
+    std::uint64_t reveal_window{3};       // blocks after the first valid reveal in which earlier commits may reveal
+    Hash256 explanation{};                // sha3 of the explanation text (on the site)
+    bool operator==(const PuzzleSpec&) const = default;
 };
 
 struct GovernanceProposal {
@@ -184,6 +209,8 @@ struct GovernanceProposal {
     std::uint64_t ring{0};               // RingPause (>= 1); EmergencyPause (0 = all rings)
     bool pause{true};                    // RingPause: pause (true) or unpause (false)
     Hash256 evidence{};                  // EmergencyPause: hash of the fault report (nonzero), on chain
+    PuzzleSpec puzzle;                   // PuzzleOpen
+    Hash256 puzzle_id{};                 // PuzzleClose: the puzzle (the ID of its opening proposal)
     std::uint64_t effective_height{0};
     std::uint64_t expiry_height{0};      // votes are accepted only in blocks up to this height
     std::uint64_t sequence{0};
@@ -398,6 +425,67 @@ Address fedLoanAddress(const Hash256& loan); // the keyless holder of a defaulte
 Address fedFundAddress();                     // the keyless Fed fund: "pcfd1_" + 40 hex
 constexpr std::size_t kMaxPledgedNotes = 64;
 Hash256 fxTradeId(const BankTx& trade);       // sha3 over the trade's signing payload
+
+// PUZZLE (main-block transaction, puzzles part 1): a solver's commit, then its reveal.
+//   Commit - signed by the solver: commitment = puzzleCommitment(network, puzzle, solver, salt, answer),
+//            the puzzle's deposit in `deposit_asset` (a main-chain prime) plus the minimum fee.
+//   Reveal - no signature (only the solver knows the salt): puzzle, solver, salt, answer. Valid at least
+//            one block after its commit and while the puzzle is open.
+enum class PuzzleKind : std::uint8_t { Commit = 1, Reveal = 2 };
+struct PuzzleTx {
+    std::uint64_t version{kVersion1};
+    std::string network_id;
+    PuzzleKind kind{PuzzleKind::Commit};
+    Hash256 puzzle{};
+    Address solver;
+    Hash256 commitment{};                 // commit
+    Integer deposit_asset;                // commit
+    Amount deposit;                       // commit: exactly the puzzle's deposit
+    std::uint64_t nonce{0};               // commit: the solver's nonce sequence, shared with transfers
+    Bytes public_key;                     // commit: optional once registered
+    Bytes signature;                      // commit
+    Bytes salt;                           // reveal: kPuzzleSaltBytes
+    Integer answer;                       // reveal: x with g^x = h mod p
+    bool operator==(const PuzzleTx&) const = default;
+};
+Bytes puzzleSigningPayload(const PuzzleTx& tx);
+Bytes encode(const PuzzleTx& tx);
+bool decode(const Bytes& data, PuzzleTx& out, const Limits& limits, std::string& error);
+Hash256 puzzleCommitment(const std::string& network_id, const Hash256& puzzle, const Address& solver, const Bytes& salt,
+                         const Integer& answer);
+Address puzzleVaultAddress(const Hash256& puzzle);  // the keyless vault holding a puzzle's prize: "pcpz1_" + 40 hex
+// h for a discrete-log puzzle: from the hash of the block before the opening and the puzzle ID, in [2, p - 2].
+Integer puzzleTarget(const Integer& p, const Hash256& previous_block, const Hash256& puzzle);
+
+// A puzzle's state (engine_puzzles.cpp applies the rules; the query socket reports it).
+struct PuzzleCommitRecord {
+    std::uint64_t height{0};      // block of the commit
+    std::uint64_t index{0};       // its position among the block's puzzle transactions
+    Address solver;
+    Hash256 commitment{};
+    Integer deposit_asset;
+    Amount deposit;
+    bool revealed{false};         // a valid reveal was included
+    bool operator==(const PuzzleCommitRecord&) const = default;
+};
+struct Puzzle {
+    enum class Status : std::uint8_t { Opening = 1, Open = 2, Solved = 3, Closing = 4, Closed = 5 };
+    PuzzleSpec spec;
+    Status status{Status::Opening};
+    Integer target;               // h, from the block before the opening
+    std::uint64_t opened{0};      // height the vote took effect
+    std::uint64_t first_valid{0}; // block of the first valid reveal (0 = none yet)
+    std::uint64_t settled{0};     // block it was solved or closed
+    Address winner;               // solved
+    Integer answer;               // solved: the winning x
+    std::vector<PuzzleCommitRecord> commits;  // open commits (cleared when settled)
+    bool operator==(const Puzzle&) const = default;
+};
+using PuzzleTable = std::map<Hash256, Puzzle>;  // by puzzle ID (the ID of its opening proposal)
+
+void encode(Writer& w, const Hash256& id, const Puzzle& z);  // one puzzle table entry (snapshots, the state root, queries)
+bool decode(Reader& r, Hash256& id, Puzzle& z, const Limits& limits);
+
 Address auctionEscrowAddress();               // the keyless account holding ring-auction bids: "pcau1_" + 40 hex
 Address fxEscrowAddress();                    // the keyless account holding locked FX primes: "pcfx1_" + 40 hex
 constexpr std::uint64_t kFxBtc = 1, kFxUsdtTron = 2;                 // the currencies (fixed until governance, T2)
@@ -460,6 +548,7 @@ struct Block {
     // without notes keep their encoding and hash.
     std::vector<NoteTx> notes;
     std::vector<BankTx> banks;  // M3: after the notes; encoded only when there are any
+    std::vector<PuzzleTx> puzzles;  // puzzles part 1: after the banks; encoded only when there are any
     std::vector<RefusalMark> refused;  // fix 1: in increasing order; encoded only when there are any
 };
 

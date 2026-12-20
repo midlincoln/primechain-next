@@ -74,6 +74,7 @@ add_library(primechain_next
     next/src/assets.cpp
     next/src/engine.cpp
     next/src/engine_rings.cpp
+    next/src/engine_puzzles.cpp
     next/src/engine_notes.cpp
     next/src/engine_banks.cpp
     next/src/engine_mining.cpp
@@ -129,6 +130,7 @@ add_test(NAME next_parameters COMMAND primechain-next-tests parameters)
 add_test(NAME next_generated_chain COMMAND primechain-next-tests chain 20000)
 add_test(NAME next_memo COMMAND primechain-next-tests memo)
 add_test(NAME next_certificates COMMAND primechain-next-tests certificates)
+add_test(NAME next_puzzles COMMAND primechain-next-tests puzzles)
 add_executable(primechain-next-state-tests next/tests/state_store_tests.cpp)
 set_target_properties(primechain-next-state-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(primechain-next-state-tests PRIVATE primechain_next)

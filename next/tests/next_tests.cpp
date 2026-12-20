@@ -3547,6 +3547,223 @@ void banksRealTests() {
 }
 
 // D2 revised and D21 (testnet 2): Pratt certificates, Miller-Rabin, the incremental asset tree.
+// Puzzles, part 1 (monetary-layer.md, "Puzzles, part 1"): a discrete-log puzzle opened by a vote and paid from
+// the Fed fund; the earliest commit with a valid reveal wins; deposits; closing; a restart from disk.
+void puzzleTests() {
+    namespace fs = std::filesystem;
+    std::string tmpl = (fs::temp_directory_path() / "pcnext-puzzle-XXXXXX").string();
+    require(mkdtemp(tmpl.data()) != nullptr, "temp dir");
+    const std::string dir = (fs::path(tmpl) / "chain").string();
+    Policy policy;
+    policy.governance_notice = 3;
+    policy.epoch_length = 1000;
+    policy.snapshot_interval = 5;
+    const Val val = newVal(policy.network_id);
+    Genesis genesis;
+    genesis.validators.push_back(val.record);
+    const std::vector<Miner> miners{newMiner(), newMiner()};
+    const Miner S = newMiner(), T = newMiner(), U = newMiner();
+    std::string error;
+    auto e = Engine::open(dir, policy, genesis, error);
+    require(e.has_value(), "create store: " + error);
+    mineTo(*e, 1500, miners);
+    const Integer a = assetWith(*e, miners[0], 5000);
+    std::uint64_t n0 = e->nonce(miners[0].address);
+    // Fund the Fed fund and the solvers.
+    require(e->submitTransfer(makeTransfer(*e, miners[0], {{a, Amount(4001)}},
+                                           {{a, Amount(1000), fedFundAddress()}, {a, Amount(1000), S.address},
+                                            {a, Amount(1000), T.address}, {a, Amount(1000), U.address}}, a, 1, ++n0), error),
+            "funding: " + error);
+    mineDecided(*e, miners);
+    require(e->mainBalance(fedFundAddress()) == Amount(1000), "the Fed fund holds 1000");
+
+    // The puzzle: p with its Pratt certificate; g is the certificate's witness.
+    const std::uint64_t p = nextPrime(200000);
+    PuzzleSpec spec;
+    spec.p = p;
+    {
+        Integer w;
+        std::vector<Integer> f;
+        std::vector<PrattStep> st;
+        require(pratt::build(p, w, f, st), "certificate");
+        spec.witness = w;
+        spec.factors = f;
+        spec.steps = st;
+    }
+    spec.prize = Amount(600);
+    spec.deposit = Amount(10);
+    spec.reveal_window = 3;
+    spec.explanation = sha3(Bytes{'d', 'l', 'o', 'g'});
+    std::uint64_t sequence = 0;
+    auto vote = [&](Engine& eng, GovernanceProposal prop) {
+        prop.network_id = policy.network_id;
+        prop.validator_set_digest = eng.validatorSetDigest();
+        prop.expiry_height = eng.height() + 50;
+        prop.sequence = ++sequence;
+        GovernanceTx t;
+        t.kind = GovernanceTxKind::Vote;
+        t.proposal = prop;
+        t.signer_key = val.consensus.key.public_key;
+        t.signature = sign(val.consensus, governanceSigningPayload(t));
+        std::string why;
+        const bool ok = eng.submitGovernance(t, why);
+        error = why;
+        return std::make_pair(ok, proposalId(t.proposal));
+    };
+    {  // a bad certificate (a witness that is not a generator) and a zero prize are refused
+        GovernanceProposal bad;
+        bad.kind = GovernanceKind::PuzzleOpen;
+        bad.puzzle = spec;
+        bad.puzzle.witness = 1;
+        require(!vote(*e, bad).first && error.find("certificate") != std::string::npos, "bad certificate refused: " + error);
+        bad.puzzle = spec;
+        bad.puzzle.prize = Amount{};
+        require(!vote(*e, bad).first && error.find("prize") != std::string::npos, "a prize is needed: " + error);
+        --sequence;
+        --sequence;
+    }
+    GovernanceProposal open;
+    open.kind = GovernanceKind::PuzzleOpen;
+    open.puzzle = spec;
+    const auto [voted, id] = vote(*e, open);
+    require(voted, "open vote: " + error);
+    for (int i = 0; i < 8 && !(e->puzzles().count(id) && e->puzzles().at(id).status == Puzzle::Status::Open); ++i) mineDecided(*e, miners);
+    require(e->puzzles().count(id) && e->puzzles().at(id).status == Puzzle::Status::Open, "the puzzle opens after the notice");
+    const Puzzle& z0 = e->puzzles().at(id);
+    require(e->mainBalance(fedFundAddress()) == Amount(400) && e->mainBalance(puzzleVaultAddress(id)) == Amount(600),
+            "the prize moved from the Fed fund to the vault");
+    require(z0.target >= 2 && z0.target <= Integer(p - 2), "h in [2, p - 2]");
+    // Solve it by brute force (the test's p is small).
+    std::uint64_t x = 0;
+    {
+        Integer y = 1;
+        const Integer g = spec.witness, P = p;
+        for (x = 0; y != z0.target; ++x) y = Integer(y * g) % P;  // ends with y = g^x
+        Integer check;
+        mpz_powm_ui(check.get_mpz_t(), g.get_mpz_t(), x, P.get_mpz_t());
+        require(check == z0.target, "brute force found x");
+    }
+    auto salt = [](std::uint8_t b) { return Bytes(kPuzzleSaltBytes, b); };
+    auto commit = [&](const Miner& who, std::uint64_t answer, std::uint8_t sb) {
+        PuzzleTx t;
+        t.network_id = policy.network_id;
+        t.kind = PuzzleKind::Commit;
+        t.puzzle = id;
+        t.solver = who.address;
+        t.commitment = puzzleCommitment(policy.network_id, id, who.address, salt(sb), Integer(answer));
+        t.deposit_asset = a;
+        t.deposit = spec.deposit;
+        t.nonce = e->nonce(who.address) + 1;
+        if (!e->hasKey(who.address)) t.public_key = who.key.public_key;
+        t.signature = sign(who, puzzleSigningPayload(t));
+        return t;
+    };
+    auto reveal = [&](const Miner& who, std::uint64_t answer, std::uint8_t sb) {
+        PuzzleTx t;
+        t.network_id = policy.network_id;
+        t.kind = PuzzleKind::Reveal;
+        t.puzzle = id;
+        t.solver = who.address;
+        t.salt = salt(sb);
+        t.answer = answer;
+        return t;
+    };
+    const Amount s0 = e->mainBalance(S.address), t0 = e->mainBalance(T.address), u0 = e->mainBalance(U.address);
+    // S commits first; U commits a wrong answer.
+    require(e->submitPuzzle(commit(S, x, 1), error), "S commits: " + error);
+    require(e->submitPuzzle(commit(U, x + 1, 3), error), "U commits: " + error);
+    {  // a reveal in the same block as its commit is left out (it comes at least one block later)
+        require(e->submitPuzzle(reveal(S, x, 1), error), "S's early reveal is queued: " + error);
+        const Block b = [&] { mineDecided(*e, miners); return e->blocks().back(); }();
+        require(b.puzzles.size() == 2, "the block holds the two commits only");
+        require(e->pendingPuzzleCount() == 1, "the reveal waits");
+    }
+    // S's waiting reveal is included in the next block: the first valid one opens the window.
+    mineDecided(*e, miners);
+    require(e->puzzles().at(id).first_valid == e->height(), "S's reveal is the first valid one");
+    // U's wrong answer and T's commit after the window opened are queued (their form is fine) but never included.
+    require(e->submitPuzzle(reveal(U, x + 1, 3), error), "U's wrong reveal is queued: " + error);
+    require(e->submitPuzzle(commit(T, x, 2), error), "T's late commit is queued: " + error);
+    mineDecided(*e, miners);
+    require(e->blocks().back().puzzles.empty(), "the wrong reveal and the late commit are left out");
+    for (const auto& c : e->puzzles().at(id).commits) require(c.solver != T.address, "commits are closed in the window");
+    for (int i = 0; i < 6 && e->puzzles().at(id).status == Puzzle::Status::Open; ++i) mineDecided(*e, miners);
+    const Puzzle& z = e->puzzles().at(id);
+    require(z.status == Puzzle::Status::Solved && z.winner == S.address && z.answer == Integer(x), "S wins with x");
+    require(e->mainBalance(S.address) == *(*s0.add(Amount(600))).sub(Amount(1)), "S: prize, deposit back, fee paid");
+    require(e->mainBalance(U.address) == *u0.sub(Amount(11)), "U: wrong answer, deposit forfeited and fee paid");
+    require(e->mainBalance(T.address) == t0, "T's late commit was never included");
+    require(e->mainBalance(puzzleVaultAddress(id)) == Amount{}, "the vault is empty");
+    require(e->pendingPuzzleCount() == 0, "waiting puzzle transactions of a solved puzzle are dropped");
+
+    // Earliest commit wins although a later commit reveals first.
+    GovernanceProposal open2 = open;
+    open2.puzzle.prize = Amount(300);
+    const auto [voted2, id2] = vote(*e, open2);
+    require(voted2, "second puzzle: " + error);
+    for (int i = 0; i < 8 && !(e->puzzles().count(id2) && e->puzzles().at(id2).status == Puzzle::Status::Open); ++i) mineDecided(*e, miners);
+    require(e->puzzles().at(id2).status == Puzzle::Status::Open, "second puzzle open");
+    std::uint64_t x2 = 0;
+    {
+        Integer y = 1;
+        const Integer g = spec.witness, P = p;
+        for (x2 = 0; y != e->puzzles().at(id2).target; ++x2) y = Integer(y * g) % P;
+    }
+    auto commit2 = [&](const Miner& who, std::uint8_t sb) { PuzzleTx t = commit(who, x2, sb); t.puzzle = id2;
+        t.commitment = puzzleCommitment(policy.network_id, id2, who.address, salt(sb), Integer(x2));
+        t.signature = sign(who, puzzleSigningPayload(t)); return t; };
+    auto reveal2 = [&](const Miner& who, std::uint8_t sb) { PuzzleTx t = reveal(who, x2, sb); t.puzzle = id2; return t; };
+    require(e->submitPuzzle(commit2(S, 4), error), "S commits on puzzle 2: " + error);
+    mineDecided(*e, miners);
+    require(e->submitPuzzle(commit2(T, 5), error), "T commits later: " + error);
+    mineDecided(*e, miners);
+    require(e->submitPuzzle(reveal2(T, 5), error), "T reveals first: " + error);
+    mineDecided(*e, miners);
+    require(e->puzzles().at(id2).first_valid == e->height(), "T's reveal opens the window");
+    require(e->submitPuzzle(reveal2(S, 4), error), "S reveals within the window: " + error);
+    for (int i = 0; i < 6 && e->puzzles().at(id2).status == Puzzle::Status::Open; ++i) mineDecided(*e, miners);
+    require(e->puzzles().at(id2).winner == S.address, "the earliest commit wins, not the earliest reveal");
+
+    // Closing an unsolved puzzle returns its prize; an opening the Fed fund cannot pay is dropped.
+    const Amount fund_before = e->mainBalance(fedFundAddress());
+    GovernanceProposal open3 = open;
+    open3.puzzle.prize = Amount(50);
+    const auto [voted3, id3] = vote(*e, open3);
+    require(voted3, "third puzzle: " + error);
+    for (int i = 0; i < 8 && !(e->puzzles().count(id3) && e->puzzles().at(id3).status == Puzzle::Status::Open); ++i) mineDecided(*e, miners);
+    require(e->mainBalance(fedFundAddress()) == *fund_before.sub(Amount(50)), "third prize moved");
+    GovernanceProposal close;
+    close.kind = GovernanceKind::PuzzleClose;
+    close.puzzle_id = id3;
+    require(vote(*e, close).first, "close vote: " + error);
+    for (int i = 0; i < 8 && e->puzzles().at(id3).status != Puzzle::Status::Closed; ++i) mineDecided(*e, miners);
+    require(e->puzzles().at(id3).status == Puzzle::Status::Closed && e->mainBalance(fedFundAddress()) == fund_before,
+            "closing returns the prize to the Fed fund");
+    GovernanceProposal open4 = open;
+    open4.puzzle.prize = *fund_before.add(Amount(1));
+    const auto [voted4, id4] = vote(*e, open4);
+    require(voted4, "fourth puzzle vote: " + error);
+    for (int i = 0; i < 8; ++i) mineDecided(*e, miners);
+    require(!e->puzzles().count(id4) && e->mainBalance(fedFundAddress()) == fund_before, "an opening the fund cannot pay is dropped");
+
+    // A restart from disk gives the same state, puzzles included.
+    const Hash256 tip = e->tip(), state = e->stateRoot();
+    const PuzzleTable table = e->puzzles();
+    e.reset();
+    auto again = Engine::open(dir, policy, genesis, error);
+    require(again && again->tip() == tip && again->stateRoot() == state && again->puzzles() == table, "restart: " + error);
+    // Blocks with puzzle transactions round-trip through the codec.
+    std::size_t with = 0;
+    for (const auto& b : again->blocks()) {
+        if (b.puzzles.empty()) continue;
+        ++with;
+        Block back;
+        require(decode(encode(b), back, policy.limits, error) && encode(back) == encode(b), "block codec: " + error);
+    }
+    fs::remove_all(tmpl);
+    std::cout << "puzzles: " << checks << " checks passed\n";
+}
+
 void certificateTests() {
     std::string error;
     // Miller-Rabin agrees with trial division, and on known strong pseudoprimes.
@@ -3628,6 +3845,7 @@ int main(int argc, char** argv) {
         else if (mode == "banks") banksTests();
         else if (mode == "banks_real") banksRealTests();
         else if (mode == "certificates") certificateTests();
+        else if (mode == "puzzles") puzzleTests();
         else throw std::runtime_error("usage: primechain-next-tests codec|engine|transfers|persistence|parameters|chain|caps|memo [limit]");
         return 0;
     } catch (const std::exception& e) {

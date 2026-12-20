@@ -509,6 +509,22 @@ bool answerNotes(const QueryEnv& env, const query::NotesRequest& q, Answer& out,
     return true;
 }
 
+bool answerPuzzles(const QueryEnv& env, const query::PuzzlesRequest& q, Answer& out, std::string&) {
+    const Engine& engine = *env.engine;
+    query::PuzzlesAnswer a;
+    a.height = engine.height();
+    const auto& table = engine.puzzles();
+    for (auto it = q.after == Hash256{} ? table.begin() : table.upper_bound(q.after); it != table.end(); ++it) {
+        if (a.puzzles.size() >= query::kDefaultPage) {
+            a.more = true;
+            break;
+        }
+        a.puzzles.push_back(query::PuzzleInfo{it->first, it->second, engine.mainBalance(puzzleVaultAddress(it->first))});
+    }
+    out = std::move(a);
+    return true;
+}
+
 bool answerRings(const QueryEnv& env, const query::RingsRequest& q, Answer& out, std::string&) {
     const Engine& engine = *env.engine;
     const RingRegistry& reg = engine.rings();
@@ -666,6 +682,7 @@ bool answerQuery(const QueryEnv& env, const query::Request& request, Answer& out
     if (const auto* q = std::get_if<query::NotesRequest>(&request)) return answerNotes(env, *q, out, reason);
     if (const auto* q = std::get_if<query::BanksRequest>(&request)) return answerBanks(env, *q, out, reason);
     if (const auto* q = std::get_if<query::RingsRequest>(&request)) return answerRings(env, *q, out, reason);
+    if (const auto* q = std::get_if<query::PuzzlesRequest>(&request)) return answerPuzzles(env, *q, out, reason);
     return answerStatus(env, out);
 }
 

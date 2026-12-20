@@ -139,6 +139,7 @@ struct RequestWriter {
         w.hash(q.redemption);
     }
     void operator()(const RingsRequest& q) const { w.varint(q.after); }
+    void operator()(const PuzzlesRequest& q) const { w.hash(q.after); }
 };
 
 // ---------------------------------------------------------------- answers
@@ -276,6 +277,15 @@ struct AnswerWriter {
             w.text(x.auction_best);
             w.amount(x.auction_amount);
             w.u8(x.part2 ? 1 : 0);
+        }
+        w.u8(a.more ? 1 : 0);
+    }
+    void operator()(const PuzzlesAnswer& a) const {
+        w.varint(a.height);
+        w.varint(a.puzzles.size());
+        for (const auto& x : a.puzzles) {
+            encode(w, x.id, x.puzzle);
+            w.amount(x.vault);
         }
         w.u8(a.more ? 1 : 0);
     }
@@ -628,6 +638,19 @@ bool decodeAnswerBody(std::size_t index, Reader& r, const Bytes& body, Answer& o
         out = std::move(a);
         return true;
     }
+    case 13: {
+        PuzzlesAnswer a;
+        std::uint64_t n = 0;
+        if (!r.varint(a.height) || !readCount(r, n) || n > kMaxPage) return false;
+        for (std::uint64_t i = 0; i < n; ++i) {
+            PuzzleInfo x;
+            if (!decode(r, x.id, x.puzzle, Limits{}) || !r.amount(x.vault)) return false;
+            a.puzzles.push_back(std::move(x));
+        }
+        if (!readFlag(r, a.more)) return false;
+        out = std::move(a);
+        return true;
+    }
     }
     return false;
 }
@@ -763,12 +786,14 @@ wire::Type typeAt(std::size_t index) {
     if (index == 10) return wire::Type::NotesRequest;
     if (index == 11) return wire::Type::BanksRequest;
     if (index == 12) return wire::Type::RingsRequest;
+    if (index == 13) return wire::Type::PuzzlesRequest;
     return static_cast<wire::Type>(wire::kFirstQueryType + index);
 }
 int indexOfType(std::uint8_t type) {
     if (type == static_cast<std::uint8_t>(wire::Type::NotesRequest)) return 10;
     if (type == static_cast<std::uint8_t>(wire::Type::BanksRequest)) return 11;
     if (type == static_cast<std::uint8_t>(wire::Type::RingsRequest)) return 12;
+    if (type == static_cast<std::uint8_t>(wire::Type::PuzzlesRequest)) return 13;
     if (type >= wire::kFirstQueryType && type <= static_cast<std::uint8_t>(wire::Type::QueryStatusRequest))
         return type - wire::kFirstQueryType;
     return -1;
@@ -867,6 +892,12 @@ bool decodeRequest(wire::Type type, const Bytes& body, Request& out, std::string
     case 12: {
         RingsRequest q;
         ok = r.varint(q.after);
+        if (ok) out = q;
+        break;
+    }
+    case 13: {
+        PuzzlesRequest q;
+        ok = r.hash(q.after);
         if (ok) out = q;
         break;
     }
