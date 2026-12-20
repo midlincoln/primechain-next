@@ -2172,6 +2172,28 @@ approved by a validator vote, so no single validator can move reserve into a
 puzzle. Open: units or cash notes as prizes (units until cash exists), who sets
 puzzles (the founder first, a vote later), and the ceremony for rungs.
 
+#### Puzzles, part 1: discrete log in F_p (agreed 2026-12-20, being built)
+
+- **Opening:** a validator vote of a new kind, PuzzleOpen. It carries the check
+  kind (1 = discrete log in F_p), p with a Pratt certificate whose witness is
+  g (so validators know p is prime and g generates F_p*), the prize in
+  micro-units, and the hash of the explanation text. When it takes effect, the
+  prize moves from the Fed fund to the puzzle's keyless vault; if the fund holds
+  less, the puzzle does not open. h is derived from the hash of the block
+  before the opening, so nobody knows x with g^x = h. p is at most a voted
+  number of bits; at most a voted number of puzzles are open at once.
+- **Claiming (main-block transactions):** PuzzleCommit carries a hash of
+  (network, solver, salt, answer), a deposit (voted parameter) and the fee,
+  signed by the solver. PuzzleReveal, at least one block later, carries the salt
+  and x; validators check g^x = h mod p.
+- **Winner:** the earliest commit with a valid reveal. Reveals are accepted for
+  3 blocks after the first valid one; then the prize goes to the winner, every
+  deposit with a valid reveal is returned, and the answer stays on chain.
+  Deposits of commits never revealed go to the fee pool when the puzzle closes.
+- **Closing unsolved:** a PuzzleClose vote returns the prize to the Fed fund.
+- **No reset:** puzzle data is encoded only when present, so old blocks and
+  state roots are unchanged.
+
 ### Note design ideas (2026-11-24; display and metadata, not protocol)
 
 - **Mint marks:** each note shows the seal of the validator that signed it,
