@@ -2143,11 +2143,12 @@ issued, held and paid by the protocol.
 - **Teaching:** each puzzle carries a short explanation (its hash on chain,
   the text on primechainlabs.com): what the problem is, why it matters, what
   a solution would mean. The site lists open puzzles, prizes and solvers.
-- **Pace without a clock:** not a puzzle every block. A voted share of each
-  block's issuance accrues to a puzzle budget; a queued puzzle opens when the
-  budget covers its prize; a cap limits how many are open at once. Ladder
-  rungs open when the rung below is solved. All of it counts blocks and
-  solutions, never time.
+- **Paid by the validators (founder, 2026-12-20):** prizes come solely from
+  the validators' reserve, never from block issuance or the block reward.
+  Validators open a puzzle by moving its prize from their reserve into the
+  puzzle's vault; nothing is set aside per block. A cap limits how many are
+  open at once. Ladder rungs open when the rung below is solved. Nothing
+  counts time.
 - **Weak cash as rungs (founder's idea):** series on deliberately small cash
   primes (for isogenies, about 160 bits for 2^40 work up to 320 bits for
   2^80; always far larger than block primes) are prize vaults only, never
@@ -2165,9 +2166,9 @@ issued, held and paid by the protocol.
   quantum canary.
 
 First step after the cash measurement: one puzzle by hand on a testnet (a
-discrete log in F_p), to try vault, claim and payout. Open: the prize source
-(issuance, block reward share or seigniorage; a voted parameter starting
-small), units or cash notes as prizes (units until cash exists), who sets
+discrete log in F_p), to try vault, claim and payout. Open: which
+reserve account pays and who approves each prize (a validator vote?), units
+or cash notes as prizes (units until cash exists), who sets
 puzzles (the founder first, a vote later), and the ceremony for rungs.
 
 ### Note design ideas (2026-11-24; display and metadata, not protocol)
