@@ -1,0 +1,20 @@
+PrimeChain puzzle 2: discrete log, safe prime
+
+Find x with g^x = h (mod p), where 0 <= x < p - 1.
+
+p = 18446744073709550147 (64 bits)
+p - 1 = 2 * q, with q = 9223372036854775073 prime
+
+g generates the whole group of nonzero numbers mod p. h was set by the chain
+from the block hash at the moment the puzzle opened.
+
+Why it is still breakable: p is a safe prime, so Pohlig-Hellman gives almost
+nothing; the hard part is a group of prime size q, about 2^63. Generic
+methods such as Pollard's rho or baby-step giant-step need about the square
+root of that, a few billion steps, which a modern computer does in minutes
+to hours. Real systems use p of 2048 bits or more, where the best known
+methods (the number field sieve) are far out of reach.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer X
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.

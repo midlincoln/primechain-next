@@ -1,0 +1,20 @@
+PrimeChain puzzle 1: discrete log, smooth group order
+
+Find x with g^x = h (mod p), where 0 <= x < p - 1.
+
+p = 11682905869181336791 (64 bits)
+p - 1 = 2 * 3 * 5 * 7 * 11 * 13 * 17 * 19^2 * 23 * 29 * 31 * 37 * 41 * 43 * 47
+
+g generates the whole group of nonzero numbers mod p. h was set by the chain
+from the block hash at the moment the puzzle opened, so nobody knew it in
+advance.
+
+Why it is breakable: the size of the group, p - 1, splits into small primes.
+The Pohlig-Hellman method solves the problem separately in each small piece
+(at most 47 possibilities each) and joins the answers with the Chinese
+remainder theorem. Discrete log is only hard when p - 1 has a large prime
+factor. This is why real systems choose p carefully.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer X
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.
