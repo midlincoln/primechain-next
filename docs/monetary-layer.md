@@ -2166,9 +2166,10 @@ issued, held and paid by the protocol.
   quantum canary.
 
 First step after the cash measurement: one puzzle by hand on a testnet (a
-discrete log in F_p), to try vault, claim and payout. Open: which
-reserve account pays and who approves each prize (a validator vote?), units
-or cash notes as prizes (units until cash exists), who sets
+discrete log in F_p), to try vault, claim and payout. Agreed
+(2026-12-20): prizes are paid from the Fed treasury, and each prize is
+approved by a validator vote, so no single validator can move reserve into a
+puzzle. Open: units or cash notes as prizes (units until cash exists), who sets
 puzzles (the founder first, a vote later), and the ceremony for rungs.
 
 ### Note design ideas (2026-11-24; display and metadata, not protocol)
