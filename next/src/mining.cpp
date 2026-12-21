@@ -48,7 +48,7 @@ std::optional<Work> nextWork(const ChainView& view, const Bytes& public_key, con
                              std::uint64_t chunk, std::string& error) {
     if (view.chain_frontier < 0 || view.chain_frontier >= kLargest || view.accepted_frontier < view.chain_frontier ||
         view.accepted_frontier >= kLargest) {
-        error = "the frontier is beyond the reference miner's small-number arithmetic (2^40)";
+        error = "the frontier is beyond the reference miner's small-number arithmetic (2^50)";
         return std::nullopt;
     }
     if (chunk == 0) { error = "chunk must be at least 1"; return std::nullopt; }

@@ -3,7 +3,7 @@
 // (`primechain-next-miner`) and the validator's dev miner (test networks only). It builds the next
 // range of composites with their divisors, or, once the gap to the next prime is covered, the closing
 // prime with its self-contained Pratt certificate (D2 revised, pratt.hpp). Primality is tested first
-// with a deterministic Miller-Rabin test; certificates are built only for primes. Integers from 2^40
+// with a deterministic Miller-Rabin test; certificates are built only for primes. Integers from 2^50
 // on are refused: trial division is the reference algorithm for divisors, not a fast one.
 #include "primechain_next/model.hpp"
 
@@ -12,7 +12,7 @@
 
 namespace primechain::next::mining {
 
-constexpr std::uint64_t kLargest = 1ull << 40;
+constexpr std::uint64_t kLargest = 1ull << 50;  // raised from 2^40 for side chains (2026-12-20): worst case ~3e7 trial divisions
 
 std::uint64_t smallestFactor(std::uint64_t n);
 bool isPrime(std::uint64_t n);

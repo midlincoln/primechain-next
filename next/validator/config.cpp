@@ -274,6 +274,11 @@ bool readGenesisFile(const std::string& path, GenesisFile& out, std::string& err
             if (!(parts >> a >> b) || !parseU64(a, id) || !parseU64(b, value) || !findParam(static_cast<std::uint32_t>(id)))
                 return bad("expected parameter <id> <value>");
             out.parameters[static_cast<std::uint32_t>(id)] = value;
+        } else if (word == "side_start") {
+            std::uint64_t value = 0;
+            if (!(parts >> a) || !parseU64(a, value) || value < 6 || value > (1ull << 62) || (parts >> b))
+                return bad("expected side_start <integer>, 6 to 2^62");
+            out.side_start = value;
         } else if (word == "lien_min_grace" || word == "auction_blocks") {
             std::uint64_t value = 0;
             if (!(parts >> a) || !parseU64(a, value) || value < 2 || value > 10000000 || (parts >> b))
@@ -298,6 +303,7 @@ bool writeGenesisFile(const std::string& path, const GenesisFile& file, std::str
     const Policy standard;
     if (file.lien_min_grace != standard.lien_min_grace) text += "lien_min_grace " + std::to_string(file.lien_min_grace) + "\n";
     if (file.auction_blocks != standard.auction_blocks) text += "auction_blocks " + std::to_string(file.auction_blocks) + "\n";
+    if (file.side_start != 0) text += "side_start " + std::to_string(file.side_start) + "\n";
     return writeNewFile(path, text, 0644, error);
 }
 
@@ -307,6 +313,7 @@ Policy policyFor(const GenesisFile& file) {
     p.parameters = file.parameters;
     p.lien_min_grace = file.lien_min_grace;
     p.auction_blocks = file.auction_blocks;
+    p.side_start = file.side_start;
     return p;
 }
 

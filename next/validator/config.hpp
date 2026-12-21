@@ -91,6 +91,7 @@ struct GenesisFile {
     // and "auction_blocks N"). Without the lines a network has the protocol's 30 days and a week.
     std::uint64_t lien_min_grace{Policy{}.lien_min_grace};
     std::uint64_t auction_blocks{Policy{}.auction_blocks};
+    std::uint64_t side_start{0};    // "side_start S": a side chain starting above S (side-chains.md; experiment)
 };
 bool readGenesisFile(const std::string& path, GenesisFile& out, std::string& error);
 bool writeGenesisFile(const std::string& path, const GenesisFile& file, std::string& error);

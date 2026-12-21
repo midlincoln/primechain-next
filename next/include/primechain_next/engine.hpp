@@ -48,6 +48,10 @@ struct Policy {
     // test networks (genesis file) may shorten them; a value other than the protocol's is part of digest(), so every node of a network agrees.
     std::uint64_t lien_min_grace{kLienMinGrace};
     std::uint64_t auction_blocks{kAuctionBlocks};
+    // Side chains (docs/side-chains.md; experiment 2026-12-20): 0 = the chain starts at 2 (D7). Otherwise
+    // genesis seeds the two largest primes below side_start instead of 2 and 3, and mining continues above
+    // them. Part of digest() only when set, so networks without it keep their genesis.
+    std::uint64_t side_start{0};
     ParameterValues genesisParameters() const;
     Hash256 digest() const;                     // genesis configuration: network, limits, starting table
 };

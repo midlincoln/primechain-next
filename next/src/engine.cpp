@@ -53,6 +53,10 @@ Hash256 Policy::digest() const {
         w.varint(lien_min_grace);
         w.varint(auction_blocks);
     }
+    if (side_start != 0) {  // side chains only (genesis file): absent, the digest is unchanged
+        w.text("side-start");
+        w.varint(side_start);
+    }
     return sha3(w.data());
 }
 
@@ -81,7 +85,15 @@ Engine::Engine(Policy policy, Genesis genesis) : policy_(std::move(policy)), val
     for (const auto& v : validators_) payouts.push_back(v.payout_address);
     ledger_.setValidators(0, payouts);
     // D7: genesis seeds the primes 2 (#1) and 3 (#2), with no rewards (nominal issue 0: no holders).
-    for (const unsigned long p : {2ul, 3ul}) {
+    // A side chain seeds the two largest primes below its start instead (side-chains.md).
+    std::vector<unsigned long> seeds{2ul, 3ul};
+    if (policy_.side_start != 0) {
+        if (policy_.side_start < 6 || policy_.side_start > (1ull << 62)) throw std::invalid_argument("side_start out of range");
+        seeds.clear();
+        for (std::uint64_t n = policy_.side_start - 1; seeds.size() < 2; --n)
+            if (pratt::isPrime64(n)) seeds.insert(seeds.begin(), static_cast<unsigned long>(n));
+    }
+    for (const unsigned long p : seeds) {
         chain_frontier_ = accepted_frontier_ = Integer(p);
         std::string error;
         if (!ledger_.addMainPrime(Integer(p), height_ + 1, Amount{}, error)) throw std::logic_error(error);
