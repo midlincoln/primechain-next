@@ -106,8 +106,10 @@ int usage() {
                  "                                        make its certificate with PARI/GP (apt install pari-gp), check it\n"
                  "                                        with the chain's verifier and write it; --open then runs ring-open\n"
                  "  ring-payee --network ID --connect HOST:PORT --key FILE --ring N --to ADDR [--fee X] [--yes]\n"
-                 "  puzzles --network ID --query PATH     the protocol puzzles: p, g, h, prize, status, winner\n"
-                 "  puzzle-solve --network ID --connect HOST:PORT --query PATH --key FILE --puzzle ID --answer X\n"
+                 "  puzzles --network ID (--query PATH | --connect HOST:PORT[,HOST:PORT]) [--json]\n"
+                 "                                        the protocol puzzles: p, g, h, prize, status, winner; with\n"
+                 "                                        --connect, from the validators (two compared), not checked here\n"
+                 "  puzzle-solve --network ID --connect HOST:PORT[,HOST:PORT] [--query PATH] --key FILE --puzzle ID --answer X\n"
                  "                                        commit to x (with the puzzle's deposit), then reveal it;\n"
                  "                                        the earliest commit with a valid reveal wins [--yes]\n"
                  "                                        as the ring's payee, name the next payee\n"
@@ -174,10 +176,28 @@ std::uint64_t number(const std::string& k, std::uint64_t fallback) {
 }
 bool flag(const std::string& k) { return g.count(k) != 0; }
 
-bool connect(Connection& conn, std::string& error) {
+// --connect takes one validator, or several separated by commas (light mode asks two and compares);
+// submissions go to the first.
+std::vector<std::string> connectList() {
+    std::vector<std::string> out;
+    std::string item;
+    for (const char ch : opt("connect") + ",") {
+        if (ch != ',') { item += ch; continue; }
+        if (!item.empty()) out.push_back(item);
+        item.clear();
+    }
+    return out;
+}
+
+bool connectTo(const std::string& where, Connection& conn, std::string& error) {
     Endpoint e;
-    if (!parseEndpoint(opt("connect"), e, error)) return false;
+    if (!parseEndpoint(where, e, error)) return false;
     return conn.open(e, opt("bind"), 5, error);
+}
+
+bool connect(Connection& conn, std::string& error) {
+    const auto list = connectList();
+    return connectTo(list.empty() ? std::string() : list.front(), conn, error);
 }
 
 void print(const wire::Account& a) {
@@ -2485,9 +2505,78 @@ int ringPayee() {
 }
 
 // Puzzles part 1 (monetary-layer.md, "Puzzles, part 1"): list the protocol puzzles; solve one by commit and reveal.
+// Light mode (docs/light-mode.md): every puzzle from one validator, one per answer. Each request gets a
+// time limit; a stalled or closed connection is replaced by a fresh one (a bad line can freeze a
+// connection without closing it), up to 3 tries.
+std::optional<std::vector<query::PuzzleInfo>> puzzlesFrom(const std::string& where, std::uint64_t& height, std::string& error) {
+    std::vector<query::PuzzleInfo> out;
+    Hash256 after{};
+    int failures = 0;
+    std::optional<Connection> conn;
+    for (std::size_t pages = 0; pages < 4 * kMaxOpenPuzzles + 1024; ++pages) {
+        if (!conn) {
+            conn.emplace(opt("network"));
+            if (!connectTo(where, *conn, error)) {
+                conn.reset();
+                if (++failures >= 3) return std::nullopt;
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                continue;
+            }
+        }
+        error.clear();
+        const auto page = conn->puzzlePage(after, 5, error);
+        if (!page) {
+            conn.reset();
+            if (++failures >= 3) return std::nullopt;
+            continue;
+        }
+        height = page->height;
+        if (!page->found) return out;
+        out.push_back(query::PuzzleInfo{page->id, page->puzzle, page->vault});
+        if (!page->more) return out;
+        after = page->id;
+    }
+    error = "too many puzzle pages";
+    return std::nullopt;
+}
+
+bool g_light_compared = false;  // light mode: two validators gave the same puzzles
+
 std::vector<query::PuzzleInfo> allPuzzles(std::uint64_t& height, std::string& error) {
     std::vector<query::PuzzleInfo> out;
-    if (opt("query").empty()) { error = "needs --query PATH (the follower's query.sock)"; return out; }
+    if (opt("query").empty()) {  // light mode: ask the validators, two of them if given, and compare
+        const auto list = connectList();
+        if (list.empty()) { error = "needs --query PATH (a follower's query.sock) or --connect HOST:PORT[,HOST:PORT]"; return out; }
+        for (int round = 0; round < 3; ++round) {
+            std::vector<std::pair<std::uint64_t, std::vector<query::PuzzleInfo>>> got;
+            std::string last_error;
+            for (const auto& where : list) {
+                std::uint64_t h = 0;
+                std::string e;
+                if (auto r = puzzlesFrom(where, h, e)) got.emplace_back(h, std::move(*r));
+                else last_error = where + ": " + e;
+                if (got.size() == 2) break;
+            }
+            if (got.empty()) { error = "no validator answered (" + last_error + ")"; return {}; }
+            if (got.size() == 1) {
+                if (list.size() > 1) std::cerr << "note: only one validator answered (" << last_error << "); not compared\n";
+                height = got[0].first;
+                return got[0].second;
+            }
+            if (got[0].second == got[1].second) {
+                g_light_compared = true;
+                height = std::min(got[0].first, got[1].first);
+                return got[0].second;
+            }
+            if (got[0].first == got[1].first) {
+                error = "the validators disagree about the puzzles at the same height " + std::to_string(got[0].first);
+                return {};
+            }
+            std::this_thread::sleep_for(std::chrono::seconds(2));  // different heights: ask again
+        }
+        error = "the validators' answers kept differing (still at different heights after 3 tries)";
+        return {};
+    }
     query::PuzzlesRequest q;
     for (;;) {
         bool refused = false;
@@ -2520,7 +2609,31 @@ int puzzlesList() {
     std::uint64_t height = 0;
     const auto list = allPuzzles(height, error);
     if (!error.empty()) { std::cerr << "puzzles: " << error << "\n"; return 2; }
-    std::cout << "height " << height << ": " << list.size() << " puzzle(s)\n";
+    if (flag("json")) {  // one object; numbers that can exceed 2^53 are strings, amounts are P text
+        std::cout << "{\"network\":" << jsonString(opt("network")) << ",\"height\":" << height << ",\"source\":\""
+                  << (opt("query").empty() ? (g_light_compared ? "two-validators" : "one-validator") : "follower")
+                  << "\",\"puzzles\":[";
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const Puzzle& z = list[i].puzzle;
+            std::cout << (i ? "," : "") << "{\"id\":\"" << hex(list[i].id) << "\",\"status\":\"" << puzzleStatusName(z.status)
+                      << "\",\"check\":\"discrete-log\",\"p\":\"" << z.spec.p.get_str() << "\",\"bits\":"
+                      << mpz_sizeinbase(z.spec.p.get_mpz_t(), 2) << ",\"g\":\"" << z.spec.witness.get_str() << "\",\"h\":\""
+                      << z.target.get_str() << "\",\"prize\":\"" << primeText(z.spec.prize) << "\",\"vault\":\""
+                      << primeText(list[i].vault) << "\",\"deposit\":\"" << primeText(z.spec.deposit)
+                      << "\",\"reveal_window\":" << z.spec.reveal_window << ",\"opened\":" << z.opened
+                      << ",\"open_commits\":" << z.commits.size() << ",\"first_valid\":" << z.first_valid
+                      << ",\"settled\":" << z.settled << ",\"winner\":" << jsonString(z.winner) << ",\"answer\":\""
+                      << (z.status == Puzzle::Status::Solved ? z.answer.get_str() : std::string()) << "\",\"explanation\":\""
+                      << hex(z.spec.explanation) << "\"}";
+        }
+        std::cout << "]}\n";
+        return 0;
+    }
+    std::cout << "height " << height << ": " << list.size() << " puzzle(s)"
+              << (opt("query").empty() ? (g_light_compared ? " (from two validators, the same; not checked here)"
+                                                           : " (from one validator; not checked here)")
+                                       : "")
+              << "\n";
     for (const auto& x : list) {
         const Puzzle& z = x.puzzle;
         std::cout << "puzzle " << hex(x.id) << "  " << puzzleStatusName(z.status) << "\n"
@@ -2550,8 +2663,9 @@ int puzzleSolve() {
     KeyPair k;
     if (!loadKey(opt("key"), opt("passphrase-file"), k, error)) { std::cerr << "puzzle-solve: " << error << "\n"; return 1; }
     const Address me = addressOfKey(k.public_key);
-    if (opt("puzzle").empty() || opt("answer").empty() || opt("query").empty()) {
-        std::cerr << "puzzle-solve: needs --puzzle ID, --answer X and --query PATH\n";
+    if (opt("puzzle").empty() || opt("answer").empty() || opt("connect").empty()) {
+        std::cerr << "puzzle-solve: needs --puzzle ID, --answer X and --connect HOST:PORT[,HOST:PORT] (and --query PATH\n"
+                     "              to read the puzzles from a follower instead of the validators)\n";
         return 64;
     }
     Bytes raw_id;

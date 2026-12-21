@@ -305,6 +305,29 @@ PuzzleTx makePuzzleTx(const World& w) {  // puzzles part 1: a commit
     return t;
 }
 
+// Light mode: a PUZZLE_PAGE with an open puzzle and its largest list of commits.
+PuzzlePage makePuzzlePage(const World& w) {
+    PuzzlePage p;
+    p.height = 104110;
+    p.tip = hashOf(30);
+    p.found = true;
+    p.id = hashOf(31);
+    p.puzzle.spec.p = Integer("18446744073709550147");
+    p.puzzle.spec.witness = 2;
+    p.puzzle.spec.factors = {Integer(2), Integer("9223372036854775073")};
+    p.puzzle.spec.prize = Amount(5000000);
+    p.puzzle.spec.deposit = Amount(100000);
+    p.puzzle.spec.explanation = hashOf(32);
+    p.puzzle.status = Puzzle::Status::Open;
+    p.puzzle.target = Integer("426726358807351074");
+    p.puzzle.opened = 81346;
+    for (std::size_t i = 0; i < kMaxPuzzleCommits; ++i)
+        p.puzzle.commits.push_back({104000 + i, i, w.miner.address, hashOf(static_cast<int>(40 + i % 100)), Integer(97), Amount(100000), i % 2 == 0});
+    p.vault = Amount(5000000);
+    p.more = true;
+    return p;
+}
+
 // `coefficient_bytes` > 0 makes big generators (size tests).
 RingWork makeWork(const World& w, std::size_t segments = 2, std::size_t coefficient_bytes = 0) {
     RingWork x;
@@ -510,6 +533,11 @@ std::vector<Sample> samples(const World& w) {
     // A3.2 N3 (proposed): the account query of the public port.
     s.push_back({"account request", AccountRequest{"PCaddress-of-a-wallet"}});
     s.push_back({"account page request", AccountPageRequest{"PCaddress-of-a-wallet", AccountCursor{3, Integer(181), 1}}});
+    // Light mode: the puzzles on the public port, one per answer.
+    s.push_back({"puzzle request", PuzzleRequest{hashOf(33)}});
+    s.push_back({"puzzle request, first", PuzzleRequest{}});
+    s.push_back({"puzzle page", makePuzzlePage(w)});
+    s.push_back({"puzzle page, none", PuzzlePage{41, hashOf(34), false, {}, {}, {}, false}});
     // the largest legal page request: a 256-byte address and a cursor at a 64-byte prime
     s.push_back({"account page request, largest", AccountPageRequest{std::string(256, 'a'),
                                                                      AccountCursor{UINT64_MAX, (Integer(1) << 511) + 1, UINT32_MAX}}});
@@ -598,6 +626,7 @@ bool isSigned(Type t) {
     switch (t) {
     case Type::SyncRequest: case Type::BlocksRequest: case Type::BlocksChunk: case Type::RingReveal:
     case Type::StatusRequest: case Type::Status: case Type::SubmissionResult: case Type::AccountRequest: case Type::Account: case Type::AccountPageRequest:
+    case Type::PuzzleRequest: case Type::PuzzlePage:
     case Type::Hello: case Type::Auth: return false;  // AUTH is checked against both HELLOs of its link (N2)
     default: return true;
     }
@@ -714,8 +743,8 @@ void unitTest() {
                 } else if constexpr (std::is_same_v<T, RingWork> || std::is_same_v<T, RingReveal> ||
                                      std::is_same_v<T, Status> || std::is_same_v<T, SubmissionResult> ||
                                      std::is_same_v<T, AccountRequest> || std::is_same_v<T, Account> ||
-                                     std::is_same_v<T, AccountPageRequest> ||
-                                     std::is_same_v<T, BlocksRequest>) {
+                                     std::is_same_v<T, AccountPageRequest> || std::is_same_v<T, PuzzleRequest> ||
+                                     std::is_same_v<T, PuzzlePage> || std::is_same_v<T, BlocksRequest>) {
                     require(got == sent, "equal after transport: " + s.name);
                 } else if constexpr (std::is_same_v<T, BlocksChunk>) {
                     require(got.items.size() == sent.items.size() && got.from_height == sent.from_height, "chunk: " + s.name);
@@ -855,7 +884,7 @@ void refusalTest() {
                     continue;
                 }
                 ++corrupted_decoded;
-                require(frameOf(o.message, c) == f, "a decoded corrupted frame is canonical: " + s.name);
+                require(frameOf(o.message, c) == f, "a decoded corrupted frame is canonical: " + s.name + " at byte " + std::to_string(i) + " flip " + std::to_string(flip) + " of " + std::to_string(frame.size()));
                 if (isSigned(typeOf(o.message))) {
                     require(!o.signatures_ok, "a corrupted signed message fails its signature: " + s.name + " byte " + std::to_string(i));
                     ++corrupted_signed_refused;

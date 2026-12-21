@@ -70,6 +70,8 @@ const std::vector<TypeInfo> kTypes = {
     {Type::AccountRequest, "ACCOUNT_REQUEST", kPublicPort, LimitSource::Fixed, kAccountRequestBytes},
     {Type::Account, "ACCOUNT", kPublicPort, LimitSource::Fixed, kAccountBytes},
     {Type::AccountPageRequest, "ACCOUNT_PAGE_REQUEST", kPublicPort, LimitSource::Fixed, kAccountPageRequestBytes},
+    {Type::PuzzleRequest, "PUZZLE_REQUEST", kPublicPort, LimitSource::Fixed, 32},
+    {Type::PuzzlePage, "PUZZLE_PAGE", kPublicPort, LimitSource::Fixed, static_cast<std::uint32_t>(kPuzzlePageBytes)},
     // T1a: the local query socket only (query.hpp); every other side refuses them from the header.
     {Type::HistoryRequest, "HISTORY_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
     {Type::ItemRequest, "ITEM_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
@@ -214,6 +216,17 @@ struct BodyWriter {
         w.integer(s.accepted_frontier);
     }
     void operator()(const AccountRequest& a) const { w.text(a.address); }
+    void operator()(const PuzzleRequest& q) const { w.hash(q.after); }
+    void operator()(const PuzzlePage& p) const {
+        w.varint(p.height);
+        w.hash(p.tip);
+        w.u8(p.found ? 1 : 0);
+        if (p.found) {
+            encode(w, p.id, p.puzzle);
+            w.amount(p.vault);
+        }
+        w.u8(p.more ? 1 : 0);
+    }
     void operator()(const AccountPageRequest& a) const {
         w.text(a.address);
         w.varint(a.after.ring);
@@ -435,6 +448,21 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
         if (!r.text(a.address, kMaxNetworkId)) return fail("bad account request");
         return finish(std::move(a));
     }
+    case Type::PuzzleRequest: {
+        PuzzleRequest q;
+        if (!r.hash(q.after)) return fail("bad puzzle request");
+        return finish(std::move(q));
+    }
+    case Type::PuzzlePage: {
+        PuzzlePage p;
+        std::uint8_t found = 0, more = 0;
+        if (!r.varint(p.height) || !r.hash(p.tip) || !r.u8(found) || found > 1) return fail("bad puzzle page");
+        p.found = found == 1;
+        if (p.found && (!decode(r, p.id, p.puzzle, limits) || !r.amount(p.vault))) return fail("bad puzzle page entry");
+        if (!r.u8(more) || more > 1) return fail("bad puzzle page");
+        p.more = more == 1;
+        return finish(std::move(p));
+    }
     case Type::AccountPageRequest: {
         AccountPageRequest a;
         std::uint64_t index = 0;
@@ -592,7 +620,7 @@ Type typeOf(const Message& m) {
                                       Type::RingReveal, Type::RingWork,  Type::StatusRequest,    Type::Status,
                                       Type::SubmissionResult, Type::Hello, Type::Auth, Type::AccountRequest,
                                       Type::Account, Type::Note, Type::Bank, Type::AccountPageRequest,
-                                      Type::Puzzle};
+                                      Type::Puzzle, Type::PuzzleRequest, Type::PuzzlePage};
     static_assert(std::size(kOrder) == std::variant_size_v<Message>);
     return kOrder[m.index()];
 }

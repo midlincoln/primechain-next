@@ -83,6 +83,9 @@ enum class Type : std::uint8_t {
     BanksRequest = 66,  // M3: the banks, an address's deposits and redemptions
     RingsRequest = 67,  // T4: the open rings (number, D, payee, mined up to)
     PuzzlesRequest = 69,  // puzzles part 1: the protocol puzzles (local query; 68 is ACCOUNT_PAGE_REQUEST)
+    // Light mode (docs/light-mode.md): one protocol puzzle per answer, on the public port.
+    PuzzleRequest = 70,
+    PuzzlePage = 71,
     // The bank protocol, phase 1 (bank_protocol.hpp; reference-bank.md): a bank's own service, side kBankService
     // only. Not wire::Message alternatives: bank_protocol.hpp encodes and decodes their bodies.
     BankHelloRequest = 80,
@@ -124,6 +127,10 @@ enum class LimitSource : std::uint8_t {
     ChunkBytes,             // A3.2 N4: a catch-up chunk; [72] on validator links, maxHeightBytes on block files
 };
 constexpr std::size_t kRevealOverhead = 512;  // a reveal's fields besides its certificate (as for [35])
+// A PUZZLE_PAGE: the puzzle's spec (at most 64 KB in its table encoding, model.cpp), the page fields and
+// the puzzle's state (1,024), and its open commits (kMaxPuzzleCommits, each at most
+// 10 + 10 + 258 + 32 + 74 + 19 + 1 bytes).
+constexpr std::size_t kPuzzlePageBytes = (64u << 10) + 1024 + kMaxPuzzleCommits * 404;
 
 struct TypeInfo {
     Type type;
@@ -256,6 +263,25 @@ struct Account {
     bool operator==(const Account&) const = default;
 };
 
+// Light mode (docs/light-mode.md): the protocol puzzles on the public port, one per answer, from the
+// validator's state at its tip, unproven (A4). PUZZLE_REQUEST asks for the first puzzle after `after`
+// (zero: the first). PUZZLE_PAGE carries it, or found = 0 when there is none after it; `more` says
+// whether another follows. The same content as the follower's PUZZLES answer (query.hpp).
+struct PuzzleRequest {
+    Hash256 after{};
+    bool operator==(const PuzzleRequest&) const = default;
+};
+struct PuzzlePage {
+    std::uint64_t height{0};
+    Hash256 tip{};
+    bool found{false};
+    Hash256 id{};
+    Puzzle puzzle;   // when found
+    Amount vault;    // main-chain units in the puzzle's vault now (when found)
+    bool more{false};
+    bool operator==(const PuzzlePage&) const = default;
+};
+
 // A3.2 N2: the validator-link handshake (docs/validator-program.md). Each side sends HELLO first,
 // then AUTH: its consensus-key signature over linkAuthPayload, which binds both sides' challenges
 // and keys, the network ID and the genesis hash. Validator links only.
@@ -280,7 +306,8 @@ Bytes linkAuthPayload(const std::string& network_id, const Hash256& genesis, con
 using Message = std::variant<consensus::Proposal, consensus::Vote, consensus::Decision, consensus::SyncRequest,
                              BlocksRequest, BlocksChunk, RangeSubmission, PrimeSubmission, Transfer, GovernanceTx,
                              RingCommit, RingPayee, RingReveal, RingWork, StatusRequest, Status, SubmissionResult,
-                             Hello, Auth, AccountRequest, Account, NoteTx, BankTx, AccountPageRequest, PuzzleTx>;
+                             Hello, Auth, AccountRequest, Account, NoteTx, BankTx, AccountPageRequest, PuzzleTx,
+                             PuzzleRequest, PuzzlePage>;
 Type typeOf(const Message& message);
 
 // ---------------------------------------------------------------- frames

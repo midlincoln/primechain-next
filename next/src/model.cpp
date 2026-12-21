@@ -1219,6 +1219,12 @@ bool decode(Reader& r, Hash256& id, Puzzle& z, const Limits& l) {
         !r.varint(z.settled) || !r.text(z.winner, l.max_text) || !r.integer(z.answer) || !r.varint(commits) ||
         commits > kMaxPuzzleCommits)
         return false;
+    {  // canonical: the carrier holds the spec only, as encode() writes it
+        GovernanceProposal canon;
+        canon.kind = GovernanceKind::PuzzleOpen;
+        canon.puzzle = carrier.puzzle;
+        if (encode(canon) != raw) return false;
+    }
     z.spec = carrier.puzzle;
     z.status = static_cast<Puzzle::Status>(status);
     for (std::uint64_t j = 0; j < commits; ++j) {

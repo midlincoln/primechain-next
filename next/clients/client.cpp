@@ -413,6 +413,25 @@ std::optional<wire::Account> Connection::accountPage(const Address& address, con
     return std::nullopt;
 }
 
+std::optional<wire::PuzzlePage> Connection::puzzlePage(const Hash256& after, double timeout_s, std::string& error) {
+    if (!send(wire::PuzzleRequest{after}, error)) return std::nullopt;
+    const double until = seconds() + timeout_s;
+    wire::Message m;
+    while (receive(m, std::max(0.0, until - seconds()), error)) {
+        if (const auto* p = std::get_if<wire::PuzzlePage>(&m)) return *p;
+        if (const auto* r = std::get_if<wire::SubmissionResult>(&m); r && r->submission == Hash256{}) {
+            error = std::string("the validator answered ") + resultName(r->code) + ": " + r->reason;
+            return std::nullopt;
+        }
+        if (const auto* r = std::get_if<wire::SubmissionResult>(&m); r && r->code == wire::ResultCode::Refused) {
+            error = "the validator refused the request: " + r->reason + " (an older build without light-mode puzzles?)";
+            return std::nullopt;
+        }
+    }
+    if (error.empty()) error = "no answer within " + std::to_string(static_cast<int>(timeout_s)) + " s";
+    return std::nullopt;
+}
+
 // The whole account: asks again from the last holding while the answer is truncated. The pages are
 // read at whatever tip the validator has at the time (blocks keep coming), so a holding that moves
 // between two pages may be missed or out of date; the height, tip and nonce are the last page's.

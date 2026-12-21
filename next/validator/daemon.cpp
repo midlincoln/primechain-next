@@ -167,7 +167,8 @@ std::optional<consensus::Message> toConsensus(const wire::Message& m) {
             using T = std::decay_t<decltype(x)>;
             if constexpr (std::is_constructible_v<consensus::Message, T> && !std::is_same_v<T, wire::Hello> &&
                           !std::is_same_v<T, wire::Auth> && !std::is_same_v<T, wire::AccountRequest> && !std::is_same_v<T, wire::AccountPageRequest> &&
-                          !std::is_same_v<T, wire::Account>)
+                          !std::is_same_v<T, wire::Account> && !std::is_same_v<T, wire::PuzzleRequest> &&
+                          !std::is_same_v<T, wire::PuzzlePage>)
                 return consensus::Message(x);
             else
                 return std::nullopt;
@@ -370,6 +371,7 @@ private:
     void publicLog(const std::string& text);
     wire::Status statusMessage() const;
     wire::Account accountOf(const Address& address, const std::optional<wire::AccountCursor>& after_cursor) const;
+    wire::PuzzlePage puzzleOf(const Hash256& after) const;
     std::string statusText() const;
     std::optional<std::uint32_t> validatorIndex(const Bytes& key) const;
     Link* readyLink(std::uint32_t index);
@@ -1960,6 +1962,24 @@ wire::Account Daemon::accountOf(const Address& address, const std::optional<wire
     return a;
 }
 
+// Light mode (docs/light-mode.md): the first protocol puzzle after `after` (zero: the first), one per answer.
+wire::PuzzlePage Daemon::puzzleOf(const Hash256& after) const {
+    const Engine& e = engine();
+    wire::PuzzlePage p;
+    p.height = e.height();
+    p.tip = e.tip();
+    const auto& table = e.puzzles();
+    auto it = after == Hash256{} ? table.begin() : table.upper_bound(after);
+    if (it != table.end()) {
+        p.found = true;
+        p.id = it->first;
+        p.puzzle = it->second;
+        p.vault = e.mainBalance(puzzleVaultAddress(it->first));
+        p.more = std::next(it) != table.end();
+    }
+    return p;
+}
+
 // Token buckets: [74] frames and [75] bytes per second, holding 2 s of each (and at least one frame of
 // the largest size the port accepts, so every legal frame can be sent).
 void Daemon::refill(Client& c, std::uint64_t now) {
@@ -2216,7 +2236,9 @@ void Daemon::onPublicFrame(PublicConn& pc, Client& c, std::uint64_t now) {
         replyPublic(pc, statusMessage());
         return;
     }
-    const bool account = type == wire::Type::AccountRequest || type == wire::Type::AccountPageRequest;
+    // Queries answered from state (ACCOUNT, and PUZZLE_PAGE for light mode): through the same queue and budget.
+    const bool account = type == wire::Type::AccountRequest || type == wire::Type::AccountPageRequest ||
+                         type == wire::Type::PuzzleRequest;
     if (!account && !toConsensus(m)) {  // STATUS, SUBMISSION_RESULT, ACCOUNT: replies, not requests
         ++ps_.refused_frames;
         result(pc, h, wire::ResultCode::Refused, std::string(wire::typeInfo(pc.header.type)->name) + " is a reply, not a request");
@@ -2342,8 +2364,10 @@ void Daemon::processPublic() {
             continue;
         }
         if (!q.submission) {
-            ++ps_.accounts;
-            if (const auto* page = std::get_if<wire::AccountPageRequest>(&m))
+            ++ps_.accounts;  // account and puzzle queries
+            if (const auto* pq = std::get_if<wire::PuzzleRequest>(&m))
+                replyPublic(pc, puzzleOf(pq->after));
+            else if (const auto* page = std::get_if<wire::AccountPageRequest>(&m))
                 replyPublic(pc, accountOf(page->address, page->after));
             else
                 replyPublic(pc, accountOf(std::get<wire::AccountRequest>(m).address, std::nullopt));

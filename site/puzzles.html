@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puzzles · PrimeChain Labs</title>
+<meta name="description" content="Learn cryptography by breaking it: puzzles set by the PrimeChain Next protocol, with prizes paid from the Fed fund.">
+<link rel="stylesheet" href="style.css">
+<meta name="robots" content="noindex">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="monetary-policy.html">Monetary policy</a>
+    <a href="lending.html">Lending</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main class="withside">
+<aside class="path">
+<h3>Learning path</h3>
+<h4>Foundations</h4>
+<ol>
+<li class="live"><a href="#setting">Numbers mod p and groups</a></li>
+</ol>
+<h4>Public keys from groups</h4>
+<ol>
+<li class="live"><a href="#dlog">Discrete logarithm and Diffie–Hellman</a>
+  <span class="sub"><a href="#puzzle-1">Puzzle 1</a> · <a href="#puzzle-2">Puzzle 2</a> · 2 open</span></li>
+<li>ElGamal and Schnorr signatures <span class="soon">coming</span></li>
+<li>Elliptic curves: ECDH, ECDSA, EdDSA <span class="soon">coming</span></li>
+<li>Pairings and BLS signatures <span class="soon">coming</span></li>
+</ol>
+<h4>Public keys from factoring</h4>
+<ol>
+<li>RSA and factoring <span class="soon">coming</span></li>
+</ol>
+<h4>Hashes and secret keys</h4>
+<ol>
+<li>Hash functions and commitments <span class="soon">coming</span></li>
+<li>Block ciphers and AES <span class="soon">coming</span></li>
+</ol>
+<h4>Codes</h4>
+<ol>
+<li>Reed–Solomon codes <span class="soon">coming</span></li>
+<li>Code-based encryption: McEliece <span class="soon">coming</span></li>
+</ol>
+<h4>After quantum computers</h4>
+<ol>
+<li>Lattices: ML-KEM, ML-DSA <span class="soon">coming</span></li>
+<li>Hash-based signatures <span class="soon">coming</span></li>
+<li>Isogenies: CSIDH <span class="soon">coming</span></li>
+</ol>
+<h4>Proofs</h4>
+<ol>
+<li>Zero knowledge: SNARKs and STARKs <span class="soon">coming</span></li>
+</ol>
+</aside>
+<div class="article">
+<h1>Puzzles</h1>
+<p class="lead">Cryptography problems set by the chain itself. The validators open each one by a vote, the prize is paid from the Fed fund, and the first person to solve it takes the prize. The topics on the left go from the basics upwards; each topic explains the method and how it breaks, and its puzzles are weak versions you can actually break.</p>
+
+<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
+
+<div class="new"><h3>Latest</h3>
+<p id="pz-live" class="small"></p>
+<ul id="pz-list" hidden></ul>
+<p><span id="pz-static">Both puzzles so far are solved: <a href="#puzzle-1">puzzle 1</a> (smooth group order, 2 P) at block 104082 and <a href="#puzzle-2">puzzle 2</a> (safe prime, 5 P) at block 104110, by the same solver, through the full commit and reveal flow. The next puzzles are being prepared.<br></span>
+How claiming works: <a href="#claim">below</a>. The theory comes first; skip to the puzzles if you know it.</p></div>
+
+<h2 id="dlog">Discrete logarithm and Diffie–Hellman</h2>
+
+<h3 id="setting">The setting: numbers mod p</h3>
+<p>Fix a prime p and work with the numbers 1, 2, …, p − 1, multiplying and then taking the remainder after division by p. These p − 1 numbers form a <em>group</em>: the product of two of them is again one of them, and every number has an inverse. For some numbers g, the powers g, g², g³, … run through <em>all</em> p − 1 numbers before coming back to 1. Such a g is called a <em>generator</em>.</p>
+<p>Example with p = 23 and g = 5:</p>
+<div style="overflow-x: auto"><table>
+<tr><td>x</td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td><td>8</td><td>9</td><td>10</td><td>11</td><td>12</td><td>13</td><td>14</td><td>15</td><td>16</td><td>17</td><td>18</td><td>19</td><td>20</td><td>21</td><td>22</td></tr>
+<tr><td>5<sup>x</sup> mod 23</td><td>5</td><td>2</td><td>10</td><td>4</td><td>20</td><td>8</td><td>17</td><td>16</td><td>11</td><td>9</td><td>22</td><td>18</td><td>21</td><td>13</td><td>19</td><td>3</td><td>15</td><td>6</td><td>7</td><td>12</td><td>14</td><td>1</td></tr>
+</table></div>
+<p>Every number from 1 to 22 appears exactly once, so 5 generates the group. The group has p − 1 = 22 elements; this number, the <em>order</em> of the group, will matter a lot below.</p>
+
+<h3>The problem</h3>
+<p>Going forward is easy: computing g<sup>x</sup> mod p takes about 2·log₂ x multiplications by repeated squaring, even for numbers with thousands of digits. Going back is the <strong>discrete logarithm problem</strong>: given p, g and h, find x with g<sup>x</sup> ≡ h (mod p). In the table, 5<sup>x</sup> ≡ 8 gives x = 6, but only because the table is short. For a prime of 2048 bits no method known today finds x in any reasonable time.</p>
+
+<h3>Alice, Bob and Eve: the Diffie–Hellman exchange</h3>
+<p>Alice and Bob want a shared secret, but every message between them is read by Eve. They agree in public on p = 23 and g = 5.</p>
+<ol>
+<li>Alice picks a secret a = 6 and sends A = 5<sup>6</sup> mod 23 = <strong>8</strong>.</li>
+<li>Bob picks a secret b = 15 and sends B = 5<sup>15</sup> mod 23 = <strong>19</strong>.</li>
+<li>Alice computes B<sup>a</sup> = 19<sup>6</sup> mod 23 = <strong>2</strong>. Bob computes A<sup>b</sup> = 8<sup>15</sup> mod 23 = <strong>2</strong>.</li>
+</ol>
+<p>Both get 5<sup>ab</sup> mod 23 = 2, the shared secret. Eve sees 23, 5, 8 and 19. To get the secret she needs a or b, which is a discrete logarithm. This is the exchange Whitfield Diffie and Martin Hellman published in 1976, the start of public-key cryptography. Versions of it secure most web, SSH and messaging connections today, now mostly over elliptic curves (a later topic).</p>
+
+<h3>What exactly is the secret?</h3>
+<p>The shared secret is the number s = g<sup>ab</sup> mod p, always one of 1, 2, …, p − 1 (never 0, because p is prime). Neither Alice nor Bob chooses it: Alice chooses only a, Bob only b, and s comes out of both choices together. Alice gets it as B<sup>a</sup> = (g<sup>b</sup>)<sup>a</sup> and Bob as A<sup>b</sup> = (g<sup>a</sup>)<sup>b</sup>; both equal g<sup>ab</sup> because exponents multiply in either order. If both choose their secret at random and g is a generator, s is close to a random number from 1 to p − 1, and neither of them can steer it.</p>
+<p>Only the two of them know s, as long as Eve cannot solve the discrete logarithm. She sees p, g, A and B; to get s she needs a or b, that is, x with 5<sup>x</sup> ≡ 8 (mod 23). Strictly, what she needs is g<sup>ab</sup> from g<sup>a</sup> and g<sup>b</sup> (the <em>Diffie–Hellman problem</em>), but no faster way is known than finding the discrete logarithm.</p>
+<p>In practice s is not used as it is: it goes through a hash function to make a key of fixed length (for example 256 bits for AES), and that key encrypts the conversation.</p>
+
+<h3>When Eve can change messages: Mallory in the middle</h3>
+<p>All of this assumes Eve only listens. An attacker who can also change messages, usually called Mallory, picks her own secret m = 3 and sends M = 5<sup>3</sup> mod 23 = <strong>10</strong> to both sides in place of A and B.</p>
+<ol>
+<li>Alice thinks 10 came from Bob and computes 10<sup>6</sup> mod 23 = <strong>6</strong>. Mallory computes A<sup>m</sup> = 8<sup>3</sup> mod 23 = 6 as well.</li>
+<li>Bob thinks 10 came from Alice and computes 10<sup>15</sup> mod 23 = <strong>5</strong>. Mallory computes B<sup>m</sup> = 19<sup>3</sup> mod 23 = 5 as well.</li>
+</ol>
+<p>Alice and Bob each share a secret with Mallory, not with each other, and neither notices. Mallory decrypts what Alice sends, reads it, encrypts it again for Bob, and back. The fix is for Alice and Bob to <em>sign</em> A and B with keys the other already knows (signatures are a later topic on the path). This is why real protocols such as TLS and SSH always pair Diffie–Hellman with signatures or certificates.</p>
+
+<div class="ex"><h4>Try it</h4>
+<p>Public values p = 29, g = 2. Alice's secret is a = 5, Bob's is b = 12. What do they send, and what is the shared secret?</p>
+<details><summary>Answer</summary><p>A = 2<sup>5</sup> mod 29 = 3, B = 2<sup>12</sup> mod 29 = 7, secret 7<sup>5</sup> mod 29 = 3<sup>12</sup> mod 29 = 16.</p></details>
+</div>
+
+<h3>How it breaks</h3>
+<p>Let n be the order of g (for a generator, n = p − 1).</p>
+<ul>
+<li><strong>Brute force:</strong> try x = 0, 1, 2, … About n steps. Useless once n is large.</li>
+<li><strong>Baby-step giant-step</strong> (Shanks, 1971): write x = i·m + j with m ≈ √n. Store g<sup>j</sup> for every j (the baby steps), then step through h·g<sup>−im</sup> (the giant steps) until one matches. About √n steps and √n memory.</li>
+<li><strong>Pollard's rho</strong> (Pollard, 1978): a random walk in the group that runs into itself after about √n steps, and the collision gives x. Same time as baby-step giant-step, almost no memory. For a 63-bit n that is a few billion steps.</li>
+<li><strong>Pohlig–Hellman</strong> (1978): if n splits into small primes, solve the problem modulo each prime separately and join the pieces with the Chinese remainder theorem. The cost is set by the <em>largest</em> prime factor of n, not by n.</li>
+<li><strong>Index calculus and the number field sieve:</strong> methods special to numbers mod p, much faster than any of the above. A 64-bit p falls in well under a second, whatever the group order: PARI/GP's <code>znlog</code> solves puzzle 2 in about 0.3 s. They are why real systems use p of 2048 bits or more, while a 256-bit elliptic curve, where no such method is known, gives similar security.</li>
+<li><strong>A quantum computer</strong> running Shor's algorithm (1994) would find discrete logarithms quickly at any size. This is why the path on the left ends with methods believed to resist quantum computers.</li>
+</ul>
+
+<div class="ex"><h4>Worked example: Pohlig–Hellman</h4>
+<p>Find x with 3<sup>x</sup> ≡ 22 (mod 31). Here 3 is a generator and n = 30 = 2 · 3 · 5.</p>
+<p>For each prime q, raise both sides to the power 30/q. This lands in a small group of q elements, where x mod q is easy to find by trying:</p>
+<ul>
+<li>q = 2: 3<sup>15</sup> = 30 and 22<sup>15</sup> = 30, so 30<sup>k</sup> = 30 gives x ≡ 1 (mod 2).</li>
+<li>q = 3: 3<sup>10</sup> = 25 and 22<sup>10</sup> = 5, and 25² = 5, so x ≡ 2 (mod 3).</li>
+<li>q = 5: 3<sup>6</sup> = 16 and 22<sup>6</sup> = 8, and 16² = 8, so x ≡ 2 (mod 5).</li>
+</ul>
+<p>The only x below 30 with these three remainders is <strong>17</strong>, and indeed 3<sup>17</sup> ≡ 22 (mod 31). Three tiny searches replaced one search over 30 values. For <a href="#puzzle-1">puzzle 1</a> the same idea works with the 15 prime factors of p − 1, the largest of them 47.</p>
+<details><summary>Try one yourself: 3<sup>x</sup> ≡ 13 (mod 31)</summary><p>x = 11 (x ≡ 1 mod 2, 2 mod 3, 1 mod 5).</p></details>
+</div>
+
+<h3>How real systems defend</h3>
+<ul>
+<li><strong>Large p:</strong> 2048 bits at least for numbers mod p. Standard groups are published in RFC 3526 and RFC 7919.</li>
+<li><strong>An order with a large prime factor:</strong> a safe prime (p − 1 = 2q with q prime) or a subgroup of large prime order. This stops Pohlig–Hellman; <a href="#puzzle-2">puzzle 2</a> shows that at 64 bits even this is not enough.</li>
+<li><strong>Checking what you receive:</strong> a value that lies in a small subgroup can leak bits of your secret.</li>
+<li><strong>No shared weak groups:</strong> in 2015 the Logjam paper showed that one long precomputation for a common 512-bit prime broke every connection that used it, and that the same was likely within reach of a nation for common 1024-bit primes.</li>
+</ul>
+
+<h3>Sources</h3>
+<ul>
+<li>W. Diffie and M. Hellman, “New directions in cryptography”, IEEE Transactions on Information Theory 22(6), 1976. <a href="https://ee.stanford.edu/~hellman/publications/24.pdf">PDF</a></li>
+<li>S. Pohlig and M. Hellman, “An improved algorithm for computing logarithms over GF(p) and its cryptographic significance”, IEEE Transactions on Information Theory 24(1), 1978. <a href="https://doi.org/10.1109/TIT.1978.1055817">DOI</a></li>
+<li>J. M. Pollard, “Monte Carlo methods for index computation (mod p)”, Mathematics of Computation 32, 1978.</li>
+<li>P. Shor, “Polynomial-time algorithms for prime factorization and discrete logarithms on a quantum computer”, 1994. <a href="https://arxiv.org/abs/quant-ph/9508027">arXiv</a></li>
+<li>A. Menezes, P. van Oorschot and S. Vanstone, <em>Handbook of Applied Cryptography</em>, chapter 3 (free online). <a href="https://cacr.uwaterloo.ca/hac/about/chap3.pdf">PDF</a></li>
+<li>D. Boneh and V. Shoup, <em>A Graduate Course in Applied Cryptography</em> (free online). <a href="https://toc.cryptobook.us/">Book</a></li>
+<li>D. Adrian et al., “Imperfect forward secrecy: how Diffie–Hellman fails in practice” (Logjam), 2015. <a href="https://weakdh.org/">weakdh.org</a></li>
+<li>RFC 3526 and RFC 7919: standard Diffie–Hellman groups. <a href="https://www.rfc-editor.org/rfc/rfc3526">RFC 3526</a>, <a href="https://www.rfc-editor.org/rfc/rfc7919">RFC 7919</a></li>
+</ul>
+
+<h2 id="puzzles">The puzzles</h2>
+
+<h3 id="claim">How a puzzle works</h3>
+<ul>
+<li><strong>Opening:</strong> a validator vote states the problem (here a prime p, with a certificate that g generates the group) and the prize. The chain sets h from the block hash when the puzzle opens, so nobody knows the answer in advance. <span class="tag built">built</span></li>
+<li><strong>Prize:</strong> moved from the Fed fund into a vault for the puzzle that has no key; only the puzzle rules move it. If the puzzle is closed unsolved, the prize goes back to the Fed fund.</li>
+<li><strong>Claiming:</strong> a solver first sends a hidden commitment to the answer, with a small deposit, and reveals the answer at least one block later. Someone who copies a revealed answer is too late: the earliest valid commitment wins. Every valid revealer gets the deposit back.</li>
+<li><strong>Wallet:</strong> <code>primechain-next-wallet puzzles</code> lists the open puzzles; <code>primechain-next-wallet puzzle-solve --puzzle ID --answer X</code> checks the answer, commits, reveals and reports the result. Testnet 5 is invite-only for now.</li>
+</ul>
+<h3 id="puzzle-1">Puzzle 1</h3>
+<table>
+<tr><td>Puzzle ID</td><td><code>c67f95ba1cf4599b4be10faf9ddc66c4241bba31081f2c3812bd18159147136b</code></td></tr>
+<tr><td>p</td><td><code>11682905869181336791</code> (64 bits)</td></tr>
+<tr><td>g</td><td><code>11</code></td></tr>
+<tr><td>h</td><td><code>6070744142320120038</code></td></tr>
+<tr><td>Prize</td><td>2 P (test coins); deposit 0.1 P; reveal window 3 blocks</td></tr>
+<tr><td>Status</td><td data-pz="c67f95ba1cf4599b4be10faf9ddc66c4241bba31081f2c3812bd18159147136b" data-f="status"><strong>solved</strong>: opened at block 81248, won at block 104082 on testnet 5</td></tr>
+<tr><td>Winner</td><td data-pz="c67f95ba1cf4599b4be10faf9ddc66c4241bba31081f2c3812bd18159147136b" data-f="winner"><code>pcpq1_1455d093d001913c95f4ea22a69710d902a5848c</code></td></tr>
+<tr><td>Answer</td><td data-pz="c67f95ba1cf4599b4be10faf9ddc66c4241bba31081f2c3812bd18159147136b" data-f="answer">x = <code>9183661658745824214</code></td></tr>
+</table>
+<pre>PrimeChain puzzle 1: discrete log, smooth group order
+
+Find x with g^x = h (mod p), where 0 &lt;= x &lt; p - 1.
+
+p = 11682905869181336791 (64 bits)
+p - 1 = 2 * 3 * 5 * 7 * 11 * 13 * 17 * 19^2 * 23 * 29 * 31 * 37 * 41 * 43 * 47
+
+g generates the whole group of nonzero numbers mod p. h was set by the chain
+from the block hash at the moment the puzzle opened, so nobody knew it in
+advance.
+
+Why it is breakable: the size of the group, p - 1, splits into small primes.
+The Pohlig-Hellman method solves the problem separately in each small piece
+(at most 47 possibilities each) and joins the answers with the Chinese
+remainder theorem. Discrete log is only hard when p - 1 has a large prime
+factor. This is why real systems choose p carefully.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer X
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.
+</pre>
+<p>SHA3-256 of this text, as recorded on chain: <code>288a6e047575de928ef167c0e276f2b04726eb4cbb2792544f87407c0c2a4092</code></p>
+<h3 id="puzzle-2">Puzzle 2</h3>
+<table>
+<tr><td>Puzzle ID</td><td><code>d4830b30d1435d6ca70c05bb3d333cb8f320416776d60369f64e0c6dfff2463c</code></td></tr>
+<tr><td>p</td><td><code>18446744073709550147</code> (64 bits)</td></tr>
+<tr><td>g</td><td><code>2</code></td></tr>
+<tr><td>h</td><td><code>426726358807351074</code></td></tr>
+<tr><td>Prize</td><td>5 P (test coins); deposit 0.1 P; reveal window 3 blocks</td></tr>
+<tr><td>Status</td><td data-pz="d4830b30d1435d6ca70c05bb3d333cb8f320416776d60369f64e0c6dfff2463c" data-f="status"><strong>solved</strong>: opened at block 81346, won at block 104110 on testnet 5</td></tr>
+<tr><td>Winner</td><td data-pz="d4830b30d1435d6ca70c05bb3d333cb8f320416776d60369f64e0c6dfff2463c" data-f="winner"><code>pcpq1_1455d093d001913c95f4ea22a69710d902a5848c</code></td></tr>
+<tr><td>Answer</td><td data-pz="d4830b30d1435d6ca70c05bb3d333cb8f320416776d60369f64e0c6dfff2463c" data-f="answer">x = <code>9890042650007329015</code></td></tr>
+</table>
+<pre>PrimeChain puzzle 2: discrete log, safe prime
+
+Find x with g^x = h (mod p), where 0 &lt;= x &lt; p - 1.
+
+p = 18446744073709550147 (64 bits)
+p - 1 = 2 * q, with q = 9223372036854775073 prime
+
+g generates the whole group of nonzero numbers mod p. h was set by the chain
+from the block hash at the moment the puzzle opened.
+
+Why it is still breakable: p is a safe prime, so Pohlig-Hellman gives almost
+nothing; the hard part is a group of prime size q, about 2^63. Generic
+methods such as Pollard&#x27;s rho or baby-step giant-step need about the square
+root of that, a few billion steps, which a modern computer does in minutes
+to hours. Real systems use p of 2048 bits or more, where the best known
+methods (the number field sieve) are far out of reach.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer X
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.
+</pre>
+<p>SHA3-256 of this text, as recorded on chain: <code>5861dde725dfabafaa624f234061412cc9b94936a05e7d07f732aac44bfe4214</code></p>
+<p class="ex"><strong>Correction.</strong> The text above says rho or baby-step giant-step take minutes to hours, and that is true for those generic methods, but it misses index calculus, which works in any prime field: PARI/GP's <code>znlog</code> finds x in about 0.3 s. So at 64 bits every puzzle mod p is easy, safe prime or not. (The text stays as it is, since its hash is on chain.) Generic methods are the only known ones on a good elliptic curve, so that is where the harder puzzles go next. Thanks to the solver for pointing this out.</p>
+
+<h2>Next</h2>
+<p>More topics from the path on the left, each with its own puzzles, and harder rungs that open when the one below is solved. <span class="tag planned">planned</span></p>
+</div>
+
+<script>
+// Live status from /puzzles.json (written from the chain about once a minute). Without it the page stays as written.
+(function () {
+  var ids = {};
+  document.querySelectorAll("[data-pz]").forEach(function (e) { ids[e.getAttribute("data-pz")] = true; });
+  function el(tag, text) { var e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; }
+  function code(text) { return el("code", text); }
+  function set(pid, field, nodes) {
+    document.querySelectorAll('[data-pz="' + pid + '"][data-f="' + field + '"]').forEach(function (e) {
+      e.textContent = ""; nodes.forEach(function (n) { e.appendChild(typeof n === "string" ? document.createTextNode(n) : n); });
+    });
+  }
+  function show(d) {
+    var live = document.getElementById("pz-live"), list = document.getElementById("pz-list");
+    live.textContent = "Live from " + d.network + ": block " + d.height + ", checked " + d.updated.replace("T", " ").replace("Z", " UTC") + ".";
+    list.textContent = "";
+    d.puzzles.forEach(function (z, i) {
+      var li = el("li"), name = ids[z.id] ? null : "new puzzle " + z.id.slice(0, 12);
+      var label = el("strong", name || ("Puzzle " + (Object.keys(ids).indexOf(z.id) + 1)));
+      li.appendChild(label);
+      li.appendChild(document.createTextNode(": " + z.status + ", prize " + z.prize + " P"));
+      if (z.status === "solved") li.appendChild(document.createTextNode(", won at block " + z.settled));
+      else if (z.status === "open") li.appendChild(document.createTextNode(", open since block " + z.opened + ", " + z.open_commits + " commit(s) waiting"));
+      if (name) { li.appendChild(el("br")); li.appendChild(document.createTextNode("p = ")); li.appendChild(code(z.p));
+                  li.appendChild(document.createTextNode(", g = ")); li.appendChild(code(z.g));
+                  li.appendChild(document.createTextNode(", h = ")); li.appendChild(code(z.h)); }
+      list.appendChild(li);
+      if (!ids[z.id]) return;
+      var st = z.status === "solved" ? [el("strong", "solved"), ": opened at block " + z.opened + ", won at block " + z.settled + " on " + d.network]
+             : [el("strong", z.status), ": since block " + z.opened + ", " + z.open_commits + " commit(s) waiting" + (z.first_valid ? ", first valid reveal at block " + z.first_valid : "")];
+      set(z.id, "status", st);
+      set(z.id, "winner", z.winner ? [code(z.winner)] : ["none yet"]);
+      set(z.id, "answer", z.answer ? ["x = ", code(z.answer)] : ["not revealed yet"]);
+    });
+    list.hidden = false;
+    document.getElementById("pz-static").hidden = true;
+  }
+  function load() {
+    fetch("/puzzles.json", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && d.puzzles) show(d); }).catch(function () {});
+  }
+  load();
+  setInterval(load, 60000);
+})();
+</script>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

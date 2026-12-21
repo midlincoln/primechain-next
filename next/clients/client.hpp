@@ -48,6 +48,8 @@ public:
     std::optional<wire::Account> account(const Address& address, double timeout_s, std::string& error);
     std::optional<wire::Account> accountPage(const Address& address, const std::optional<wire::AccountCursor>& after,
                                              double timeout_s, std::string& error);
+    // Light mode: one protocol puzzle after `after` (zero: the first), from the validator's state.
+    std::optional<wire::PuzzlePage> puzzlePage(const Hash256& after, double timeout_s, std::string& error);
 
 private:
     int fd_{-1};

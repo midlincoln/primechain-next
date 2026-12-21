@@ -49,3 +49,28 @@ th { color: var(--muted); font-weight: 600; }
 footer.site { border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
 footer.site .bar { max-width: 960px; margin: 0 auto; padding: 20px 24px; }
 main img { max-width: 100%; height: auto; border-radius: 8px; display: block; }
+
+/* Pages with a left sidebar (puzzles.html): a learning path beside the text. */
+main.withside { max-width: 1120px; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 44px; }
+aside.path { position: sticky; top: 20px; align-self: start; max-height: calc(100vh - 40px); overflow-y: auto; font-size: 0.9rem; }
+aside.path h3 { margin: 0 0 10px; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+aside.path h4 { margin: 18px 0 4px; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); }
+aside.path { counter-reset: topic; }
+aside.path ol { list-style: none; margin: 0; padding: 0; }
+aside.path li { counter-increment: topic; padding: 3px 0 3px 26px; position: relative; color: var(--muted); }
+aside.path li::before { content: counter(topic); position: absolute; left: 0; width: 18px; text-align: right; color: var(--line); font-variant-numeric: tabular-nums; }
+aside.path li.live { color: var(--text); }
+aside.path li.live::before { color: var(--accent); }
+aside.path li a { color: var(--text); }
+aside.path li .sub { display: block; font-size: 0.8rem; }
+aside.path li .sub a { color: var(--link); }
+aside.path li .soon { font-size: 0.75rem; color: var(--planned); }
+.article { min-width: 0; }
+.ex { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 18px; margin: 18px 0; }
+.ex h4 { margin: 0 0 6px; font-size: 0.95rem; }
+details { margin: 8px 0; }
+details summary { cursor: pointer; color: var(--link); }
+@media (max-width: 860px) {
+  main.withside { grid-template-columns: 1fr; gap: 24px; }
+  aside.path { position: static; max-height: none; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+}
