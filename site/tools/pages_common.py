@@ -9,13 +9,13 @@ PATH = [
     ("Foundations", [("modp", "Numbers mod p and groups", "puzzles.html#setting")]),
     ("Public keys from groups", [
         ("dh", "Discrete logarithm and Diffie–Hellman", "puzzles.html#dlog"),
-        ("schnorr", "ElGamal and Schnorr signatures", None),
+        ("schnorr", "ElGamal and Schnorr signatures", "puzzles-schnorr.html"),
         ("ec", "Elliptic curves: ECDH, ECDSA, EdDSA", "puzzles-ec.html"),
         ("pairing", "Pairings and BLS signatures", None),
     ]),
-    ("Public keys from factoring", [("rsa", "RSA and factoring", None)]),
+    ("Public keys from factoring", [("rsa", "RSA and factoring", "puzzles-rsa.html")]),
     ("Hashes and secret keys", [
-        ("hash", "Hash functions and commitments", None),
+        ("hash", "Hash functions and commitments", "puzzles-hash.html"),
         ("aes", "Block ciphers and AES", None),
     ]),
     ("Codes", [
