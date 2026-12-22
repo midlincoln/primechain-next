@@ -1803,6 +1803,12 @@ row and not listed per address, so the sweep cannot find it cheaply); it is froz
 arrest ends. An index of what each address is due, before main net. The arrest check scans the account-lien
 notes; before main net, an index by issuer and by due height.
 
+### Release cycles (idea, 2026-12-22; not decided)
+
+Founder: debts released after 7 years, ring holdings returned to their founders after 49, after the
+sabbatical and jubilee years of Deuteronomy 15 and Leviticus 25. Notes and questions:
+[release-cycles.md](release-cycles.md).
+
 ### Leasing rings (agreed 2026-12-03)
 
 **The founder's view:** few owners will sell a ring unless they must; renting it out is the sensible

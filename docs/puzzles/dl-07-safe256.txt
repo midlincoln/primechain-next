@@ -1,0 +1,18 @@
+PrimeChain puzzle 7: discrete log, 256-bit safe prime
+
+Find x with g^x = h (mod p), where 0 <= x < p - 1.
+
+p = 66728814972003057123022428391399404471219797154340800108288425379423181288823 (256 bits)
+p - 1 = 2 * q, with q = 33364407486001528561511214195699702235609898577170400054144212689711590644411 prime
+
+g generates the whole group of nonzero numbers mod p. h was set by the chain
+from the block hash at the moment the puzzle opened. Prize 50 P.
+
+How hard: p is a safe prime, so Pohlig-Hellman gives nothing and the hard part
+is a group of prime size q. This one needs the number field sieve (CADO-NFS)
+and a serious run: think many core-days. The public record for discrete logs
+in a prime field is 795 bits (2019). Real systems use p of 2048 bits or more.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer X
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.

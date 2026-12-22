@@ -1,0 +1,17 @@
+PrimeChain puzzle 6: discrete log, 192-bit safe prime
+
+Find x with g^x = h (mod p), where 0 <= x < p - 1.
+
+p = 4484503597558644944714315381027869254547295794921032358967 (192 bits)
+p - 1 = 2 * q, with q = 2242251798779322472357157690513934627273647897460516179483 prime
+
+g generates the whole group of nonzero numbers mod p. h was set by the chain
+from the block hash at the moment the puzzle opened. Prize 20 P.
+
+How hard: p is a safe prime, so Pohlig-Hellman gives nothing and the hard part
+is a group of prime size q. PARI/GP's znlog needs about a day (projected);
+CADO-NFS is the better tool here. Real systems use p of 2048 bits or more.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer X
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.

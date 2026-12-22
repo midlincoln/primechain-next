@@ -23,6 +23,28 @@ STATE = os.environ.get("PC_STATE", "/var/lib/pcnext-publish/puzzles.state")
 KEY = os.environ.get("PC_UPLOAD_KEY", "/root/.ssh/primechain_midlincoln_records_rsa")
 DEST = os.environ.get("PC_UPLOAD_DEST", "midlincoln@162.144.144.127:public_html/primechainlabs.com/puzzles.json")
 HEARTBEAT = int(os.environ.get("PC_HEARTBEAT", "600"))
+HEIGHTS = STATE + ".heights"  # "time height" samples of the last two hours, for blocks in the last hour
+
+
+def blocks_last_hour(now: float, height: int):
+    samples = []
+    try:
+        for line in open(HEIGHTS):
+            t, h = line.split()
+            if now - float(t) < 7200:
+                samples.append((float(t), int(h)))
+    except (OSError, ValueError):
+        pass
+    samples.append((now, height))
+    os.makedirs(os.path.dirname(HEIGHTS), exist_ok=True)
+    with open(HEIGHTS + ".tmp", "w") as f:
+        f.writelines(f"{t} {h}\n" for t, h in samples)
+    os.replace(HEIGHTS + ".tmp", HEIGHTS)
+    old = [(t, h) for t, h in samples if now - t >= 3000]  # at least 50 minutes back
+    if not old:
+        return None
+    t, h = max(old)
+    return round((height - h) * 3600 / (now - t))
 
 
 def main() -> int:
@@ -40,8 +62,11 @@ def main() -> int:
     except (OSError, ValueError):
         pass
     now = time.time()
+    per_hour = blocks_last_hour(now, int(data["height"]))
     if digest == last_digest and now - last_time < HEARTBEAT:
         return 0
+    if per_hour is not None:
+        data["chain"] = {"blocks_last_hour": per_hour}
     data["updated"] = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         json.dump(data, f, separators=(",", ":"))

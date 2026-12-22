@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elliptic curves · PrimeChain Labs</title>
+<meta name="description" content="Elliptic curve cryptography (ECDH, ECDSA, EdDSA): how it works, how it breaks, and practice puzzles in the browser.">
+<link rel="stylesheet" href="style.css">
+<meta name="robots" content="noindex">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="monetary-policy.html">Monetary policy</a>
+    <a href="lending.html">Lending</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main class="withside">
+<aside class="path">
+<h3>Learning path</h3>
+<h4>Foundations</h4>
+<ol>
+<li class="live"><a href="puzzles.html#setting">Numbers mod p and groups</a></li>
+</ol>
+<h4>Public keys from groups</h4>
+<ol>
+<li class="live"><a href="puzzles.html#dlog">Discrete logarithm and Diffie–Hellman</a></li>
+<li>ElGamal and Schnorr signatures <span class="soon">coming</span></li>
+<li class="live"><a href="puzzles-ec.html">Elliptic curves: ECDH, ECDSA, EdDSA</a></li>
+<li>Pairings and BLS signatures <span class="soon">coming</span></li>
+</ol>
+<h4>Public keys from factoring</h4>
+<ol>
+<li>RSA and factoring <span class="soon">coming</span></li>
+</ol>
+<h4>Hashes and secret keys</h4>
+<ol>
+<li>Hash functions and commitments <span class="soon">coming</span></li>
+<li>Block ciphers and AES <span class="soon">coming</span></li>
+</ol>
+<h4>Codes</h4>
+<ol>
+<li>Reed–Solomon codes <span class="soon">coming</span></li>
+<li>Code-based encryption: McEliece <span class="soon">coming</span></li>
+</ol>
+<h4>After quantum computers</h4>
+<ol>
+<li>Lattices: ML-KEM, ML-DSA <span class="soon">coming</span></li>
+<li>Hash-based signatures <span class="soon">coming</span></li>
+<li>Isogenies: CSIDH <span class="soon">coming</span></li>
+</ol>
+<h4>Proofs</h4>
+<ol>
+<li>Zero knowledge: SNARKs and STARKs <span class="soon">coming</span></li>
+</ol>
+</aside>
+<div class="article">
+<h1>Elliptic curves</h1>
+<p class="lead">The same idea as <a href="puzzles.html#dlog">Diffie–Hellman</a>, in a different group: the points of a curve. Because no shortcut like index calculus is known for good curves, a 256-bit curve gives about the security of a 3072-bit prime field. Bitcoin, TLS, SSH and Signal all use them.</p>
+
+<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
+
+<div class="new"><h3>On this page</h3>
+<p><a href="#points">Points on a curve</a> · <a href="#adding">Adding points</a> · <a href="#ecdh">ECDH</a> · <a href="#signatures">ECDSA and EdDSA</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On-chain puzzles</a></p></div>
+
+<h2 id="points">Points on a curve</h2>
+<p>Fix a prime p. An elliptic curve is the set of pairs (x, y) of numbers mod p with</p>
+<p style="text-align:center"><strong>y² = x³ + a·x + b (mod p)</strong></p>
+<p>for fixed a and b (with 4a³ + 27b² ≠ 0 mod p, so the curve has no sharp points), plus one extra point O, “the point at infinity”, which plays the role of zero. Take p = 17 and y² = x³ + 2x + 2. Trying every x from 0 to 16 finds 18 points, and with O there are 19.</p>
+<p>Hasse proved in 1933 that the number of points is always close to p + 1: it differs by at most 2√p. Computing it exactly takes some work (Schoof’s algorithm, 1985), but it is fast in practice: PARI/GP’s <code>ellcard</code> counts the points of a 256-bit curve in seconds.</p>
+
+<h2 id="adding">Adding points</h2>
+<p>Points can be added. Over the real numbers the rule is geometric: draw the line through P and Q; it meets the curve in a third point; reflect it in the x-axis, and that is P + Q. For P + P use the tangent. Mod p the same formulas are used, with division meaning multiplication by an inverse mod p:</p>
+<ul>
+<li>slope s = (y<sub>Q</sub> − y<sub>P</sub>) / (x<sub>Q</sub> − x<sub>P</sub>), or for doubling s = (3x<sub>P</sub>² + a) / (2y<sub>P</sub>)</li>
+<li>x<sub>R</sub> = s² − x<sub>P</sub> − x<sub>Q</sub>, &nbsp; y<sub>R</sub> = s·(x<sub>P</sub> − x<sub>R</sub>) − y<sub>P</sub></li>
+<li>P + O = P, and a point plus its mirror image (x, −y) is O.</li>
+</ul>
+<div class="ex"><h4>Worked example</h4>
+<p>On y² = x³ + 2x + 2 mod 17, take G = (5, 1). Doubling: s = (3·25 + 2) / 2 = 77/2. Mod 17, 77 is 9 and 1/2 is 9 (because 2·9 = 18 ≡ 1), so s = 81 ≡ 13. Then x = 13² − 10 = 159 ≡ 6 and y = 13·(5 − 6) − 1 = −14 ≡ 3. So <strong>2G = (6, 3)</strong>.</p>
+<p>Adding again: G + 2G has slope (3 − 1)/(6 − 5) = 2, so x = 4 − 5 − 6 ≡ 10 and y = 2·(5 − 10) − 1 ≡ 6: <strong>3G = (10, 6)</strong>.</p>
+</div>
+<p>Repeating gives every multiple of G. After 19 steps it comes back to O, so G generates a group of 19 elements, a prime number:</p>
+<div style="overflow-x: auto"><table>
+<tr><td>k</td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td><td>8</td><td>9</td><td>10</td><td>11</td><td>12</td><td>13</td><td>14</td><td>15</td><td>16</td><td>17</td><td>18</td><td>19</td></tr>
+<tr><td>kG</td><td>(5, 1)</td><td>(6, 3)</td><td>(10, 6)</td><td>(3, 1)</td><td>(9, 16)</td><td>(16, 13)</td><td>(0, 6)</td><td>(13, 7)</td><td>(7, 6)</td><td>(7, 11)</td><td>(13, 10)</td><td>(0, 11)</td><td>(16, 4)</td><td>(9, 1)</td><td>(3, 16)</td><td>(10, 11)</td><td>(6, 14)</td><td>(5, 16)</td><td>O</td></tr>
+</table></div>
+<p>Computing kG for a huge k is fast, by doubling and adding (about 2·log₂ k steps), exactly as g<sup>x</sup> mod p is computed by squaring and multiplying. Going back from kG to k is the <strong>elliptic curve discrete logarithm problem</strong> (ECDLP). Miller (1985) and Koblitz (1987) proposed it, independently, as the basis for cryptography.</p>
+
+<h2 id="ecdh">Alice, Bob and Eve again: ECDH</h2>
+<p>Alice and Bob agree in public on the curve and G = (5, 1).</p>
+<ol>
+<li>Alice picks a = 3 and sends A = 3G = <strong>(10, 6)</strong>.</li>
+<li>Bob picks b = 10 and sends B = 10G = <strong>(7, 11)</strong>.</li>
+<li>Alice computes 3·B = 30G, Bob computes 10·A = 30G. Since 30 = 19 + 11, both get 11G = <strong>(13, 10)</strong>.</li>
+</ol>
+<p>The shared secret is usually the x-coordinate, passed through a hash function to make a key. Eve sees G, A and B; to get the secret she needs a or b. As with numbers mod p, Mallory in the middle can still swap A and B, so real protocols sign them.</p>
+<div class="ex"><h4>Try it</h4>
+<p>Same curve and G. Alice’s secret is 5, Bob’s is 7. What do they send, and what is the secret?</p>
+<details><summary>Answer</summary><p>A = 5G = (9, 16), B = 7G = (0, 6), secret 35G = 16G = (10, 11).</p></details>
+</div>
+
+<h2 id="signatures">Signatures: ECDSA and EdDSA</h2>
+<p>A key pair is a secret number d and the public point Q = dG. To sign a message with hash z, <strong>ECDSA</strong> picks a fresh secret number k (the nonce), computes the point kG, takes r = its x-coordinate mod n (n is the order of G) and s = (z + r·d)/k mod n. The signature is (r, s); anyone with Q can check it. Bitcoin uses ECDSA (and since 2021 also Schnorr signatures) on the curve secp256k1.</p>
+<p>The nonce must stay secret and must never repeat. Two signatures with the same k give two equations s₁k = z₁ + rd and s₂k = z₂ + rd, so k = (z₁ − z₂)/(s₁ − s₂) and then d follows: the whole secret key. This is how the signing key of the PlayStation 3 was recovered in 2010: Sony used the same k every time. Even a slightly biased nonce leaks the key over many signatures (lattice attacks).</p>
+<p><strong>EdDSA</strong> (Ed25519, Bernstein and others, 2011) takes the nonce from a hash of the secret key and the message, so it cannot repeat by accident, and uses a curve (twisted Edwards form) whose formulas have no special cases. ECDSA can do the same with RFC 6979.</p>
+
+<h2 id="breaks">How it breaks</h2>
+<p>Let n be the order of G.</p>
+<ul>
+<li><strong>Generic methods:</strong> baby-step giant-step and Pollard’s rho take about √n steps, exactly as for numbers mod p. For a good curve nothing better is known: no index calculus, no number field sieve. That is why a 256-bit curve (√n ≈ 2<sup>128</sup>) is as strong as a 3072-bit prime field. The public record is a 112-bit curve, solved in 2009 with Pollard’s rho on about 200 PlayStation 3 consoles.</li>
+<li><strong>Pohlig–Hellman:</strong> if n splits into small primes, the problem splits too. Curves in use have prime n, or a small cofactor (Curve25519 has 8 times a prime).</li>
+<li><strong>Anomalous curves:</strong> if the number of points is exactly p, the problem can be moved to ordinary addition mod p and solved in moments (Smart; Satoh–Araki; Semaev; 1998–99). Such a curve looks fine and is worthless.</li>
+<li><strong>Small embedding degree:</strong> for some curves, including supersingular ones, a pairing moves the problem into a finite field F<sub>p<sup>k</sup></sub> with small k, where index calculus works again (Menezes–Okamoto–Vanstone, 1993). Pairing-based cryptography uses such curves on purpose, with larger sizes.</li>
+<li><strong>Invalid points:</strong> a device that does not check that a received point is on its curve can be fed a point of a weaker curve, and leak its secret piece by piece (Biehl, Meyer and Müller, 2000).</li>
+<li><strong>A quantum computer</strong> running Shor’s algorithm breaks elliptic curves too, and estimates suggest with fewer qubits than RSA of similar strength (Roetteler and others, 2017).</li>
+</ul>
+
+<h2 id="defend">How real systems defend</h2>
+<ul>
+<li><strong>Standard, checked curves:</strong> P-256 (NIST), secp256k1 (Bitcoin), Curve25519 and Ed25519. The SafeCurves list by Bernstein and Lange sets out what to check.</li>
+<li><strong>Nonces that cannot repeat:</strong> derived from the key and the message (EdDSA, RFC 6979).</li>
+<li><strong>Point validation,</strong> or curves such as Curve25519 where every input is safe to use.</li>
+<li><strong>Constant-time code,</strong> so the time a signature takes does not reveal the bits of the key.</li>
+</ul>
+
+<h2 id="practice">Practice in your browser</h2>
+<p>A practice puzzle on a small curve of prime order: find k with kG = P. Your browser makes the puzzle and can solve it with baby-step giant-step. Nothing is sent anywhere, and there is no prize: these are for practice.</p>
+<div class="ex"><h4>Practice puzzle</h4>
+<p><label>Size <select id="ec-size"><option value="0">20 bits</option><option value="1">24 bits</option><option value="2" selected>28 bits</option><option value="3">32 bits</option><option value="4">36 bits</option><option value="5">40 bits</option></select></label> <button id="ec-new" type="button">New puzzle</button></p>
+<div id="ec-puzzle" class="small"></div>
+<p><label>k <input id="ec-k" type="text" inputmode="numeric" size="20" placeholder="your answer"></label> <button id="ec-check" type="button">Check</button> <button id="ec-solve" type="button">Solve it for me</button></p>
+<p id="ec-out" class="small" aria-live="polite"></p>
+</div>
+<p>Baby-step giant-step stores about √n points, so the browser stops at 36 bits. With PARI/GP any size up to about 60 bits is quick to try (the page shows the commands with each puzzle). Watch how the time grows: four more bits double the work.</p>
+
+<h2 id="onchain">On-chain puzzles</h2>
+<p>Puzzles with prizes on testnet 5, opened by a validator vote and claimed with the wallet, as for <a href="puzzles.html#ladder">the discrete log puzzles</a>. The chain picked P from a block hash when each puzzle opened, so nobody knew k, and it checks a claim by computing kG. Only generic methods work on a good curve, so here each 16 bits mean 256 times the work. One of them is not a good curve.</p>
+<p id="ec-live" class="small">Live data loads when the page opens (from /puzzles.json, about once a minute).</p>
+<div id="ec-onchain"></div>
+<div class="ex"><h4>Is k a solution?</h4>
+<p><label>Puzzle <select id="eck-pz"></select></label></p>
+<p><label>k <input id="eck-k" type="text" inputmode="numeric" size="40" placeholder="a whole number"></label> <button id="eck-go" type="button">Check</button></p>
+<div id="eck-out" class="small" aria-live="polite"></div>
+<p class="small">The page computes kG and compares it with P; nothing is sent. If k is correct and the puzzle is open, it shows the commands to claim the prize (<a href="wallet-linux.html">install the wallet</a> first).</p>
+</div>
+
+<h3>Sources</h3>
+<ul>
+<li>V. Miller, “Use of elliptic curves in cryptography”, CRYPTO 1985. N. Koblitz, “Elliptic curve cryptosystems”, Mathematics of Computation 48, 1987.</li>
+<li>L. Washington, <em>Elliptic Curves: Number Theory and Cryptography</em>, 2nd ed., CRC Press, 2008.</li>
+<li>D. Hankerson, A. Menezes and S. Vanstone, <em>Guide to Elliptic Curve Cryptography</em>, Springer, 2004.</li>
+<li>N. Smart, “The discrete logarithm problem on elliptic curves of trace one”, Journal of Cryptology 12, 1999.</li>
+<li>A. Menezes, T. Okamoto and S. Vanstone, “Reducing elliptic curve logarithms to logarithms in a finite field”, IEEE Transactions on Information Theory 39, 1993.</li>
+<li>J. Bos, M. Kaihara, T. Kleinjung, A. Lenstra and P. Montgomery, “Solving a 112-bit prime elliptic curve discrete logarithm problem on game consoles using sloppy reduction”, International Journal of Applied Cryptography, 2012. <a href="https://infoscience.epfl.ch/record/164550">EPFL</a></li>
+<li>D. Bernstein, N. Duif, T. Lange, P. Schwabe and B.-Y. Yang, “High-speed high-security signatures” (Ed25519), 2011. <a href="https://ed25519.cr.yp.to/">ed25519.cr.yp.to</a></li>
+<li>D. Bernstein and T. Lange, SafeCurves. <a href="https://safecurves.cr.yp.to/">safecurves.cr.yp.to</a></li>
+<li>T. Pornin, RFC 6979: deterministic ECDSA. <a href="https://www.rfc-editor.org/rfc/rfc6979">RFC 6979</a></li>
+<li>M. Roetteler, M. Naehrig, K. Svore and K. Lauter, “Quantum resource estimates for computing elliptic curve discrete logarithms”, ASIACRYPT 2017. <a href="https://arxiv.org/abs/1706.06752">arXiv</a></li>
+</ul>
+</div>
+
+<script>
+var EC_PRACTICE = [{"bits":20,"p":"821467","a":"666747","b":"785982","n":"822049","gx":"500952","gy":"526246"},{"bits":24,"p":"10137719","a":"7937859","b":"3475233","n":"10138621","gx":"8631991","gy":"3991174"},{"bits":28,"p":"157079971","a":"123732937","b":"62151821","n":"157084111","gx":"83444106","gy":"9569290"},{"bits":32,"p":"3733465763","a":"2610598878","b":"3226380437","n":"3733546547","gx":"537553009","gy":"1147092629"},{"bits":36,"p":"38729141863","a":"18213921535","b":"5069104271","n":"38729287063","gx":"11402802196","gy":"33765559809"},{"bits":40,"p":"1003268890579","a":"132027111822","b":"119610637333","n":"1003269217499","gx":"250492405091","gy":"809532946750"}];
+var EC_TEXTS = {"eae2717608090ee106415072aebcfc02d59bc03c6f77b109a5f442cfcba0881e":{"n":1,"text":"PrimeChain curve puzzle 1: 48-bit curve of prime order\n\nFind k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.\n\np = 258565593960847 (48 bits)\na = 151985315891563\nb = 214104640265622\nG = (217951451929821, 9592715898735)\nn = 258565588859953 (the order of G, prime, 48 bits)\n\nThe curve has exactly n points, so every point is a multiple of G. P was set by\nthe chain from the block hash at the moment the puzzle opened. Prize 2 P.\n\nHow hard: Pollard's rho or baby-step giant-step need about 2^24 steps: seconds\nto minutes. PARI/GP's elllog does it directly.\n\nTo claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K\nThe wallet commits to your answer first and reveals it a block later, so\nnobody can copy it from the network. The earliest valid commit wins.\n"},"7f230f2d521ef3b55dbe1a097d272eeeb949aae9da0d3ddca75b50de3c4ec57c":{"n":2,"text":"PrimeChain curve puzzle 2: 64-bit curve of prime order\n\nFind k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.\n\np = 12033274946356515779 (64 bits)\na = 8967885374551188433\nb = 5766844859183319333\nG = (5798509118727659937, 1623160486756856782)\nn = 12033274945976277779 (the order of G, prime, 64 bits)\n\nThe curve has exactly n points, so every point is a multiple of G. P was set by\nthe chain from the block hash at the moment the puzzle opened. Prize 5 P.\n\nHow hard: About 2^32 steps of Pollard's rho: hours for a good program on one\nmachine. A generic tool such as PARI/GP's elllog may need much longer or too\nmuch memory.\n\nTo claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K\nThe wallet commits to your answer first and reveals it a block later, so\nnobody can copy it from the network. The earliest valid commit wins.\n"},"4602bc92e54b09b41af1c0f5b090f43e4e1e80dc6cd273eb5ea3b986083751fd":{"n":3,"text":"PrimeChain curve puzzle 3: 80-bit curve of prime order\n\nFind k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.\n\np = 981809081316525020362319 (80 bits)\na = 28501713275386151647348\nb = 763331033242992209802973\nG = (398486761234640470667992, 509092078159472728824807)\nn = 981809081316978026745989 (the order of G, prime, 80 bits)\n\nThe curve has exactly n points, so every point is a multiple of G. P was set by\nthe chain from the block hash at the moment the puzzle opened. Prize 15 P.\n\nHow hard: About 2^40 steps of Pollard's rho: days to weeks on many cores, or a\nGPU program with distinguished points.\n\nTo claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K\nThe wallet commits to your answer first and reveals it a block later, so\nnobody can copy it from the network. The earliest valid commit wins.\n"},"d3da0990e1c8ff953a47545462e64a21caeb0793248e878cff139d8040985266":{"n":4,"text":"PrimeChain curve puzzle 4: 96-bit curve of prime order\n\nFind k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.\n\np = 67378991479282828746173599763 (96 bits)\na = 43022397967419026227326905487\nb = 16926279172276269045745779745\nG = (27852323758441639548962018315, 32777249881244946515230331984)\nn = 67378991479282797432751316399 (the order of G, prime, 96 bits)\n\nThe curve has exactly n points, so every point is a multiple of G. P was set by\nthe chain from the block hash at the moment the puzzle opened. Prize 40 P.\n\nHow hard: About 2^48 steps of Pollard's rho: a serious distributed\ncomputation. The public record for a prime-field curve is 112 bits (2009).\n\nTo claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K\nThe wallet commits to your answer first and reveals it a block later, so\nnobody can copy it from the network. The earliest valid commit wins.\n"},"9b5218d8f5b7e0223df5bf3958f1cdb88f23cde5685da286e1e870ef75f9aafc":{"n":5,"text":"PrimeChain curve puzzle 5: a 256-bit curve\n\nFind k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.\n\np = 102023375298776671957018174170277098914593864365784421588779441013469492322003 (256 bits)\na = 76017448202274076495415632277754530443461728708577772676361493985104476739823\nb = 57256751170810767155923323859942041216013532327317135306597245095622158577466\nG = (38862766290725261349603844621220571328032984664310854427722560011203577611585, 44506757282364173599361885939749146970832897260106421404635288628856539331000)\nn = 102023375298776671957018174170277098914593864365784421588779441013469492322003 (the order of G, prime, 256 bits)\n\nThe curve has exactly n points, so every point is a multiple of G. P was set by\nthe chain from the block hash at the moment the puzzle opened. Prize 10 P.\n\nHow hard: for a good 256-bit curve, about 2^128 steps of Pollard's rho, far\nout of reach. But look closely: this curve has exactly p points.\n\nTo claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K\nThe wallet commits to your answer first and reveals it a block later, so\nnobody can copy it from the network. The earliest valid commit wins.\n"}};
+</script>
+<script src="copy.js"></script>
+<script src="puzzles-ec.js"></script>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>
