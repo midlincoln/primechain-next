@@ -1,0 +1,19 @@
+PrimeChain curve puzzle 5: a 256-bit curve
+
+Find k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.
+
+p = 102023375298776671957018174170277098914593864365784421588779441013469492322003 (256 bits)
+a = 76017448202274076495415632277754530443461728708577772676361493985104476739823
+b = 57256751170810767155923323859942041216013532327317135306597245095622158577466
+G = (38862766290725261349603844621220571328032984664310854427722560011203577611585, 44506757282364173599361885939749146970832897260106421404635288628856539331000)
+n = 102023375298776671957018174170277098914593864365784421588779441013469492322003 (the order of G, prime, 256 bits)
+
+The curve has exactly n points, so every point is a multiple of G. P was set by
+the chain from the block hash at the moment the puzzle opened. Prize 10 P.
+
+How hard: for a good 256-bit curve, about 2^128 steps of Pollard's rho, far
+out of reach. But look closely: this curve has exactly p points.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.

@@ -1,0 +1,19 @@
+PrimeChain curve puzzle 1: 48-bit curve of prime order
+
+Find k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.
+
+p = 258565593960847 (48 bits)
+a = 151985315891563
+b = 214104640265622
+G = (217951451929821, 9592715898735)
+n = 258565588859953 (the order of G, prime, 48 bits)
+
+The curve has exactly n points, so every point is a multiple of G. P was set by
+the chain from the block hash at the moment the puzzle opened. Prize 2 P.
+
+How hard: Pollard's rho or baby-step giant-step need about 2^24 steps: seconds
+to minutes. PARI/GP's elllog does it directly.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.

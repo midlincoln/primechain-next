@@ -1,0 +1,20 @@
+PrimeChain curve puzzle 2: 64-bit curve of prime order
+
+Find k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.
+
+p = 12033274946356515779 (64 bits)
+a = 8967885374551188433
+b = 5766844859183319333
+G = (5798509118727659937, 1623160486756856782)
+n = 12033274945976277779 (the order of G, prime, 64 bits)
+
+The curve has exactly n points, so every point is a multiple of G. P was set by
+the chain from the block hash at the moment the puzzle opened. Prize 5 P.
+
+How hard: About 2^32 steps of Pollard's rho: hours for a good program on one
+machine. A generic tool such as PARI/GP's elllog may need much longer or too
+much memory.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.

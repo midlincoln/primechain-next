@@ -8,6 +8,7 @@
 // main-chain primes only (transfer version 1); ring primes need version 2 and come later.
 #include "client.hpp"
 
+#include "primechain_next/ec.hpp"
 #include "primechain_next/bank_protocol.hpp"
 
 #include "primechain_next/crypto.hpp"
@@ -2615,10 +2616,17 @@ int puzzlesList() {
                   << "\",\"puzzles\":[";
         for (std::size_t i = 0; i < list.size(); ++i) {
             const Puzzle& z = list[i].puzzle;
+            const bool curve = z.spec.check == kPuzzleEcLog;
             std::cout << (i ? "," : "") << "{\"id\":\"" << hex(list[i].id) << "\",\"status\":\"" << puzzleStatusName(z.status)
-                      << "\",\"check\":\"discrete-log\",\"p\":\"" << z.spec.p.get_str() << "\",\"bits\":"
-                      << mpz_sizeinbase(z.spec.p.get_mpz_t(), 2) << ",\"g\":\"" << z.spec.witness.get_str() << "\",\"h\":\""
-                      << z.target.get_str() << "\",\"prize\":\"" << primeText(z.spec.prize) << "\",\"vault\":\""
+                      << "\",\"check\":\"" << (curve ? "ec-discrete-log" : "discrete-log") << "\",\"p\":\"" << z.spec.p.get_str()
+                      << "\",\"bits\":" << mpz_sizeinbase((curve ? z.spec.n : z.spec.p).get_mpz_t(), 2);
+            if (curve)  // kind 2: the curve, G, its order n and P (bits is the size of n)
+                std::cout << ",\"a\":\"" << z.spec.a.get_str() << "\",\"b\":\"" << z.spec.b.get_str() << "\",\"gx\":\""
+                          << z.spec.gx.get_str() << "\",\"gy\":\"" << z.spec.gy.get_str() << "\",\"n\":\"" << z.spec.n.get_str()
+                          << "\",\"px\":\"" << z.target.get_str() << "\",\"py\":\"" << z.target_y.get_str() << "\"";
+            else
+                std::cout << ",\"g\":\"" << z.spec.witness.get_str() << "\",\"h\":\"" << z.target.get_str() << "\"";
+            std::cout << ",\"prize\":\"" << primeText(z.spec.prize) << "\",\"vault\":\""
                       << primeText(list[i].vault) << "\",\"deposit\":\"" << primeText(z.spec.deposit)
                       << "\",\"reveal_window\":" << z.spec.reveal_window << ",\"opened\":" << z.opened
                       << ",\"open_commits\":" << z.commits.size() << ",\"first_valid\":" << z.first_valid
@@ -2636,18 +2644,26 @@ int puzzlesList() {
               << "\n";
     for (const auto& x : list) {
         const Puzzle& z = x.puzzle;
-        std::cout << "puzzle " << hex(x.id) << "  " << puzzleStatusName(z.status) << "\n"
-                  << "  discrete log in F_p: find x with g^x = h mod p\n"
-                  << "  p = " << z.spec.p.get_str() << " (" << mpz_sizeinbase(z.spec.p.get_mpz_t(), 2) << " bits)\n"
-                  << "  g = " << z.spec.witness.get_str() << "\n"
-                  << "  h = " << z.target.get_str() << "\n"
-                  << "  prize " << primeText(z.spec.prize) << " P (vault holds " << primeText(x.vault) << " P), deposit "
+        std::cout << "puzzle " << hex(x.id) << "  " << puzzleStatusName(z.status) << "\n";
+        if (z.spec.check == kPuzzleEcLog)
+            std::cout << "  elliptic-curve discrete log: find k with k G = P on y^2 = x^3 + a x + b mod p\n"
+                      << "  p = " << z.spec.p.get_str() << " (" << mpz_sizeinbase(z.spec.p.get_mpz_t(), 2) << " bits)\n"
+                      << "  a = " << z.spec.a.get_str() << "\n  b = " << z.spec.b.get_str() << "\n"
+                      << "  G = (" << z.spec.gx.get_str() << ", " << z.spec.gy.get_str() << ")\n"
+                      << "  n = " << z.spec.n.get_str() << " (the prime order of G, " << mpz_sizeinbase(z.spec.n.get_mpz_t(), 2) << " bits)\n"
+                      << "  P = (" << z.target.get_str() << ", " << z.target_y.get_str() << ")\n";
+        else
+            std::cout << "  discrete log in F_p: find x with g^x = h mod p\n"
+                      << "  p = " << z.spec.p.get_str() << " (" << mpz_sizeinbase(z.spec.p.get_mpz_t(), 2) << " bits)\n"
+                      << "  g = " << z.spec.witness.get_str() << "\n"
+                      << "  h = " << z.target.get_str() << "\n";
+        std::cout << "  prize " << primeText(z.spec.prize) << " P (vault holds " << primeText(x.vault) << " P), deposit "
                   << primeText(z.spec.deposit) << " P, reveal window " << z.spec.reveal_window << " blocks\n"
                   << "  opened at height " << z.opened << ", " << z.commits.size() << " open commit(s)"
                   << (z.first_valid ? ", first valid reveal at height " + std::to_string(z.first_valid) : std::string()) << "\n"
                   << "  explanation " << hex(z.spec.explanation) << "\n";
         if (z.status == Puzzle::Status::Solved)
-            std::cout << "  SOLVED at height " << z.settled << " by " << z.winner << ": x = " << z.answer.get_str() << "\n";
+            std::cout << "  SOLVED at height " << z.settled << " by " << z.winner << (z.spec.check == kPuzzleEcLog ? ": k = " : ": x = ") << z.answer.get_str() << "\n";
     }
     return 0;
 }
@@ -2683,10 +2699,9 @@ int puzzleSolve() {
     auto info = find(height);
     if (!info) { std::cerr << "puzzle-solve: " << (error.empty() ? "no such puzzle" : error) << "\n"; return 1; }
     {  // check the answer locally first: a wrong one would only lose the deposit
-        Integer y;
-        mpz_powm(y.get_mpz_t(), info->puzzle.spec.witness.get_mpz_t(), answer.get_mpz_t(), info->puzzle.spec.p.get_mpz_t());
-        if (y != info->puzzle.target || answer >= info->puzzle.spec.p - 1) {
-            std::cerr << "puzzle-solve: g^x mod p is not h (or x > p - 2): not a solution\n";
+        std::string why;
+        if (!puzzleAnswerValid(info->puzzle, answer, why)) {
+            std::cerr << "puzzle-solve: not a solution (" << why << ")\n";
             return 1;
         }
     }

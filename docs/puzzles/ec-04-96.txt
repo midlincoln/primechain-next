@@ -1,0 +1,19 @@
+PrimeChain curve puzzle 4: 96-bit curve of prime order
+
+Find k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.
+
+p = 67378991479282828746173599763 (96 bits)
+a = 43022397967419026227326905487
+b = 16926279172276269045745779745
+G = (27852323758441639548962018315, 32777249881244946515230331984)
+n = 67378991479282797432751316399 (the order of G, prime, 96 bits)
+
+The curve has exactly n points, so every point is a multiple of G. P was set by
+the chain from the block hash at the moment the puzzle opened. Prize 40 P.
+
+How hard: About 2^48 steps of Pollard's rho: a serious distributed
+computation. The public record for a prime-field curve is 112 bits (2009).
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.

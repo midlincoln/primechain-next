@@ -742,7 +742,8 @@ void Engine::activateScheduled(std::uint64_t height) {
                 Puzzle z;
                 z.spec = p.puzzle;
                 z.status = Puzzle::Status::Opening;  // funded from the Fed fund in the next block, or dropped
-                z.target = puzzleTarget(p.puzzle.p, tip_, id);
+                if (p.puzzle.check == kPuzzleEcLog) puzzlePoint(p.puzzle, tip_, id, z.target, z.target_y);
+                else z.target = puzzleTarget(p.puzzle.p, tip_, id);
                 z.opened = height;
                 puzzles_.emplace(id, std::move(z));
             }

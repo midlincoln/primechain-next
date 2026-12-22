@@ -8,6 +8,7 @@
 // for the puzzle's reveal window after the first valid one. Puzzle transactions are never included as
 // refused: an invalid one is left out by the proposer and makes a replayed block invalid.
 #include "primechain_next/engine.hpp"
+#include "primechain_next/ec.hpp"
 #include "primechain_next/pratt.hpp"
 
 #include <algorithm>
@@ -28,7 +29,7 @@ bool Engine::checkPuzzleProposal(const GovernanceProposal& p, std::string& error
     }
     if (p.kind != GovernanceKind::PuzzleOpen) return true;
     const auto& z = p.puzzle;
-    if (z.check != kPuzzleDiscreteLog) { error = "governance: unknown puzzle check kind"; return false; }
+    if (z.check != kPuzzleDiscreteLog && z.check != kPuzzleEcLog) { error = "governance: unknown puzzle check kind"; return false; }
     if (z.p < 11) { error = "governance: the puzzle prime is too small"; return false; }
     if (z.prize == Amount{}) { error = "governance: a puzzle needs a prize"; return false; }
     if (z.reveal_window == 0 || z.reveal_window > kMaxPuzzleRevealWindow) {
@@ -38,8 +39,14 @@ bool Engine::checkPuzzleProposal(const GovernanceProposal& p, std::string& error
     // The certificate proves p prime with witness g of order p - 1: g generates F_p*, so every h has a log.
     std::string why;
     if (!checkPratt(z.p, z.witness, z.factors, z.steps, why)) { error = "governance: the puzzle prime's certificate fails: " + why; return false; }
-    return true;
+    if (z.check == kPuzzleDiscreteLog) {
+        const PuzzleSpec plain{z.check, z.p, z.witness, z.factors, z.steps, z.prize, z.deposit, z.reveal_window, z.explanation};
+        if (!(plain == z)) { error = "governance: a discrete log puzzle carries curve fields"; return false; }
+        return true;
+    }
+    return checkEcPuzzleSpec(z, error);
 }
+
 
 // ---------------------------------------------------------------- PUZZLE transactions
 
@@ -129,11 +136,7 @@ bool Engine::applyPuzzle(const PuzzleTx& t, std::uint64_t index, std::string& er
     if (c == z.commits.end()) { error = "no open commit matches this reveal"; return false; }
     if (c->revealed) { error = "already revealed"; return false; }
     if (c->height >= h) { error = "a reveal comes at least one block after its commit"; return false; }
-    const Integer& p = z.spec.p;
-    if (t.answer >= p - 1) { error = "the answer is at most p - 2"; return false; }
-    Integer y;
-    mpz_powm(y.get_mpz_t(), z.spec.witness.get_mpz_t(), t.answer.get_mpz_t(), p.get_mpz_t());
-    if (y != z.target) { error = "wrong answer: g^x is not h"; return false; }
+    if (!puzzleAnswerValid(z, t.answer, error)) return false;
     c->revealed = true;
     if (z.first_valid == 0) {
         z.first_valid = h;

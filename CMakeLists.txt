@@ -63,6 +63,7 @@ add_library(primechain_next_shared
     next/src/banks.cpp
     next/src/mining.cpp
     next/src/pratt.cpp
+    next/src/ec.cpp
 )
 # T1b: hybrid keys call ML-DSA-65 key generation from a seed directly.
 set_source_files_properties(next/src/keys.cpp next/src/crypto.cpp PROPERTIES COMPILE_DEFINITIONS MLD_CONFIG_PARAMETER_SET=65)

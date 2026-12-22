@@ -1,0 +1,19 @@
+PrimeChain curve puzzle 3: 80-bit curve of prime order
+
+Find k with k G = P on the curve y^2 = x^3 + a x + b (mod p), where 0 <= k < n.
+
+p = 981809081316525020362319 (80 bits)
+a = 28501713275386151647348
+b = 763331033242992209802973
+G = (398486761234640470667992, 509092078159472728824807)
+n = 981809081316978026745989 (the order of G, prime, 80 bits)
+
+The curve has exactly n points, so every point is a multiple of G. P was set by
+the chain from the block hash at the moment the puzzle opened. Prize 15 P.
+
+How hard: About 2^40 steps of Pollard's rho: days to weeks on many cores, or a
+GPU program with distinguished points.
+
+To claim the prize: primechain-next-wallet puzzle-solve --puzzle ID --answer K
+The wallet commits to your answer first and reveals it a block later, so
+nobody can copy it from the network. The earliest valid commit wins.

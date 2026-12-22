@@ -181,6 +181,10 @@ struct ParameterChange {
 // Check kind 1: the discrete log in F_p. p comes with a Pratt certificate whose witness is g, so g
 // generates F_p*; h is derived when the puzzle opens (puzzleTarget). The prize moves from the Fed fund.
 constexpr std::uint64_t kPuzzleDiscreteLog = 1;
+// Check kind 2 (docs/puzzles-ec-check.md): the discrete log on y^2 = x^3 + a*x + b over F_p, p = 3 mod 4.
+// G has prime order n (its own Pratt certificate) with n > 4*sqrt(p) + 1, so the curve has exactly n points
+// and every point is a multiple of G; P is derived when the puzzle opens (puzzlePoint).
+constexpr std::uint64_t kPuzzleEcLog = 2;
 constexpr std::size_t kMaxOpenPuzzles = 16;        // puzzles open at once, at most
 constexpr std::size_t kMaxPuzzleCommits = 64;      // open commits per puzzle, at most
 constexpr std::uint64_t kPuzzleCommitLife = 100;   // blocks a commit waits for its reveal
@@ -196,6 +200,13 @@ struct PuzzleSpec {
     Amount deposit;                       // with each commit (0 allowed), in one main-chain prime
     std::uint64_t reveal_window{3};       // blocks after the first valid reveal in which earlier commits may reveal
     Hash256 explanation{};                // sha3 of the explanation text (on the site)
+    // Kind 2 only (empty for kind 1; encoded only when check is 2). witness/factors/steps above then
+    // certify p only; g is G = (gx, gy).
+    Integer a, b, gx, gy;
+    Integer n;                            // the prime order of G
+    Integer n_witness;
+    std::vector<Integer> n_factors;
+    std::vector<PrattStep> n_steps;
     bool operator==(const PuzzleSpec&) const = default;
 };
 
@@ -456,6 +467,9 @@ Hash256 puzzleCommitment(const std::string& network_id, const Hash256& puzzle, c
 Address puzzleVaultAddress(const Hash256& puzzle);  // the keyless vault holding a puzzle's prize: "pcpz1_" + 40 hex
 // h for a discrete-log puzzle: from the hash of the block before the opening and the puzzle ID, in [2, p - 2].
 Integer puzzleTarget(const Integer& p, const Hash256& previous_block, const Hash256& puzzle);
+// Kind 2: the point P, from hashes of the block and the puzzle (x tried in turn until x^3 + ax + b is a
+// square; y = its root with the parity of a hash bit). The spec must have passed the opening checks.
+void puzzlePoint(const PuzzleSpec& spec, const Hash256& previous_block, const Hash256& puzzle, Integer& x, Integer& y);
 
 // A puzzle's state (engine_puzzles.cpp applies the rules; the query socket reports it).
 struct PuzzleCommitRecord {
@@ -472,7 +486,8 @@ struct Puzzle {
     enum class Status : std::uint8_t { Opening = 1, Open = 2, Solved = 3, Closing = 4, Closed = 5 };
     PuzzleSpec spec;
     Status status{Status::Opening};
-    Integer target;               // h, from the block before the opening
+    Integer target;               // h, from the block before the opening (kind 2: the x of P)
+    Integer target_y;             // kind 2: the y of P (encoded only for kind 2)
     std::uint64_t opened{0};      // height the vote took effect
     std::uint64_t first_valid{0}; // block of the first valid reveal (0 = none yet)
     std::uint64_t settled{0};     // block it was solved or closed

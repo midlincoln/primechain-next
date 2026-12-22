@@ -328,6 +328,30 @@ PuzzlePage makePuzzlePage(const World& w) {
     return p;
 }
 
+// Check kind 2: a curve puzzle (the 256-bit anomalous curve of docs/puzzles-ec-check.md), solved.
+PuzzlePage makeEcPuzzlePage(const World& w) {
+    PuzzlePage p = makePuzzlePage(w);
+    auto& z = p.puzzle.spec;
+    z.check = kPuzzleEcLog;
+    z.p = Integer("102023375298776671957018174170277098914593864365784421588779441013469492322003");
+    z.a = Integer("76017448202274076495415632277754530443461728708577772676361493985104476739823");
+    z.b = Integer("57256751170810767155923323859942041216013532327317135306597245095622158577466");
+    z.gx = Integer("38862766290725261349603844621220571328032984664310854427722560011203577611585");
+    z.gy = Integer("44506757282364173599361885939749146970832897260106421404635288628856539331000");
+    z.n = z.p;
+    z.n_witness = 5;
+    z.n_factors = {Integer(2), Integer(3)};
+    z.n_steps = {PrattStep{Integer(65537), Integer(3), {Integer(2)}}};
+    p.puzzle.status = Puzzle::Status::Solved;
+    p.puzzle.target = Integer("12345678901234567890123456789");
+    p.puzzle.target_y = Integer("98765432109876543210987654321");
+    p.puzzle.winner = w.miner.address;
+    p.puzzle.answer = Integer("31415926535897932384626433832795");
+    p.puzzle.commits.clear();
+    p.more = false;
+    return p;
+}
+
 // `coefficient_bytes` > 0 makes big generators (size tests).
 RingWork makeWork(const World& w, std::size_t segments = 2, std::size_t coefficient_bytes = 0) {
     RingWork x;
@@ -537,6 +561,7 @@ std::vector<Sample> samples(const World& w) {
     s.push_back({"puzzle request", PuzzleRequest{hashOf(33)}});
     s.push_back({"puzzle request, first", PuzzleRequest{}});
     s.push_back({"puzzle page", makePuzzlePage(w)});
+    s.push_back({"puzzle page, curve", makeEcPuzzlePage(w)});
     s.push_back({"puzzle page, none", PuzzlePage{41, hashOf(34), false, {}, {}, {}, false}});
     // the largest legal page request: a 256-byte address and a cursor at a 64-byte prime
     s.push_back({"account page request, largest", AccountPageRequest{std::string(256, 'a'),

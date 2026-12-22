@@ -1,6 +1,7 @@
 // Tests for PrimeChain Next A2.1: codec, number types, engine rules (D1-D14), replay.
 // Usage: primechain-next-tests codec|engine|chain [limit]
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/ec.hpp"
 #include "primechain_next/pratt.hpp"
 #include "primechain_next/engine.hpp"
 #include "primechain_next/keyfile.hpp"
@@ -3745,6 +3746,159 @@ void puzzleTests() {
     require(voted4, "fourth puzzle vote: " + error);
     for (int i = 0; i < 8; ++i) mineDecided(*e, miners);
     require(!e->puzzles().count(id4) && e->mainBalance(fedFundAddress()) == fund_before, "an opening the fund cannot pay is dropped");
+
+    // Check kind 2 (docs/puzzles-ec-check.md): an elliptic-curve puzzle on a 20-bit curve of prime order.
+    Hash256 idE{};
+    {
+        PuzzleSpec es;
+        es.check = kPuzzleEcLog;
+        es.p = 821467;  // = 3 mod 4
+        {
+            Integer w;
+            std::vector<Integer> f;
+            std::vector<PrattStep> st;
+            require(pratt::build(821467, w, f, st), "certificate of p");
+            es.witness = w;
+            es.factors = f;
+            es.steps = st;
+            Integer nw;
+            std::vector<Integer> nf;
+            std::vector<PrattStep> nst;
+            require(pratt::build(822049, nw, nf, nst), "certificate of n");
+            es.n = 822049;
+            es.n_witness = nw;
+            es.n_factors = nf;
+            es.n_steps = nst;
+        }
+        es.a = 666747;
+        es.b = 785982;
+        es.gx = 500952;
+        es.gy = 526246;
+        es.prize = Amount(20);
+        es.deposit = Amount(10);
+        es.reveal_window = 3;
+        es.explanation = sha3(Bytes{'e', 'c'});
+        auto refusedSpec = [&](PuzzleSpec bad, const std::string& want, const std::string& what) {
+            GovernanceProposal prop;
+            prop.kind = GovernanceKind::PuzzleOpen;
+            prop.puzzle = bad;
+            require(!vote(*e, prop).first && error.find(want) != std::string::npos, what + " refused: " + error);
+            --sequence;
+        };
+        PuzzleSpec bad = es;
+        bad.gy = es.gy + 1;
+        refusedSpec(bad, "not on the curve", "G off the curve");
+        bad = es;
+        bad.a = 0;
+        bad.b = 0;
+        bad.gy = 0;
+        refusedSpec(bad, "singular", "a singular curve");
+        bad = es;
+        bad.n_witness = 1;
+        refusedSpec(bad, "order's certificate", "a bad certificate of n");
+        bad = es;
+        {  // a prime that is not the order of G
+            Integer w;
+            std::vector<Integer> f;
+            std::vector<PrattStep> st;
+            require(pratt::build(822067, w, f, st), "certificate of another prime");
+            bad.n = 822067;
+            bad.n_witness = w;
+            bad.n_factors = f;
+            bad.n_steps = st;
+        }
+        refusedSpec(bad, "point at infinity", "a wrong order");
+        bad = es;
+        bad.check = kPuzzleDiscreteLog;
+        refusedSpec(bad, "curve fields", "a discrete log puzzle with curve fields");
+        bad = es;
+        bad.check = 3;
+        refusedSpec(bad, "unknown puzzle check", "an unknown check kind");
+
+        GovernanceProposal openE;
+        openE.kind = GovernanceKind::PuzzleOpen;
+        openE.puzzle = es;
+        const auto [votedE, gotE] = vote(*e, openE);
+        require(votedE, "curve puzzle vote: " + error);
+        idE = gotE;
+        for (int i = 0; i < 8 && !(e->puzzles().count(idE) && e->puzzles().at(idE).status == Puzzle::Status::Open); ++i) mineDecided(*e, miners);
+        require(e->puzzles().count(idE) && e->puzzles().at(idE).status == Puzzle::Status::Open, "the curve puzzle opens");
+        const Puzzle zE = e->puzzles().at(idE);
+        const ec::Curve c{es.p, es.a, es.b};
+        const ec::Point G = ec::affine(es.gx, es.gy), P = ec::affine(zE.target, zE.target_y);
+        require(ec::onCurve(c, P), "P is on the curve");
+        // Baby-step giant-step: k = i m + j.
+        std::uint64_t k = 0;
+        {
+            const std::uint64_t m = 907;  // > sqrt(822049)
+            std::map<std::pair<Integer, Integer>, std::uint64_t> baby;
+            ec::Point R;
+            for (std::uint64_t j = 0; j < m; ++j) {
+                if (!R.infinity) baby.emplace(std::make_pair(R.x, R.y), j);
+                R = ec::add(c, R, G);
+            }
+            ec::Point step = ec::mul(c, Integer(static_cast<unsigned long>(m)), G);
+            step.y = (es.p - step.y) % es.p;
+            ec::Point S2 = P;
+            bool found = false;
+            for (std::uint64_t i = 0; i <= m && !found; ++i) {
+                if (S2.infinity) { k = i * m; found = true; break; }
+                const auto it = baby.find(std::make_pair(S2.x, S2.y));
+                if (it != baby.end()) { k = i * m + it->second; found = true; break; }
+                S2 = ec::add(c, S2, step);
+            }
+            require(found && ec::mul(c, Integer(static_cast<unsigned long>(k)), G) == P, "baby-step giant-step found k");
+        }
+        std::string why;
+        require(puzzleAnswerValid(zE, Integer(static_cast<unsigned long>(k)), why), "k is valid: " + why);
+        require(!puzzleAnswerValid(zE, Integer(static_cast<unsigned long>(k + 1)), why), "k + 1 is not");
+        require(!puzzleAnswerValid(zE, Integer(static_cast<unsigned long>(k)) + es.n, why) && why.find("below n") != std::string::npos,
+                "k + n is refused (answers are below n)");
+        auto commitE = [&](const Miner& who, const Integer& answer, std::uint8_t sb) {
+            PuzzleTx t;
+            t.network_id = policy.network_id;
+            t.kind = PuzzleKind::Commit;
+            t.puzzle = idE;
+            t.solver = who.address;
+            t.commitment = puzzleCommitment(policy.network_id, idE, who.address, salt(sb), answer);
+            t.deposit_asset = a;
+            t.deposit = es.deposit;
+            t.nonce = e->nonce(who.address) + 1;
+            if (!e->hasKey(who.address)) t.public_key = who.key.public_key;
+            t.signature = sign(who, puzzleSigningPayload(t));
+            return t;
+        };
+        auto revealE = [&](const Miner& who, const Integer& answer, std::uint8_t sb) {
+            PuzzleTx t;
+            t.network_id = policy.network_id;
+            t.kind = PuzzleKind::Reveal;
+            t.puzzle = idE;
+            t.solver = who.address;
+            t.salt = salt(sb);
+            t.answer = answer;
+            return t;
+        };
+        const Integer K(static_cast<unsigned long>(k));
+        require(e->submitPuzzle(commitE(U, K + 1, 7), error), "U commits a wrong k: " + error);
+        require(e->submitPuzzle(commitE(T, K, 8), error), "T commits: " + error);
+        mineDecided(*e, miners);
+        require(e->submitPuzzle(revealE(U, K + 1, 7), error), "U's wrong reveal is queued: " + error);
+        require(e->submitPuzzle(revealE(T, K, 8), error), "T reveals: " + error);
+        mineDecided(*e, miners);
+        require(e->puzzles().at(idE).first_valid == e->height(), "T's reveal is the first valid one");
+        for (int i = 0; i < 6 && e->puzzles().at(idE).status == Puzzle::Status::Open; ++i) mineDecided(*e, miners);
+        const Puzzle& wonE = e->puzzles().at(idE);
+        require(wonE.status == Puzzle::Status::Solved && wonE.winner == T.address && wonE.answer == K, "T wins the curve puzzle");
+        require(e->mainBalance(puzzleVaultAddress(idE)) == Amount{}, "the curve vault is paid out");
+        {  // the record (with P's y) round-trips
+            Writer w;
+            encode(w, idE, wonE);
+            Reader r(w.data(), policy.limits.max_integer_bytes);
+            Hash256 back_id{};
+            Puzzle back;
+            require(decode(r, back_id, back, policy.limits) && back_id == idE && back == wonE, "curve puzzle record codec");
+        }
+    }
 
     // A restart from disk gives the same state, puzzles included.
     const Hash256 tip = e->tip(), state = e->stateRoot();

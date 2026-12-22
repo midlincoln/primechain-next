@@ -373,6 +373,9 @@ bool readProposal(Reader& r, GovernanceProposal& p, const Limits& l) {
         if (!r.varint(z.check) || !r.integer(z.p) || !readPratt(r, z.witness, z.factors, z.steps) || !r.amount(z.prize) ||
             !r.amount(z.deposit) || !r.varint(z.reveal_window) || !r.hash(z.explanation))
             return false;
+        if (z.check == kPuzzleEcLog && (!r.integer(z.a) || !r.integer(z.b) || !r.integer(z.gx) || !r.integer(z.gy) ||
+                                        !r.integer(z.n) || !readPratt(r, z.n_witness, z.n_factors, z.n_steps)))
+            return false;
     }
     if (p.kind == GovernanceKind::PuzzleClose && !r.hash(p.puzzle_id)) return false;
     return r.varint(p.effective_height) && r.varint(p.expiry_height) && r.varint(p.sequence) &&
@@ -659,6 +662,14 @@ Bytes encode(const GovernanceProposal& p) {
         w.amount(z.deposit);
         w.varint(z.reveal_window);
         w.hash(z.explanation);
+        if (z.check == kPuzzleEcLog) {  // kind 2 fields, after the kind 1 ones
+            w.integer(z.a);
+            w.integer(z.b);
+            w.integer(z.gx);
+            w.integer(z.gy);
+            w.integer(z.n);
+            writePratt(w, z.n_witness, z.n_factors, z.n_steps);
+        }
     }
     if (p.kind == GovernanceKind::PuzzleClose) w.hash(p.puzzle_id);
     w.varint(p.effective_height);
@@ -1181,6 +1192,39 @@ Integer puzzleTarget(const Integer& p, const Hash256& previous_block, const Hash
     return Integer(x % range) + 2;
 }
 
+void puzzlePoint(const PuzzleSpec& z, const Hash256& previous_block, const Hash256& puzzle, Integer& px, Integer& py) {
+    const Integer& p = z.p;
+    const std::size_t want = (mpz_sizeinbase(p.get_mpz_t(), 2) + 128 + 7) / 8;
+    const Integer half = (p - 1) / 2, quarter = (p + 1) / 4;
+    for (std::uint64_t attempt = 0;; ++attempt) {
+        Bytes stream;
+        for (std::uint64_t i = 0; stream.size() < want + 1; ++i) {
+            Writer w;
+            w.text("primechain-next/puzzle-point");
+            w.hash(previous_block);
+            w.hash(puzzle);
+            w.varint(attempt);
+            w.varint(i);
+            const Hash256 d = sha3(w.data());
+            stream.insert(stream.end(), d.begin(), d.end());
+        }
+        Integer x;
+        mpz_import(x.get_mpz_t(), want, 1, 1, 1, 0, stream.data());
+        x %= p;
+        Integer rhs = (x * x % p * x + z.a * x + z.b) % p;
+        if (rhs < 0) rhs += p;
+        Integer e;
+        mpz_powm(e.get_mpz_t(), rhs.get_mpz_t(), half.get_mpz_t(), p.get_mpz_t());
+        if (rhs == 0 || e != 1) continue;  // not a nonzero square: next x (a prime-order curve has no point with y = 0)
+        Integer y;
+        mpz_powm(y.get_mpz_t(), rhs.get_mpz_t(), quarter.get_mpz_t(), p.get_mpz_t());  // p = 3 mod 4
+        if ((mpz_odd_p(y.get_mpz_t()) ? 1 : 0) != (stream[want] & 1)) y = p - y;
+        px = x;
+        py = y;
+        return;
+    }
+}
+
 
 void encode(Writer& w, const Hash256& id, const Puzzle& z) {
     w.hash(id);
@@ -1190,6 +1234,7 @@ void encode(Writer& w, const Hash256& id, const Puzzle& z) {
     w.bytes(encode(carrier));
     w.u8(static_cast<std::uint8_t>(z.status));
     w.integer(z.target);
+    if (z.spec.check == kPuzzleEcLog) w.integer(z.target_y);
     w.varint(z.opened);
     w.varint(z.first_valid);
     w.varint(z.settled);
@@ -1215,7 +1260,8 @@ bool decode(Reader& r, Hash256& id, Puzzle& z, const Limits& l) {
     std::uint64_t commits = 0;
     z = Puzzle{};
     if (!r.hash(id) || !r.bytes(raw, 64u << 10) || !decode(raw, carrier, l, inner) || carrier.kind != GovernanceKind::PuzzleOpen ||
-        !r.u8(status) || status < 1 || status > 5 || !r.integer(z.target) || !r.varint(z.opened) || !r.varint(z.first_valid) ||
+        !r.u8(status) || status < 1 || status > 5 || !r.integer(z.target) ||
+        (carrier.puzzle.check == kPuzzleEcLog && !r.integer(z.target_y)) || !r.varint(z.opened) || !r.varint(z.first_valid) ||
         !r.varint(z.settled) || !r.text(z.winner, l.max_text) || !r.integer(z.answer) || !r.varint(commits) ||
         commits > kMaxPuzzleCommits)
         return false;
