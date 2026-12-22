@@ -41,7 +41,7 @@
 <p><a href="index.html">&larr; PrimeChain Frontier</a></p>
 <p><img src="img/two-banks.svg" width="1536" height="1024" alt="Two banks at night: bank A frozen over with icicles after missing a deadline, bank B lit and open, and between them a round vault marked no key, paying out gold coins numbered with primes."></p>
 <h1>Two banks and a missed payment</h1>
-<p class="lead">On 15 December we opened two banks on our testnet. A customer asked for their money
+<p class="lead">On 15 December we opened two banks on our <a href="../status.html">testnet</a>. A customer asked for their money
 back, and we made sure the bank did not pay. This is what the chain did about it, and what the day
 taught us about our own design.</p>
 <p><em>PrimeChain Frontier, 16 December 2026</em></p>
@@ -76,24 +76,24 @@ well, the debt stays on the books and the bank stays frozen.</p>
 <li>Interest on deposits came out exact to the micro-unit, a millionth of 1 P.</li>
 <li>A bank that tried to take too much out of its reserve was refused.</li>
 <li>One bank lent to the other, and a bank borrowed from the <a href="../fed.html">Fed fund</a>
-against a note, then repaid the loan with interest. The fund lends only what it holds. It cannot
+<a href="../lending.html">against a note</a>, then repaid the loan with interest. The fund lends only what it holds. It cannot
 create money.</li>
 </ul>
 
 <h2>What we got wrong</h2>
-<p>The biggest mistake came from something peculiar to this chain. Every prime number is its own coin,
+<p>The biggest mistake came from something peculiar to this chain. <a href="../main-chain.html">Every prime number is its own coin</a>,
 worth 1 P in total, and a miner usually ends up with about half of one. So 1,000 P is not a single
 balance. It is a sack of some two thousand different coins.</p>
 <p>Our bank transactions could carry at most 64 of them. The minimum capital was 1,000 P, and a
 founder could bring about 32 P. Our founders had the money and could not open a bank. To run the drill at
-all, the validators had to vote the minimum down to 30 P.</p>
+all, <a href="2026-12-fed-board.html">the validators had to vote</a> the minimum down to 30 P.</p>
 <p>Our automated tests had missed this, because the customers in them held a few large, convenient
 balances. Real customers do not. So we wrote a new test that uses only small mined coins, and it
 found the same fault somewhere worse: a bank could not have paid out a withdrawal much above 32 P. It
 would have missed its deadline and been frozen with the money in its hands.</p>
 <p>The drill turned up three more problems:</p>
 <ul>
-<li>Buying foreign currency from a bank failed, because the smallest allowed trade was more than 16
+<li><a href="../cash-fx.html">Buying foreign currency</a> from a bank failed, because the smallest allowed trade was more than 16
 coins could cover, and 16 was the limit.</li>
 <li>A rounding step counted a short loan between the banks, made at about 7% a year, as interest-free.
 That dragged down the interbank rate the chain publishes.</li>

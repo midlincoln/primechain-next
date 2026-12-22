@@ -41,29 +41,29 @@
 <p><a href="index.html">&larr; PrimeChain Frontier</a></p>
 <p><img src="img/paid-puzzles.svg" width="1536" height="1024" alt="A dark room. On the left, a window of frosted glass with a blurred factory, houses and a wheat field. On the right, a vault without a keyhole: its dial carries the powers of 5 mod 23 and an elliptic curve. Coins numbered with primes stand in front, beside a note: 5 to the x mod 23 = 8."></p>
 <h1>What should a blockchain pay for?</h1>
-<p class="lead">Most of PrimeChain is built to serve an economy outside the chain. Banks, loans, currency
-exchange and the Fed are there so that money can keep in step with production. But the chain cannot see
+<p class="lead">Most of PrimeChain is built to serve an economy outside the chain. <a href="../banks.html">Banks</a>, <a href="../lending.html">loans</a>, <a href="../cash-fx.html">currency
+exchange</a> and <a href="../fed.html">the Fed</a> are there so that money can keep <a href="../monetary-policy.html">in step with production</a>. But the chain cannot see
 production. It does not know about a harvest, a factory or a day of work. It sees them only indirectly,
 through prices, and we did not want a feed that claims to report them.</p>
 <p><em>PrimeChain Frontier, 22 December 2026</em></p>
 
 <p>So we asked a narrower question: what work can the protocol itself pay for?</p>
 <p>It has to be work that the chain can check on its own, without trusting anyone's report. Once we asked
-it that way, there were few answers left. Finding primes is one, and PrimeChain has been built on it from
-the start. Keeping the network running is another.</p>
+it that way, there were few answers left. <a href="../main-chain.html">Finding primes</a> is one, and PrimeChain has been built on it from
+the start. <a href="../security.html">Keeping the network running</a> is another.</p>
 <p>We were looking for more useful work of this kind, and we still are. It is harder than it sounds. A lot
 of work is useful but cannot be checked by a chain, and a lot of work can be checked but is not useful.
 Along the way we took the puzzles route.</p>
 
 <h2>Why puzzles</h2>
 <p>A cryptographic puzzle is hard to solve and quick to check. Nobody has to judge the answer. It also
-matters to the chain, because the chain itself rests on cryptography. Paying people to study and attack
+matters to the chain, because <a href="../security.html">the chain itself rests on cryptography</a>. Paying people to study and attack
 this kind of mathematics is a way to learn how strong it is. If a puzzle ever falls much sooner than
 expected, that is a warning worth having.</p>
 
 <h2>How it works today</h2>
-<p>Validators open a puzzle by a vote. The prize is set aside from the Fed fund, so no new money is
-created. Anyone can try. A solver first commits to an answer and then reveals it, so nobody can copy it on
+<p>Validators open a puzzle <a href="2026-12-fed-board.html">by a vote</a>. The prize is set aside from the <a href="../fed.html">Fed fund</a>, so no new money is
+created. Anyone can try. A solver <a href="../puzzles-hash.html#onchain">first commits to an answer and then reveals it</a>, so nobody can copy it on
 the way. The chain checks the answer and pays the prize.</p>
 <p>Prizes for breaking cryptography are not new. RSA and Certicom, both companies, ran public challenges,
 and in 2015 an anonymous person locked their own bitcoin behind a series of weakened keys, each harder than the last. Those
@@ -71,13 +71,13 @@ were set up and paid for by someone outside the system. Here the puzzle is a tas
 The rules say how it is opened, checked and paid. The target number comes from a block hash at the moment
 the puzzle opens, so nobody knows the answer in advance, including us. The prize waits in a vault that has
 no key. When the Fed tax is built, the money will come from the protocol too.</p>
-<p>It is still early. This runs on a testnet and the coins have no value. For now we top up the Fed fund by
+<p>It is still early. This runs on a <a href="../status.html">testnet</a> and the coins have no value. For now we top up the Fed fund by
 hand. The puzzles are small, chosen so that people can really break them, and their answers have no use
 outside the chain. Two kinds pay prizes so far: <a href="../puzzles.html#ladder">discrete logarithms</a>, and
 <a href="../puzzles-ec.html#onchain">discrete logarithms on elliptic curves</a>.</p>
 
 <h2>Lessons around the puzzles</h2>
-<p>Around the puzzles we wrote a learning path of 14 topics, from numbers mod p to zero knowledge proofs.
+<p>Around the puzzles we wrote a learning path of 14 topics, from <a href="../puzzles.html#setting">numbers mod p</a> to <a href="../puzzles-zk.html">zero knowledge proofs</a>.
 Each one explains an idea and how it can break, most of them with exercises that run in the browser. You do
 not need a wallet or an account to read it.</p>
 <p><a href="../puzzles.html"><strong>The puzzles and the lessons &rarr;</strong></a></p>
