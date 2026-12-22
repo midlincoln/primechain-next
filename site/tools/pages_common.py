@@ -11,23 +11,23 @@ PATH = [
         ("dh", "Discrete logarithm and Diffie–Hellman", "puzzles.html#dlog"),
         ("schnorr", "ElGamal and Schnorr signatures", "puzzles-schnorr.html"),
         ("ec", "Elliptic curves: ECDH, ECDSA, EdDSA", "puzzles-ec.html"),
-        ("pairing", "Pairings and BLS signatures", None),
+        ("pairing", "Pairings and BLS signatures", "puzzles-pairing.html"),
     ]),
     ("Public keys from factoring", [("rsa", "RSA and factoring", "puzzles-rsa.html")]),
     ("Hashes and secret keys", [
         ("hash", "Hash functions and commitments", "puzzles-hash.html"),
-        ("aes", "Block ciphers and AES", None),
+        ("aes", "Block ciphers and AES", "puzzles-aes.html"),
     ]),
     ("Codes", [
-        ("rs", "Reed–Solomon codes", None),
-        ("mceliece", "Code-based encryption: McEliece", None),
+        ("rs", "Reed–Solomon codes", "puzzles-rs.html"),
+        ("mceliece", "Code-based encryption: McEliece", "puzzles-mceliece.html"),
     ]),
     ("After quantum computers", [
-        ("lattice", "Lattices: ML-KEM, ML-DSA", None),
-        ("hashsig", "Hash-based signatures", None),
-        ("isogeny", "Isogenies: CSIDH", None),
+        ("lattice", "Lattices: ML-KEM, ML-DSA", "puzzles-lattice.html"),
+        ("hashsig", "Hash-based signatures", "puzzles-hashsig.html"),
+        ("isogeny", "Isogenies: CSIDH", "puzzles-isogeny.html"),
     ]),
-    ("Proofs", [("zk", "Zero knowledge: SNARKs and STARKs", None)]),
+    ("Proofs", [("zk", "Zero knowledge: SNARKs and STARKs", "puzzles-zk.html")]),
 ]
 
 

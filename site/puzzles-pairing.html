@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pairings and BLS signatures · PrimeChain Labs</title>
+<meta name="description" content="Pairings on elliptic curves: the MOV attack, three-party Diffie–Hellman, BLS signatures and their aggregation, with practice in the browser.">
+<link rel="stylesheet" href="style.css">
+<meta name="robots" content="noindex">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="monetary-policy.html">Monetary policy</a>
+    <a href="lending.html">Lending</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main class="withside">
+<aside class="path">
+<h3>Learning path</h3>
+<h4>Foundations</h4>
+<ol>
+<li class="live"><a href="puzzles.html#setting">Numbers mod p and groups</a></li>
+</ol>
+<h4>Public keys from groups</h4>
+<ol>
+<li class="live"><a href="puzzles.html#dlog">Discrete logarithm and Diffie–Hellman</a></li>
+<li class="live"><a href="puzzles-schnorr.html">ElGamal and Schnorr signatures</a></li>
+<li class="live"><a href="puzzles-ec.html">Elliptic curves: ECDH, ECDSA, EdDSA</a></li>
+<li class="live"><a href="puzzles-pairing.html">Pairings and BLS signatures</a></li>
+</ol>
+<h4>Public keys from factoring</h4>
+<ol>
+<li class="live"><a href="puzzles-rsa.html">RSA and factoring</a></li>
+</ol>
+<h4>Hashes and secret keys</h4>
+<ol>
+<li class="live"><a href="puzzles-hash.html">Hash functions and commitments</a></li>
+<li class="live"><a href="puzzles-aes.html">Block ciphers and AES</a></li>
+</ol>
+<h4>Codes</h4>
+<ol>
+<li class="live"><a href="puzzles-rs.html">Reed–Solomon codes</a></li>
+<li class="live"><a href="puzzles-mceliece.html">Code-based encryption: McEliece</a></li>
+</ol>
+<h4>After quantum computers</h4>
+<ol>
+<li class="live"><a href="puzzles-lattice.html">Lattices: ML-KEM, ML-DSA</a></li>
+<li class="live"><a href="puzzles-hashsig.html">Hash-based signatures</a></li>
+<li class="live"><a href="puzzles-isogeny.html">Isogenies: CSIDH</a></li>
+</ol>
+<h4>Proofs</h4>
+<ol>
+<li class="live"><a href="puzzles-zk.html">Zero knowledge: SNARKs and STARKs</a></li>
+</ol>
+</aside>
+<div class="article">
+<h1>Pairings and BLS signatures</h1>
+<p class="lead">On some elliptic curves there is a map that multiplies the secret exponents of two points together. It breaks some curves, and it builds things no other tool gives: three-party key agreement in one round, signatures that add up into one, encryption to an e-mail address. Ethereum’s validators sign with it.</p>
+
+<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
+
+<div class="new"><h3>On this page</h3>
+<p><a href="#pairing">What a pairing is</a> · <a href="#example">A pairing by hand</a> · <a href="#mov">Moving a discrete log</a> · <a href="#joux">Three-party Diffie–Hellman</a> · <a href="#bls">BLS signatures</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>
+
+<h2 id="pairing">What a pairing is</h2>
+<p>Take a curve with a point P of prime order r, as on <a href="puzzles-ec.html">the elliptic curves page</a>. A <em>pairing</em> is a map ê that takes two points and returns a number in a finite field, with one rule:</p>
+<p style="text-align:center"><strong>ê(aP, bP) = ê(P, P)<sup>a·b</sup></strong></p>
+<p>for all whole numbers a and b. The exponents of the two points are multiplied in the exponent of the result. This is called <em>bilinear</em>: ê(P + P′, Q) = ê(P, Q)·ê(P′, Q), and the same in the second place. The value g = ê(P, P) must not be 1, or the map says nothing.</p>
+<p>Such maps come from 20th-century number theory: the Weil pairing (André Weil, 1940) and the Tate pairing (Tate, Lichtenbaum). Victor Miller showed in 1986 how to compute them fast, by an algorithm much like double-and-add. Two facts make them useful and dangerous:</p>
+<ul>
+<li>The result lives in the field F<sub>p<sup>k</sup></sub>, where k, the <em>embedding degree</em>, is the smallest number with r dividing p<sup>k</sup> − 1. For a random curve k is huge (about as large as r) and the pairing cannot even be written down. For some special curves k is small: 1, 2, 6 or 12.</li>
+<li>For the result to be interesting on one point, ê(P, P) ≠ 1, one usually needs a second map φ on the curve (a <em>distortion map</em>) and pairs P with φ(P).</li>
+</ul>
+<p>The curves on this page are y² = x³ + x over F<sub>p</sub> with p ≡ 3 (mod 4). They have exactly p + 1 points (they are <em>supersingular</em>), embedding degree k = 2, and the distortion map φ(x, y) = (−x, i·y), where i is a square root of −1. The numbers a + b·i with a, b mod p form the field F<sub>p²</sub>, exactly as the complex numbers are built from the reals. The pairing used here is ê(P, Q) = t(P, φ(Q)), with t the (reduced) Tate pairing.</p>
+
+<h2 id="example">A pairing by hand</h2>
+<div class="ex"><h4>Worked example</h4>
+<p>Take p = 43. The curve y² = x³ + x mod 43 has 44 = 4·11 points. The point P = (4, 5) has prime order r = 11. Its distorted image is φ(P) = (−4, 5i) = (39, 5i), a point of the same curve with coordinates in F<sub>43²</sub>.</p>
+<p>Miller’s algorithm walks up to 11P = O by doubling and adding (11 is 1011 in binary), and at each step multiplies a running value f by the line it used, evaluated at φ(P):</p>
+<div style="overflow-x: auto"><table>
+<tr><th>Step</th><th>T</th><th>f</th></tr>
+<tr><td>start</td><td>(4, 5)</td><td>1</td></tr>
+<tr><td>double</td><td>(13, 24)</td><td>17 + 5i</td></tr><tr><td>double</td><td>(23, 35)</td><td>21 + 12i</td></tr><tr><td>add P</td><td>(31, 18)</td><td>12 + 11i</td></tr><tr><td>double</td><td>(4, 38)</td><td>28 + 3i</td></tr><tr><td>add P</td><td>O</td><td>28 + 3i</td></tr>
+</table></div>
+<p>The last line, through 10P and P, is vertical; such lines have their value in F<sub>43</sub> and are dropped, because the final step kills them. That final step raises f to the power (p² − 1)/r = 1848/11 = 168: (28 + 3i)<sup>168</sup> = <strong>26 + 20i</strong>. This is g = ê(P, P). It satisfies g<sup>11</sup> = 1, as it must.</p>
+<p>Here are the multiples of P and the powers of g side by side:</p>
+<div style="overflow-x: auto"><table>
+<tr><td>k</td><td>0</td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td><td>8</td><td>9</td><td>10</td></tr>
+<tr><td>kP</td><td>O</td><td>(4, 5)</td><td>(13, 24)</td><td>(14, 36)</td><td>(23, 35)</td><td>(31, 18)</td><td>(31, 25)</td><td>(23, 8)</td><td>(14, 7)</td><td>(13, 19)</td><td>(4, 38)</td></tr>
+<tr><td>g<sup>k</sup></td><td>1</td><td>26 + 20i</td><td>18 + 8i</td><td>7 + 9i</td><td>2 + 30i</td><td>11 + 3i</td><td>11 + 40i</td><td>2 + 13i</td><td>7 + 34i</td><td>18 + 35i</td><td>26 + 23i</td></tr>
+</table></div>
+<p>The pairing turns the second row into the third: ê(aP, bP) = g<sup>ab</sup>. For example 2P = (13, 24) and 3P = (14, 36); the pairing of these two (Miller’s algorithm, then the power 168) is 11 + 40i, which is g<sup>6</sup>. (In the third row, g<sup>11−k</sup> is g<sup>k</sup> with the sign of i flipped: these numbers have “norm” a² + b² = 1, like points on a circle.)</p>
+</div>
+<div class="ex"><h4>Try it</h4>
+<p>Use the table. (a) What is ê(Q, 2P) for Q = (23, 8)? (b) Eve sees ê(P, R) = 2 + 30i. What is R?</p>
+<details><summary>Answer</summary><p>(a) Q = 7P, so ê(7P, 2P) = g<sup>14</sup> = g<sup>3</sup> = 7 + 9i. (b) 2 + 30i is g<sup>4</sup>, so R = 4P = (23, 35). Part (b) is the attack of the next section in miniature.</p></details>
+</div>
+
+<h2 id="mov">Moving a discrete log</h2>
+<p>Suppose Eve wants k from Q = kP. She computes ê(P, P) = g and ê(P, Q) = g<sup>k</sup>, two numbers in F<sub>p<sup>k</sup></sub>, and now needs the discrete logarithm there, among <a href="puzzles.html#dlog">numbers mod p</a> instead of points. That is Menezes, Okamoto and Vanstone’s attack (MOV, 1993; Frey and Rück did the same with the Tate pairing in 1994). It helps Eve because finite fields have index calculus and the number field sieve, which are much faster than the √r of generic methods on a curve.</p>
+<p>For a 256-bit supersingular curve, the problem moves to a 512-bit field F<sub>p²</sub>, where discrete logs are within reach of a large computation. So curves with small embedding degree are avoided for ordinary ECDH and ECDSA, and the elliptic curves page lists this among <a href="puzzles-ec.html#breaks">its ways to break</a>. For a random curve, k is so large that the attack does not apply.</p>
+
+<h2 id="joux">Three-party Diffie–Hellman</h2>
+<p>Diffie–Hellman lets two people agree on a secret by each sending one message. For three, it needs two rounds. Antoine Joux (2000) showed that a pairing does it in one: Alice, Bob and Carol pick secrets a, b, c and publish aP, bP, cP. Alice computes ê(bP, cP)<sup>a</sup>, Bob ê(aP, cP)<sup>b</sup>, Carol ê(aP, bP)<sup>c</sup>. All three get g<sup>abc</sup>.</p>
+<div class="ex"><h4>Worked example</h4>
+<p>With the table above: a = 2, b = 3, c = 5. Alice receives 3P = (14, 36) and 5P = (31, 18), pairs them to get g<sup>15</sup> = g<sup>4</sup> = 2 + 30i, and squares it: <strong>7 + 34i</strong>. Bob and Carol get the same number, g<sup>30</sup> = g<sup>8</sup>. Eve, who sees only the three points, can pair two of them, but that gives g<sup>ab</sup> or a similar power, not g<sup>abc</sup>.</p>
+</div>
+<p>Nobody knows how to do the same for four parties with pairings; that would need a “multilinear” map, and the proposed constructions have been broken or remain in doubt.</p>
+
+<h2 id="bls">BLS signatures</h2>
+<p>Boneh, Lynn and Shacham (2001) turned the pairing into a very short signature: a single point. Alice’s secret key is x, her public key pk = x·P. A hash function H turns any message into a point of the curve (with no known relation to P).</p>
+<ul>
+<li>To sign m: <strong>σ = x · H(m)</strong>, a single point.</li>
+<li>To check: <strong>ê(σ, P) = ê(H(m), pk)</strong>. Both sides are ê(H(m), P)<sup>x</sup>.</li>
+</ul>
+<p>There is no nonce, so none can repeat or leak (compare <a href="puzzles-schnorr.html#breaks">Schnorr signatures</a>): signing is deterministic.</p>
+<div class="ex"><h4>Worked example</h4>
+<p>Alice’s secret is x = 4, so pk = 4P = (23, 35). Suppose her message hashes to H(m) = (13, 19). She signs: σ = 4·H(m) = <strong>(14, 36)</strong>. The checker computes ê(σ, P) = 7 + 9i and ê(H(m), pk) = 7 + 9i. They agree.</p>
+<p>The checker never needed x, and never needed to know that H(m) is 9P. If anyone did know the multiple, they could sign alone: σ = 9·pk. So the hash to the curve must give points whose relation to P nobody knows.</p>
+</div>
+<p><strong>Aggregation</strong> is what makes BLS popular (Boneh, Gentry, Lynn and Shacham, 2003). Signatures on the same message by many keys add up: σ₁ + σ₂ + … is a valid signature for the key pk₁ + pk₂ + …, checked with two pairings however many signers there are. Signatures on different messages also add up, and the check needs one pairing per message. Ethereum’s consensus uses BLS signatures on the curve BLS12-381 for exactly this: the votes of its many validators are aggregated, so a block carries a few signatures instead of thousands.</p>
+<p><strong>Identity-based encryption</strong> (Boneh and Franklin, 2001) is another use: anyone can encrypt to the public key “alice@example.com”, and a trusted authority gives Alice the matching secret key x·H(“alice@example.com”). It needs that authority, which could read every message.</p>
+
+<h2 id="breaks">How it breaks</h2>
+<ul>
+<li><strong>The field is the weak side:</strong> the security of a pairing is the weaker of the discrete log on the curve (√r) and in F<sub>p<sup>k</sup></sub>. In 2016 Kim and Barbulescu improved the number field sieve for fields F<sub>p<sup>k</sup></sub> with k composite (the extended tower NFS). The popular curve BN254, believed to give 128-bit security, now gives roughly 100 bits; newer curves such as BLS12-381 were chosen with the larger fields this requires.</li>
+<li><strong>The rogue-key attack:</strong> with aggregation, Mallory can announce the key pk<sub>M</sub> = y·P − pk<sub>A</sub> after seeing Alice’s. The sum pk<sub>A</sub> + pk<sub>M</sub> = y·P, so Mallory alone signs “for both”. The practice below does this.</li>
+<li><strong>A bad hash to the curve:</strong> if H(m) = h·P with h computable (for example h = SHA-256(m)), anyone signs: σ = h·pk.</li>
+<li><strong>Points outside the group:</strong> a verifier that does not check that σ and the keys lie in the group of order r can be fed points of small order, as with <a href="puzzles-ec.html#breaks">invalid points</a> on ordinary curves.</li>
+<li><strong>A quantum computer</strong> computes discrete logs on the curve and in the field (Shor, 1994), so it breaks all pairing-based cryptography.</li>
+</ul>
+
+<h2 id="defend">How real systems defend</h2>
+<ul>
+<li><strong>Pairing-friendly curves chosen for the newer estimates:</strong> Barreto–Naehrig (BN, 2005) and Barreto–Lynn–Scott (BLS12, 2002) curves with embedding degree 12, sized after 2016; BLS12-381 (Bowe, 2017) is the common choice, with r of 255 bits and p of 381 bits. These are ordinary curves with two different groups G₁ and G₂ instead of a distortion map, which is faster.</li>
+<li><strong>Proof of possession:</strong> each key is registered with a signature proving its owner knows the secret, which a rogue key cannot have (Ristenpart and Yilek, 2007). Ethereum does this when a validator deposits. Another remedy multiplies each key by a hash of all keys before adding (Boneh, Drijvers and Neven, 2018).</li>
+<li><strong>A standard hash to the curve</strong> (RFC 9380), which outputs points with no known relation to the generator.</li>
+<li><strong>Subgroup checks</strong> on every received point.</li>
+</ul>
+
+<h2 id="practice">Practice in your browser</h2>
+<p>Both puzzles use curves y² = x³ + x with p ≡ 3 mod 4 and the pairing from the worked example, computed by the page with Miller’s algorithm. Nothing is sent anywhere, and there is no prize.</p>
+<div class="ex"><h4>1. Move a curve discrete log into F<sub>p²</sub></h4>
+<p>A fresh supersingular curve, a point P of prime order r, and Q = kP. Find k. Pair, and solve g<sup>k</sup> = h in F<sub>p²</sub>.</p>
+<p><label>Size of r <select id="pa-size"><option value="20">20 bits</option><option value="24">24 bits</option><option value="28" selected>28 bits</option><option value="32">32 bits</option><option value="36">36 bits</option></select></label> <button id="pa-new" type="button">New puzzle</button></p>
+<div id="pa-puzzle" class="small"></div>
+<p><label>k <input id="pa-k" type="text" inputmode="numeric" size="20" placeholder="your answer"></label> <button id="pa-check" type="button">Check</button> <button id="pa-solve" type="button">Solve it for me</button></p>
+<p id="pa-out" class="small" aria-live="polite"></p>
+<details><summary>Hint: in PARI/GP</summary><div id="pa-hint"></div></details>
+</div>
+<p>At these sizes the field side is no easier than the curve side: the browser uses baby-step giant-step in F<sub>p²</sub>, about √r steps, as on the curve. The gain from MOV appears only at large sizes, where index calculus in the field beats √r. The browser solves up to 32 bits; at 36 bits use PARI/GP.</p>
+<div class="ex"><h4>2. A rogue key</h4>
+<p>Alice and Mallory sign jointly with the aggregate key pk<sub>A</sub> + pk<sub>M</sub>. Mallory announces pk<sub>M</sub> after seeing Alice’s key, and no proof of possession is asked. Give pk<sub>M</sub> and a signature σ on the message below that passes ê(σ, G) = ê(H(m), pk<sub>A</sub> + pk<sub>M</sub>), without Alice. Both points go in as “x, y”.</p>
+<p class="small">The curve: p = <code class="num">58460065493236116728147393308651320786237301742959</code> (166 bits), r = <code class="num">730750818665451459101842416358141509827966271787</code> (160 bits), G = (<code class="num">39332085162848365643022277061057884320372903335191</code>, <code class="num">26608590317384033006450638816721969102745673421037</code>). H(m) takes x = SHA-256(“m|0”) mod p, then “m|1” and so on until x³ + x is a square, and multiplies that point by the cofactor 80. This curve is a toy: its pairing lands in a 332-bit field, where MOV would find keys.</p>
+<div id="pb-puzzle" class="small"></div>
+<p><label>pk<sub>M</sub> <input id="pb-M" type="text" size="60" placeholder="x, y"></label></p>
+<p><label>σ <input id="pb-S" type="text" size="60" placeholder="x, y"></label> <button id="pb-check" type="button">Check</button> <button id="pb-new" type="button">New key for Alice</button></p>
+<p id="pb-out" class="small" aria-live="polite"></p>
+<details><summary>Hint: in PARI/GP</summary><div id="pb-hint"></div></details>
+</div>
+
+<h2 id="onchain">On chain</h2>
+<p>PrimeChain Next uses no pairings: its hybrid addresses (pchy2_) sign with ML-DSA-65 together with Ed448, and its hashes are SHA3-256. There are no puzzles of this kind on chain yet. The puzzles with prizes are discrete logarithms: <a href="puzzles.html#ladder">in numbers mod p</a> and <a href="puzzles-ec.html#onchain">on elliptic curves</a>.</p>
+
+<h3>Sources</h3>
+<ul>
+<li>V. Miller, “The Weil pairing, and its efficient calculation”, Journal of Cryptology 17, 2004 (notes from 1986).</li>
+<li>A. Menezes, T. Okamoto and S. Vanstone, “Reducing elliptic curve logarithms to logarithms in a finite field”, IEEE Transactions on Information Theory 39, 1993.</li>
+<li>G. Frey and H.-G. Rück, “A remark concerning m-divisibility and the discrete logarithm in the divisor class group of curves”, Mathematics of Computation 62, 1994.</li>
+<li>A. Joux, “A one round protocol for tripartite Diffie–Hellman”, ANTS-IV, 2000 (Journal of Cryptology 17, 2004).</li>
+<li>D. Boneh and M. Franklin, “Identity-based encryption from the Weil pairing”, CRYPTO 2001.</li>
+<li>D. Boneh, B. Lynn and H. Shacham, “Short signatures from the Weil pairing”, ASIACRYPT 2001 (Journal of Cryptology 17, 2004).</li>
+<li>D. Boneh, C. Gentry, B. Lynn and H. Shacham, “Aggregate and verifiably encrypted signatures from bilinear maps”, EUROCRYPT 2003.</li>
+<li>T. Ristenpart and S. Yilek, “The power of proofs-of-possession: securing multiparty signatures against rogue-key attacks”, EUROCRYPT 2007.</li>
+<li>D. Boneh, M. Drijvers and G. Neven, “Compact multi-signatures for smaller blockchains”, ASIACRYPT 2018.</li>
+<li>P. Barreto and M. Naehrig, “Pairing-friendly elliptic curves of prime order”, SAC 2005.</li>
+<li>S. Galbraith, K. Paterson and N. Smart, “Pairings for cryptographers”, Discrete Applied Mathematics 156, 2008.</li>
+<li>T. Kim and R. Barbulescu, “Extended tower number field sieve: a new complexity for the medium prime case”, CRYPTO 2016.</li>
+<li>R. Barbulescu and S. Duquesne, “Updating key size estimations for pairings”, Journal of Cryptology 32, 2019.</li>
+<li>A. Faz-Hernández, S. Scott, N. Sullivan, R. Wahby and C. Wood, RFC 9380: Hashing to elliptic curves, 2023. <a href="https://www.rfc-editor.org/rfc/rfc9380">RFC 9380</a></li>
+</ul>
+</div>
+
+<script>
+var PAIRING_CURVE = {"p":"58460065493236116728147393308651320786237301742959","r":"730750818665451459101842416358141509827966271787","gx":"39332085162848365643022277061057884320372903335191","gy":"26608590317384033006450638816721969102745673421037"};
+</script>
+<script src="copy.js"></script>
+<script src="pz-lib.js"></script>
+<script src="puzzles-pairing.js"></script>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>

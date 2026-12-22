@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Isogenies: CSIDH · PrimeChain Labs</title>
+<meta name="description" content="Isogenies between elliptic curves and the CSIDH key exchange: a toy example mod 419 by hand, the 2022 break of SIDH, and practice in the browser.">
+<link rel="stylesheet" href="style.css">
+<meta name="robots" content="noindex">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="main-chain.html">Main chain</a>
+    <a href="rings.html">Rings</a>
+    <a href="fed.html">Money &amp; Fed</a>
+    <a href="monetary-policy.html">Monetary policy</a>
+    <a href="lending.html">Lending</a>
+    <a href="banks.html">Banks</a>
+    <a href="cash-fx.html">Cash &amp; FX</a>
+    <a href="security.html">Security</a>
+    <a href="software.html">Software</a>
+    <a href="status.html">Status</a>
+    <a href="frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main class="withside">
+<aside class="path">
+<h3>Learning path</h3>
+<h4>Foundations</h4>
+<ol>
+<li class="live"><a href="puzzles.html#setting">Numbers mod p and groups</a></li>
+</ol>
+<h4>Public keys from groups</h4>
+<ol>
+<li class="live"><a href="puzzles.html#dlog">Discrete logarithm and Diffie–Hellman</a></li>
+<li class="live"><a href="puzzles-schnorr.html">ElGamal and Schnorr signatures</a></li>
+<li class="live"><a href="puzzles-ec.html">Elliptic curves: ECDH, ECDSA, EdDSA</a></li>
+<li class="live"><a href="puzzles-pairing.html">Pairings and BLS signatures</a></li>
+</ol>
+<h4>Public keys from factoring</h4>
+<ol>
+<li class="live"><a href="puzzles-rsa.html">RSA and factoring</a></li>
+</ol>
+<h4>Hashes and secret keys</h4>
+<ol>
+<li class="live"><a href="puzzles-hash.html">Hash functions and commitments</a></li>
+<li class="live"><a href="puzzles-aes.html">Block ciphers and AES</a></li>
+</ol>
+<h4>Codes</h4>
+<ol>
+<li class="live"><a href="puzzles-rs.html">Reed–Solomon codes</a></li>
+<li class="live"><a href="puzzles-mceliece.html">Code-based encryption: McEliece</a></li>
+</ol>
+<h4>After quantum computers</h4>
+<ol>
+<li class="live"><a href="puzzles-lattice.html">Lattices: ML-KEM, ML-DSA</a></li>
+<li class="live"><a href="puzzles-hashsig.html">Hash-based signatures</a></li>
+<li class="live"><a href="puzzles-isogeny.html">Isogenies: CSIDH</a></li>
+</ol>
+<h4>Proofs</h4>
+<ol>
+<li class="live"><a href="puzzles-zk.html">Zero knowledge: SNARKs and STARKs</a></li>
+</ol>
+</aside>
+<div class="article">
+<h1>Isogenies: CSIDH</h1>
+<p class="lead">Instead of adding points on one elliptic curve, walk from curve to curve. The steps between curves (isogenies) commute, which gives a Diffie–Hellman with curves as public keys, and no quantum algorithm is known that undoes the walk quickly. This page builds the smallest example by hand, and shows how a cousin of it, SIDH, fell in 2022.</p>
+
+<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
+
+<div class="new"><h3>On this page</h3>
+<p><a href="#isogeny">What an isogeny is</a> · <a href="#csidh">The CSIDH setting</a> · <a href="#step">One step by hand</a> · <a href="#exchange">A key exchange on 27 curves</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>
+
+<h2 id="isogeny">What an isogeny is</h2>
+<p>An <em>isogeny</em> is a map from one elliptic curve to another, given by fractions of polynomials in x and y, that respects the addition of points: φ(P + Q) = φ(P) + φ(Q). Multiplying by a number, P ↦ kP, is an isogeny from a curve to itself. The interesting ones go to a different curve.</p>
+<p>Every isogeny sends some points to O; they form its <em>kernel</em>, a finite group of points. The converse is what makes isogenies computable: for every finite group G of points on E, there is an isogeny with kernel exactly G, onto a curve often written E/G, and Vélu (1971) gave explicit formulas for it. If G has ℓ points, the isogeny has <em>degree</em> ℓ, and the formulas cost about ℓ operations. So small degrees are cheap, and a long walk is a chain of small steps.</p>
+<p>Over F<sub>p</sub>, two curves are connected by an isogeny exactly when they have the same number of points (Tate, 1966). Finding the isogeny between two given curves, though, seems hard. That is the problem isogeny cryptography rests on, and it is not a discrete logarithm: Shor’s algorithm does not apply to it directly.</p>
+
+<h2 id="csidh">The CSIDH setting</h2>
+<p>CSIDH (“seaside”; Castryck, Lange, Martindale, Panny and Renes, 2018) uses a prime of the form p = 4·ℓ₁·ℓ₂···ℓ<sub>n</sub> − 1 with small odd primes ℓ<sub>i</sub>, and the curves</p>
+<p style="text-align:center"><strong>E<sub>A</sub>: y² = x³ + A·x² + x (mod p)</strong></p>
+<p>that have exactly p + 1 points (they are <em>supersingular</em>). Each such curve is named by its number A. Because each ℓ<sub>i</sub> divides p + 1, each curve has exactly one group of ℓ<sub>i</sub> points with coordinates mod p, and so exactly one isogeny of degree ℓ<sub>i</sub> “forwards”, to another curve of the same kind. There is also exactly one “backwards”, whose kernel uses points with x mod p but y outside F<sub>p</sub> (points of the <em>twist</em>). Backwards undoes forwards.</p>
+<p>The key fact, from the theory of complex multiplication: these steps <strong>commute</strong>. Taking an ℓ₁-step and then an ℓ₂-step lands on the same curve as the other order. (Mathematically, the ideal class group of the ring Z[√−p] acts on the set of curves.) So a secret key is a list of exponents (e₁, …, e<sub>n</sub>): take e<sub>i</sub> steps of degree ℓ<sub>i</sub>, forwards if e<sub>i</sub> is positive and backwards if negative, in any order.</p>
+<ul>
+<li>Alice applies her exponents to the starting curve E₀ (A = 0) and publishes the curve she reaches.</li>
+<li>Bob does the same with his.</li>
+<li>Each applies their own exponents to the other’s curve. Both arrive at the same curve: the shared secret.</li>
+</ul>
+<p>This is Diffie–Hellman with “multiply by a” replaced by “walk by a”. Like Diffie–Hellman, and unlike the lattice- and code-based schemes, it works with static keys and no interaction: anyone can compute a shared secret with Alice from her public curve alone. Couveignes (1997) and Rostovtsev and Stolbunov (2006) had proposed the same with ordinary curves, which was very slow; supersingular curves over F<sub>p</sub> made it practical. CSIDH-512 uses 74 small primes, exponents from −5 to 5, and public keys of 64 bytes.</p>
+
+<h2 id="step">One step by hand</h2>
+<div class="ex"><h4>Worked example</h4>
+<p>The standard toy example: p = 4·3·5·7 − 1 = <strong>419</strong>. The curve E₀: y² = x³ + x has 420 = 4·3·5·7 points. Its points of order 3 with coordinates mod 419 all have x = <strong>178</strong> (there are two, (178, y) and (178, −y); with O they form the kernel).</p>
+<p>For a kernel of order 3 generated by a point with x-coordinate x<sub>K</sub>, Vélu’s formulas, rewritten for these curves (Costello and Hisil, 2017; Renes, 2018), give the new curve as</p>
+<p style="text-align:center"><strong>A′ = x<sub>K</sub>² · (A − 6·(x<sub>K</sub> − 1/x<sub>K</sub>))</strong></p>
+<p>Mod 419: 1/178 = 266 (because 178·266 = 47348 = 113·419 + 1). Then 178 − 266 ≡ 331, 6·331 ≡ 310, A − 310 = −310 ≡ 109, and 178² ≡ 259. So A′ = 259·109 ≡ <strong>158</strong>. One 3-step forwards takes E₀ to E<sub>158</sub>.</p>
+<p>For degree ℓ = 2d + 1 the formula takes the product π and the sum σ over the x-coordinates of K, 2K, …, dK: A′ = π²·(A − 6σ), with σ the sum of x − 1/x. The page’s puzzles use exactly this.</p>
+</div>
+<p>Repeating the 3-step from E₀ visits 27 curves and comes back:</p>
+<div style="overflow-x: auto"><table>
+<tr><td>step</td><td>0</td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td><td>8</td><td>9</td><td>10</td><td>11</td><td>12</td><td>13</td><td>14</td><td>15</td><td>16</td><td>17</td><td>18</td><td>19</td><td>20</td><td>21</td><td>22</td><td>23</td><td>24</td><td>25</td><td>26</td></tr>
+<tr><td>A</td><td>0</td><td>158</td><td>410</td><td>368</td><td>404</td><td>75</td><td>144</td><td>191</td><td>174</td><td>413</td><td>379</td><td>124</td><td>199</td><td>390</td><td>29</td><td>220</td><td>295</td><td>40</td><td>6</td><td>245</td><td>228</td><td>275</td><td>344</td><td>15</td><td>51</td><td>9</td><td>261</td></tr>
+</table></div>
+<p>These 27 curves are all the curves of this kind mod 419, and they form a circle. A 5-step moves 12 places along it, from every curve; a 7-step moves 5 places; a backwards step moves the other way. That is the commutativity made visible: every walk is a number of places around the circle, and adding numbers does not depend on the order.</p>
+<div class="ex"><h4>Try it</h4>
+<p>On E<sub>158</sub>, the points of order 3 with coordinates mod 419 have x<sub>K</sub> = 91, and 1/91 ≡ 198 (mod 419). Take the next 3-step: what is A′? Check it against the table.</p>
+<details><summary>Answer</summary><p>91 − 198 ≡ 312; 6·312 ≡ 196; 158 − 196 ≡ 381; 91² ≡ 320; and 320·381 ≡ <strong>410</strong>, step 2 in the table.</p></details>
+</div>
+
+<h2 id="exchange">A key exchange on 27 curves</h2>
+<div class="ex"><h4>Worked example</h4>
+<p>Alice’s secret is (e₃, e₅, e₇) = (1, 1, −1): one 3-step and one 5-step forwards, one 7-step backwards. On the circle that is 1 + 12 − 5 = 8 places, so her public curve is A = <strong>174</strong>. Bob’s secret is (−1, 0, 2): −1 + 10 = 9 places, so his public curve is B = <strong>413</strong>.</p>
+<p>Alice applies her secret to Bob’s curve: 9 + 8 = 17 places, curve 40. Bob applies his to Alice’s: 8 + 9 = 17, curve <strong>40</strong>. The same curve; the shared secret is the number 40. (The page computed every step with isogenies, not with the circle, and checked that both agree.)</p>
+</div>
+<p>In this toy, Eve simply looks up Alice’s curve in the table: 8 places, and any exponents worth 8 places work as Alice’s key. In CSIDH-512 there are about 2<sup>256</sup> curves, and even the shape of the “circle” (the structure of the class group) was unknown until 2019, when Beullens, Kleinjung and Vercauteren computed it with a large computation (CSI-FiSh).</p>
+
+<h2 id="breaks">How it breaks</h2>
+<ul>
+<li><strong>Meet in the middle:</strong> Eve walks from E₀ with half of the exponents and from Alice’s curve backwards with the other half, until the two walks meet. This takes about the square root of the number of keys; more generally, Delfs and Galbraith (2016) find an isogeny between two such curves in about p<sup>1/4</sup> steps. For CSIDH-512 that is about 2<sup>128</sup>. The practice below does this at small sizes.</li>
+<li><strong>Quantum computers, partly:</strong> CSIDH is a commutative group acting on a set, and for such a structure Kuperberg’s algorithm (2005) finds the secret in subexponential time, as Childs, Jao and Soukharev (2014) pointed out for the older ordinary-curve scheme. How large p must be is debated: Peikert (2020) and Bonnetain and Schrottenloher (2020) estimated that CSIDH-512 falls short of its intended level, and parameters with primes of thousands of bits have been proposed since. That makes CSIDH slower and its keys larger.</li>
+<li><strong>SIDH and SIKE, completely:</strong> SIDH (Jao and De Feo, 2011) was a different isogeny key exchange, without commutativity, that published the images of some extra points to make the walks meet. Its version SIKE was still in NIST’s fourth round, as an alternate candidate. In July 2022 Castryck and Decru used those extra points, and a 1997 theorem of Kani on curves of genus 2, to recover keys efficiently: SIKE’s smallest parameters fell in about an hour on one core. Maino, Martindale, Panny, Pope and Wesolowski, and Robert, extended the attack to every starting curve, Robert in proven polynomial time. CSIDH publishes no extra points and is not affected.</li>
+<li><strong>Timing:</strong> the number of steps depends on the secret exponents, and a random point may fail to give a kernel and be retried. Code that does not hide this leaks the key.</li>
+</ul>
+
+<h2 id="defend">How real systems defend</h2>
+<ul>
+<li><strong>Larger primes</strong> for CSIDH, sized for the quantum estimates, at a cost in speed.</li>
+<li><strong>Constant-time implementations,</strong> with dummy steps so that every key takes the same work.</li>
+<li><strong>Other post-quantum choices for now:</strong> NIST standardised lattice-based ML-KEM and ML-DSA and hash-based SLH-DSA in 2024 (see <a href="puzzles-lattice.html">lattices</a> and <a href="puzzles-hashsig.html">hash-based signatures</a>); no isogeny scheme is standardised. The isogeny signature SQIsign (De Feo, Kohel, Leroux, Petit and Wesolowski, 2020), with very short keys and signatures, is a candidate in NIST’s later call for additional signatures.</li>
+</ul>
+
+<h2 id="practice">Practice in your browser</h2>
+<p>The page computes isogenies with the formulas above, finding each kernel from a random point. Nothing is sent anywhere, and there is no prize. The hints hand out the same computation as a short Python program.</p>
+<div class="ex"><h4>1. A key exchange mod 419</h4>
+<p>Alice’s secret and Bob’s public curve, both random. Compute the shared curve: apply Alice’s exponents to Bob’s curve, step by step (the 3-steps by hand, if you like, with the circle above to check).</p>
+<div id="is-puzzle" class="small"></div>
+<p><label>Shared curve A <input id="is-S" type="text" inputmode="numeric" size="8" placeholder="0 to 418"></label> <button id="is-check" type="button">Check</button> <button id="is-solve" type="button">Show the walk</button> <button id="is-new" type="button">New puzzle</button></p>
+<div id="is-out" class="small" aria-live="polite"></div>
+<details><summary>Hint: in a terminal with Python</summary><div id="is-hint"></div></details>
+</div>
+<div class="ex"><h4>2. Recover a key by meeting in the middle</h4>
+<p>A larger CSIDH-style prime with 6 or 7 small primes, and Alice’s public curve. Find exponents that take E₀ (A = 0) to her curve. Any exponents that do work as her key, even if they are not the ones she chose.</p>
+<p><label>Size <select id="it-size"><option value="0">p = 1021019, exponents ±2</option><option value="1" selected>p = 19399379, exponents ±3</option><option value="2">p = 19399379, exponents ±4</option></select></label> <button id="it-new" type="button">New puzzle</button></p>
+<div id="it-puzzle" class="small"></div>
+<p><label>Exponents <input id="it-e" type="text" size="30" placeholder="e.g. 1, -2, 0, 3, 0, -1, 2"></label> <button id="it-check" type="button">Check</button> <button id="it-solve" type="button">Solve it for me</button></p>
+<p id="it-out" class="small" aria-live="polite"></p>
+<details><summary>Hint: in a terminal with Python</summary><div id="it-hint"></div></details>
+</div>
+<p>The number of keys grows quickly with the range of the exponents, but the number of curves does not change: at the largest size there are about 600 keys for every curve. The walk from each side stops growing once it has seen every curve, so the work is bounded by the number of curves, a small multiple of √p here. In CSIDH-512 the keys and the curves both number about 2<sup>256</sup>, and meeting in the middle needs about 2<sup>128</sup> steps.</p>
+
+<h2 id="onchain">On chain</h2>
+<p>PrimeChain Next uses no isogenies: its hybrid addresses (pchy2_) sign with ML-DSA-65 together with Ed448, and its hashes are SHA3-256. There are no puzzles of this kind on chain yet. The puzzles with prizes are discrete logarithms: <a href="puzzles.html#ladder">in numbers mod p</a> and <a href="puzzles-ec.html#onchain">on elliptic curves</a>.</p>
+
+<h3>Sources</h3>
+<ul>
+<li>J. Vélu, “Isogénies entre courbes elliptiques”, Comptes Rendus de l’Académie des Sciences de Paris 273, 1971.</li>
+<li>J. Tate, “Endomorphisms of abelian varieties over finite fields”, Inventiones Mathematicae 2, 1966.</li>
+<li>J.-M. Couveignes, “Hard homogeneous spaces”, IACR ePrint 2006/291 (written in 1997).</li>
+<li>A. Rostovtsev and A. Stolbunov, “Public-key cryptosystem based on isogenies”, IACR ePrint, 2006.</li>
+<li>W. Castryck, T. Lange, C. Martindale, L. Panny and J. Renes, “CSIDH: an efficient post-quantum commutative group action”, ASIACRYPT 2018.</li>
+<li>C. Costello and H. Hisil, “A simple and compact algorithm for SIDH with arbitrary degree isogenies”, ASIACRYPT 2017.</li>
+<li>J. Renes, “Computing isogenies between Montgomery curves using the action of (0, 0)”, PQCrypto 2018.</li>
+<li>C. Delfs and S. Galbraith, “Computing isogenies between supersingular elliptic curves over F<sub>p</sub>”, Designs, Codes and Cryptography 78, 2016.</li>
+<li>W. Beullens, T. Kleinjung and F. Vercauteren, “CSI-FiSh: efficient isogeny based signatures through class group computations”, ASIACRYPT 2019.</li>
+<li>G. Kuperberg, “A subexponential-time quantum algorithm for the dihedral hidden subgroup problem”, SIAM Journal on Computing 35, 2005.</li>
+<li>A. Childs, D. Jao and V. Soukharev, “Constructing elliptic curve isogenies in quantum subexponential time”, Journal of Mathematical Cryptology 8, 2014.</li>
+<li>C. Peikert, “He gives C-sieves on the CSIDH”, EUROCRYPT 2020.</li>
+<li>X. Bonnetain and A. Schrottenloher, “Quantum security analysis of CSIDH”, EUROCRYPT 2020.</li>
+<li>D. Jao and L. De Feo, “Towards quantum-resistant cryptosystems from supersingular elliptic curve isogenies”, PQCrypto 2011.</li>
+<li>W. Castryck and T. Decru, “An efficient key recovery attack on SIDH”, EUROCRYPT 2023.</li>
+<li>L. Maino, C. Martindale, L. Panny, G. Pope and B. Wesolowski, “A direct key recovery attack on SIDH”, EUROCRYPT 2023.</li>
+<li>D. Robert, “Breaking SIDH in polynomial time”, EUROCRYPT 2023.</li>
+<li>L. De Feo, D. Kohel, A. Leroux, C. Petit and B. Wesolowski, “SQISign: compact post-quantum signatures from quaternions and isogenies”, ASIACRYPT 2020.</li>
+</ul>
+</div>
+
+<script>
+var ISOGENY_SIZES = [{"p":1021019,"ls":[3,5,7,11,13,17],"f":1,"m":2,"curves":1905,"keys":"15 625 ≈ 2^13"},{"p":19399379,"ls":[3,5,7,11,13,17,19],"f":1,"m":3,"curves":7743,"keys":"823 543 ≈ 2^19"},{"p":19399379,"ls":[3,5,7,11,13,17,19],"f":1,"m":4,"curves":7743,"keys":"4 782 969 ≈ 2^22"}];
+</script>
+<script src="copy.js"></script>
+<script src="pz-lib.js"></script>
+<script src="puzzles-isogeny.js"></script>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>
