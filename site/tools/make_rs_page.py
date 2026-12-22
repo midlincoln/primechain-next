@@ -115,7 +115,6 @@ article = f'''<div class="article">
 <h1>Reed–Solomon codes</h1>
 <p class="lead">Write a message as a polynomial, send its values at more points than needed, and any large enough set of them gives the message back, even if some values are lost or wrong. Reed and Solomon described this in 1960. It protects CDs, QR codes and pictures from space probes, and the same mathematics splits secrets (Shamir, 1979) and underlies STARK proofs.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#idea">The idea</a> · <a href="#encode">Encoding</a> · <a href="#erasures">Lost values</a> · <a href="#errors">Wrong values</a> · <a href="#limits">How many, at most</a> · <a href="#shamir">Shamir’s secret sharing</a> · <a href="#uses">Where it is used</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>

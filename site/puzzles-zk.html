@@ -6,7 +6,6 @@
 <title>Zero knowledge: SNARKs and STARKs · PrimeChain Labs</title>
 <meta name="description" content="Zero-knowledge proofs: Schnorr's protocol, simulators, Fiat–Shamir, 3-colouring, SNARKs and STARKs, with practice in the browser.">
 <link rel="stylesheet" href="style.css">
-<meta name="robots" content="noindex">
 </head>
 <body>
 <header class="site"><div class="bar">
@@ -19,6 +18,7 @@
     <a href="lending.html">Lending</a>
     <a href="banks.html">Banks</a>
     <a href="cash-fx.html">Cash &amp; FX</a>
+    <a class="here" href="puzzles.html">Puzzles</a>
     <a href="security.html">Security</a>
     <a href="software.html">Software</a>
     <a href="status.html">Status</a>
@@ -68,7 +68,6 @@
 <h1>Zero knowledge: SNARKs and STARKs</h1>
 <p class="lead">A zero-knowledge proof convinces someone that a statement is true while telling them nothing else: that you know a secret key, without showing it; that a transaction balances, without showing the amounts. The idea is from 1985. Today SNARKs and STARKs prove whole computations with short proofs that anyone can check quickly.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#idea">What zero knowledge means</a> · <a href="#schnorr">Schnorr’s protocol</a> · <a href="#sound">Why a cheater is caught</a> · <a href="#simulator">Why it reveals nothing</a> · <a href="#fs">From conversation to signature</a> · <a href="#colour">Proofs for any statement</a> · <a href="#snark">SNARKs</a> · <a href="#stark">STARKs</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>
@@ -138,6 +137,7 @@
 <p>A STARK (scalable transparent argument of knowledge; Ben-Sasson, Bentov, Horesh and Riabzev, 2018) needs no trusted setup and no number theory beyond arithmetic in a finite field: only a hash function. The prover writes the computation as a table of states, interpolates it with polynomials, evaluates them on a much larger set of points (a <a href="puzzles-rs.html">Reed–Solomon</a> codeword), and commits to all the values with a Merkle tree of hashes. The verifier asks to open a few random positions and checks that the constraints hold there.</p>
 <p>The remaining question is whether the committed values really come from a polynomial of low degree. FRI (Fast Reed–Solomon interactive oracle proof of proximity, 2018) answers it by folding: a random combination halves the degree and the domain, again and again, until a constant is left, with spot checks at every step. Fiat–Shamir makes the whole exchange non-interactive.</p>
 <p>The result is <em>transparent</em> (all randomness is public) and, since it relies on hashes only, believed to resist quantum computers. The cost is size: tens to hundreds of kilobytes per proof instead of a few hundred bytes. On Ethereum, “rollups” use both SNARKs and STARKs to prove that large batches of transactions were processed correctly.</p>
+<p>Short and private are two different things. A SNARK or STARK shows that a computation was done right, but it hides the inputs only if randomness is mixed in for that purpose. Many rollups use the short proofs without hiding anything; private payments need both.</p>
 
 <h2 id="breaks">How it breaks</h2>
 <ul>

@@ -109,7 +109,6 @@ article = f'''<div class="article">
 <h1>Code-based encryption: McEliece</h1>
 <p class="lead">McEliece (1978) builds a public key from an error-correcting code. Anyone can encrypt by adding errors to a codeword; only the owner, who knows the hidden structure of the code, can remove them. No quantum algorithm is known to break it, it has stood for over 45 years, and its price is a public key of a quarter of a megabyte or more.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#codes">Codes that correct errors</a> · <a href="#hamming">A small code</a> · <a href="#scheme">The scheme</a> · <a href="#example">A worked example</a> · <a href="#hard">The attacker’s problem</a> · <a href="#goppa">Which code</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>

@@ -128,9 +128,8 @@ row2 = "".join(f"<td>{v}</td>" for v in powers)
 
 article = '''<div class="article">
 <h1>Puzzles</h1>
-<p class="lead">Cryptography problems set by the chain itself. The validators open each one by a vote, the prize is paid from the Fed fund, and the first person to solve it takes the prize. The topics on the left go from the basics upwards; each topic explains the method and how it breaks, and its puzzles are weak versions you can actually break.</p>
+<p class="lead">Cryptography problems set by the chain itself. The validators open each one by a vote, the prize is paid from the Fed fund, and the first person to solve it takes the prize. These are tasks of the protocol, not a private challenge: nobody knows the answers in advance, including us. The topics on the left go from the basics upwards; each topic explains the method and how it breaks. Two of them, discrete logarithms and elliptic curves, have puzzles with prizes; the others have exercises that run in the browser.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>Latest</h3>
 <p id="pz-all">''' + all_line + '''</p>
@@ -162,7 +161,7 @@ article = '''<div class="article">
 <p>Both get 5<sup>ab</sup> mod 23 = 2, the shared secret. Eve sees 23, 5, 8 and 19. To get the secret she needs a or b, which is a discrete logarithm. This is the exchange Whitfield Diffie and Martin Hellman published in 1976, the start of public-key cryptography. Versions of it secure most web, SSH and messaging connections today, now mostly over elliptic curves (a later topic).</p>
 
 <h3>What exactly is the secret?</h3>
-<p>The shared secret is the number s = g<sup>ab</sup> mod p, always one of 1, 2, …, p − 1 (never 0, because p is prime). Neither Alice nor Bob chooses it: Alice chooses only a, Bob only b, and s comes out of both choices together. Alice gets it as B<sup>a</sup> = (g<sup>b</sup>)<sup>a</sup> and Bob as A<sup>b</sup> = (g<sup>a</sup>)<sup>b</sup>; both equal g<sup>ab</sup> because exponents multiply in either order. If both choose their secret at random and g is a generator, s is close to a random number from 1 to p − 1, and neither of them can steer it.</p>
+<p>The shared secret is the number s = g<sup>ab</sup> mod p, always one of 1, 2, …, p − 1 (never 0, because p is prime). Neither Alice nor Bob chooses it: Alice chooses only a, Bob only b, and s comes out of both choices together. Alice gets it as B<sup>a</sup> = (g<sup>b</sup>)<sup>a</sup> and Bob as A<sup>b</sup> = (g<sup>a</sup>)<sup>b</sup>; both equal g<sup>ab</sup> because exponents multiply in either order. If both choose their secret at random and p is large, nobody else can guess s, and neither of them can steer it. It is not perfectly even, though: when g is a generator, s is a square mod p three times out of four, because ab is even whenever a or b is. That is one more reason to hash it, as below.</p>
 <p>Only the two of them know s, as long as Eve cannot solve the discrete logarithm. She sees p, g, A and B; to get s she needs a or b, that is, x with 5<sup>x</sup> ≡ 8 (mod 23). Strictly, what she needs is g<sup>ab</sup> from g<sup>a</sup> and g<sup>b</sup> (the <em>Diffie–Hellman problem</em>), but no faster way is known than finding the discrete logarithm.</p>
 <p>In practice s is not used as it is: it goes through a hash function to make a key of fixed length (for example 256 bits for AES), and that key encrypts the conversation.</p>
 
@@ -233,7 +232,7 @@ article = '''<div class="article">
 </ul>
 ''' + ladder() + tools() + "".join(puzzle(n, pid, fname, note) for n, pid, fname, _, note in META) + '''
 <h2>Next</h2>
-<p>More topics from the path on the left, each with its own puzzles: elliptic curves first, where index calculus does not help. <span class="tag planned">planned</span></p>
+<p>The other topics on the path have their own pages. Curve puzzles with prizes are on <a href="puzzles-ec.html#onchain">the elliptic curves page</a>, where index calculus does not help. The remaining topics are lessons with exercises in the browser and no prizes.</p>
 </div>
 
 <script>
@@ -247,7 +246,7 @@ var PZ_NUM = ''' + json.dumps({pid: n for n, pid, _, _, _ in META}) + ''';
 
 s = t.replace("PAGE TITLE · PrimeChain Labs", "Puzzles · PrimeChain Labs")
 s = s.replace("ONE SENTENCE", "Learn cryptography by breaking it: puzzles set by the PrimeChain Next protocol, with prizes paid from the Fed fund.")
-s = s.replace('<link rel="stylesheet" href="style.css">', '<link rel="stylesheet" href="style.css">\n<meta name="robots" content="noindex">')
+s = s.replace('<a href="puzzles.html">Puzzles</a>', '<a class="here" href="puzzles.html">Puzzles</a>')
 start = s.index("<main>")
 end = s.index("</main>") + len("</main>")
 s = s[:start] + '<main class="withside">\n' + side + article + "</main>" + s[end:]

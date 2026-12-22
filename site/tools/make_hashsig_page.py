@@ -84,7 +84,6 @@ article = f'''<div class="article">
 <h1>Hash-based signatures</h1>
 <p class="lead">A signature can be built from a hash function alone, with no number theory at all. Its security then rests on one thing: that the hash cannot be run backwards. A quantum computer does not change that much, so hash-based signatures are the most conservative post-quantum choice. The price is size, and for some of them a counter that must never go back.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#lamport">Lamport: one key, one signature</a> · <a href="#wots">Winternitz chains</a> · <a href="#merkle">Many keys under one root</a> · <a href="#sphincs">Without a counter: SLH-DSA</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>
@@ -143,7 +142,7 @@ article = f'''<div class="article">
 <tr><td>XMSS, LMS (stateful)</td><td>about 60 bytes</td><td>about 2.5 KB</td><td>the hash only</td></tr>
 <tr><td>SLH-DSA (stateless)</td><td>32 to 64 bytes</td><td>7,856 to 49,856 bytes</td><td>the hash only</td></tr>
 </table>
-<p>SLH-DSA signatures are big and slow to make, but nothing else in it can fail: if SHA-256 or SHAKE holds, the signatures hold. That makes it a good backstop in case lattice schemes are ever broken.</p>
+<p>SLH-DSA signatures are big and slow to make, but the design rests on nothing except the hash: if SHA-256 or SHAKE holds and the code is right, the signatures hold. That makes it a good backstop in case lattice schemes are ever broken.</p>
 
 <h2 id="breaks">How it breaks</h2>
 <ul>
@@ -190,7 +189,7 @@ article = f'''<div class="article">
 </div>
 
 <h2 id="onchain">On chain</h2>
-<p>PrimeChain uses no hash-based signatures. Its hybrid addresses (pchy2_) sign with ML-DSA-65 together with Ed448, and its hashes are SHA3-256 with a domain label first; puzzle claims use a <a href="puzzles-hash.html#onchain">SHA3-256 commitment</a>. There are no puzzles of this kind on chain yet; the on-chain puzzles with prizes are discrete logarithms, <a href="puzzles.html#ladder">in numbers mod p</a> and <a href="puzzles-ec.html#onchain">on elliptic curves</a>.</p>
+<p>PrimeChain uses no hash-based signatures. Its hybrid addresses (pchy2_) sign with ML-DSA-65 together with Ed448, and its hashes are SHA3-256; puzzle claims use a <a href="puzzles-hash.html#onchain">SHA3-256 commitment</a>. There are no puzzles of this kind on chain yet; the on-chain puzzles with prizes are discrete logarithms, <a href="puzzles.html#ladder">in numbers mod p</a> and <a href="puzzles-ec.html#onchain">on elliptic curves</a>.</p>
 
 <h3>Sources</h3>
 <ul>

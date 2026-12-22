@@ -125,7 +125,6 @@ article = f'''<div class="article">
 <h1>Isogenies: CSIDH</h1>
 <p class="lead">Instead of adding points on one elliptic curve, walk from curve to curve. The steps between curves (isogenies) commute, which gives a Diffie–Hellman with curves as public keys, and no quantum algorithm is known that undoes the walk quickly. This page builds the smallest example by hand, and shows how a cousin of it, SIDH, fell in 2022.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#isogeny">What an isogeny is</a> · <a href="#csidh">The CSIDH setting</a> · <a href="#step">One step by hand</a> · <a href="#exchange">A key exchange on 27 curves</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>

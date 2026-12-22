@@ -24,7 +24,6 @@ article = f'''<div class="article">
 <h1>Hash functions and commitments</h1>
 <p class="lead">A hash function turns any data into a short fingerprint that nobody can steer. It needs no number theory and no key, yet almost everything else depends on it: signatures hash what they sign, blocks are chained by hashes, addresses are hashes of keys, and the puzzle claims on this chain are hash commitments.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#what">What a hash function is</a> · <a href="#birthday">The birthday bound</a> · <a href="#uses">What hashes are used for</a> · <a href="#commit">Commitments</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>
@@ -78,7 +77,7 @@ article = f'''<div class="article">
 <h2 id="defend">How real systems defend</h2>
 <ul>
 <li><strong>Current hashes:</strong> SHA-256, SHA-512, SHA3-256 or BLAKE2/BLAKE3; never MD5 or SHA-1 where an attacker chooses inputs.</li>
-<li><strong>Domain separation:</strong> every use hashes a different label first, so a hash made for one purpose can never be passed off as another. Hashes on this chain start with such a label, for example “primechain-next/puzzle-commitment”.</li>
+<li><strong>Domain separation:</strong> every use hashes a different label first, so a hash made for one purpose cannot be passed off as another. Most hashes on this chain start with such a label, for example “primechain-next/puzzle-commitment”.</li>
 <li><strong>HMAC</strong> for keyed hashing, and slow salted hashes for passwords.</li>
 <li><strong>Enough bits:</strong> 256 for collision resistance at the 128-bit level.</li>
 </ul>

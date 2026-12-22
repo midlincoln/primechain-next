@@ -51,11 +51,11 @@ def sidebar(here, subs=None):
 
 
 def page(title, description, side, article):
-    """Wraps a sidebar and an article in the site template (noindex while the pages are drafts)."""
+    """Wraps a sidebar and an article in the site template and marks Puzzles in the menu."""
     t = open(SITE + "/_template.html").read()
     s = t.replace("PAGE TITLE · PrimeChain Labs", title + " · PrimeChain Labs")
     s = s.replace("ONE SENTENCE", description)
-    s = s.replace('<link rel="stylesheet" href="style.css">', '<link rel="stylesheet" href="style.css">\n<meta name="robots" content="noindex">')
+    s = s.replace('<a href="puzzles.html">Puzzles</a>', '<a class="here" href="puzzles.html">Puzzles</a>')
     start = s.index("<main>")
     end = s.index("</main>") + len("</main>")
     return s[:start] + '<main class="withside">\n' + side + article + "</main>" + s[end:]

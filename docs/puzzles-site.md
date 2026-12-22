@@ -67,8 +67,10 @@ All stages read published files; nothing on the site talks to validators.
 - "Open in my wallet" passes the puzzle to `wallet serve` on 127.0.0.1; the local wallet signs
   and sends. Keys never touch the site.
 
+Published 2026-12-22: the section is in the menu and indexed, with the Frontier post "What should a
+blockchain pay for?".
+
 ## Open
 
 - Prizes and rungs in Part A; when to open them (all at once or one by one).
-- Whether the page stays unlinked (noindex) once stage 1 is up.
 - Ready binaries for download (stage 3).

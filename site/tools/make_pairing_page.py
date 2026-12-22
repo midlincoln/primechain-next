@@ -129,7 +129,6 @@ article = f'''<div class="article">
 <h1>Pairings and BLS signatures</h1>
 <p class="lead">On some elliptic curves there is a map that multiplies the secret exponents of two points together. It breaks some curves, and it builds things no other tool gives: three-party key agreement in one round, signatures that add up into one, encryption to an e-mail address. Ethereum’s validators sign with it.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#pairing">What a pairing is</a> · <a href="#example">A pairing by hand</a> · <a href="#mov">Moving a discrete log</a> · <a href="#joux">Three-party Diffie–Hellman</a> · <a href="#bls">BLS signatures</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>

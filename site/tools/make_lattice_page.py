@@ -111,7 +111,6 @@ article = f'''<div class="article">
 <h1>Lattices: ML-KEM and ML-DSA</h1>
 <p class="lead">A lattice is a grid of points in many dimensions. Finding a short vector in it is easy with a good description of the grid and seems very hard with a bad one, even for a quantum computer. In 2024 NIST standardised two schemes built on this: ML-KEM (Kyber) for agreeing on keys and ML-DSA (Dilithium) for signatures. PrimeChain’s hybrid addresses (pchy2_) sign with ML-DSA-65 together with Ed448.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#lattice">Lattices and bases</a> · <a href="#reduce">Short vectors and reduction</a> · <a href="#lwe">Learning with errors</a> · <a href="#regev">Encrypting with LWE</a> · <a href="#mlkem">ML-KEM and ML-DSA</a> · <a href="#why">Why it is believed secure</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>
@@ -169,7 +168,7 @@ article = f'''<div class="article">
 <p>Decryption works only while the errors add up to less than q/4. Too much noise and the bit flips. Real schemes choose q and the error sizes so that a failure has a chance below 2<sup>−128</sup> or so.</p>
 
 <h2 id="mlkem">ML-KEM and ML-DSA</h2>
-<p>Plain LWE needs a big matrix A: the public keys run to hundreds of kilobytes. The fix is structure. In <em>Ring-LWE</em> (Lyubashevsky, Peikert and Regev, 2010) the numbers are replaced by polynomials mod X<sup>256</sup> + 1 with coefficients mod q, so one polynomial does the work of a 256 × 256 block of A. <em>Module-LWE</em> uses a small matrix of such polynomials, 2 × 2 to 4 × 4, and changing its size changes the security level without changing the arithmetic. NTRU (Hoffstein, Pipher and Silverman, presented in 1996 and published in 1998) was the first practical scheme of this kind.</p>
+<p>Plain LWE needs a big matrix A, of hundreds of kilobytes at real sizes. A can be made from a short seed instead of being sent, but the public keys still take about 10 to 20 kilobytes (FrodoKEM), and all of A has to be computed. The fix is structure. In <em>Ring-LWE</em> (Lyubashevsky, Peikert and Regev, 2010) the numbers are replaced by polynomials mod X<sup>256</sup> + 1 with coefficients mod q, so one polynomial does the work of a 256 × 256 block of A. <em>Module-LWE</em> uses a small matrix of such polynomials, 2 × 2 to 4 × 4, and changing its size changes the security level without changing the arithmetic. NTRU (Hoffstein, Pipher and Silverman, presented in 1996 and published in 1998) was the first practical scheme of this kind.</p>
 <p><strong>ML-KEM</strong> (FIPS 203, August 2024; it is CRYSTALS-Kyber): q = 3329, polynomials of degree below 256, a k × k matrix with k = 2, 3 or 4 (ML-KEM-512, -768, -1024). The public key is t = A·s + e, and encryption is Regev’s idea with polynomials: u = Aᵀ·r + e₁ and v = tᵀ·r + e₂ + ⌈q/2⌉·m, where m is a 256-bit message. A transform due to Fujisaki and Okamoto turns this into a key agreement that is safe even when an attacker sends crafted ciphertexts: the receiver re-encrypts what it decrypted and rejects anything that does not match. ML-KEM-768 has a public key of 1184 bytes and a ciphertext of 1088 bytes.</p>
 <p><strong>ML-DSA</strong> (FIPS 204, August 2024; it is CRYSTALS-Dilithium) is a Schnorr signature in lattice form. The public key is t = A·s₁ + s₂ with small s₁, s₂. To sign, pick a random y with small coefficients, compute w = A·y, take a challenge c from a hash of (the high bits of) w and the message, and answer z = y + c·s₁: <a href="puzzles-schnorr.html#schnorr">Schnorr’s s = k + e·x</a> with vectors of polynomials. One thing is new. z must not reveal s₁, and a z near the edge of its range would; so the signer throws such a z away and starts again with a new y. This is Lyubashevsky’s “Fiat–Shamir with aborts” (2009). ML-DSA-65 uses q = 8380417 and a 6 × 5 matrix; its public key is 1952 bytes and a signature 3309 bytes, against 57 and 114 for Ed448.</p>
 
@@ -227,7 +226,7 @@ article = f'''<div class="article">
 </div>
 
 <h2 id="onchain">On chain</h2>
-<p>ML-DSA is in use on this chain: every pchy2_ address signs with ML-DSA-65 and Ed448 together, so a transaction stands even if one of the two is broken. There are no lattice puzzles with prizes on chain yet. The on-chain puzzles are discrete logarithms, <a href="puzzles.html#ladder">in numbers mod p</a> and <a href="puzzles-ec.html#onchain">on elliptic curves</a>: the problems a quantum computer would solve, and these schemes are meant to survive.</p>
+<p>ML-DSA is in use on this chain: every pchy2_ address signs with ML-DSA-65 and Ed448 together, so forging a transaction means breaking both. There are no lattice puzzles with prizes on chain yet. The on-chain puzzles are discrete logarithms, <a href="puzzles.html#ladder">in numbers mod p</a> and <a href="puzzles-ec.html#onchain">on elliptic curves</a>. A large quantum computer would solve those; lattice schemes are meant to survive one.</p>
 
 <h3>Sources</h3>
 <ul>

@@ -28,7 +28,6 @@ article = f'''<div class="article">
 <h1>RSA and factoring</h1>
 <p class="lead">Multiplying two primes is easy; splitting the product back into them is hard. RSA (1977) turns that into public-key encryption and signatures. It still protects much of the web, and it is the reason factoring records are news.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#keys">Keys</a> · <a href="#example">A worked example</a> · <a href="#why">Why it works</a> · <a href="#factoring">Factoring</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>

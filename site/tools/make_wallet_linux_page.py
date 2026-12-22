@@ -125,7 +125,6 @@ article = ('<h1>Get started on Linux</h1>\n'
 t = open(SITE + "/_template.html").read()
 s = t.replace("PAGE TITLE · PrimeChain Labs", "Get started on Linux · PrimeChain Labs")
 s = s.replace("ONE SENTENCE", "Install the PrimeChain Next wallet and miner on Linux, make a key, mine and claim a puzzle prize.")
-s = s.replace('<link rel="stylesheet" href="style.css">', '<link rel="stylesheet" href="style.css">\n<meta name="robots" content="noindex">')
 start = s.index("<main>") + len("<main>\n")
 end = s.index("</main>")
 s = s[:start] + article + s[end:]

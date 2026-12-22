@@ -6,7 +6,6 @@
 <title>Elliptic curves · PrimeChain Labs</title>
 <meta name="description" content="Elliptic curve cryptography (ECDH, ECDSA, EdDSA): how it works, how it breaks, and practice puzzles in the browser.">
 <link rel="stylesheet" href="style.css">
-<meta name="robots" content="noindex">
 </head>
 <body>
 <header class="site"><div class="bar">
@@ -19,6 +18,7 @@
     <a href="lending.html">Lending</a>
     <a href="banks.html">Banks</a>
     <a href="cash-fx.html">Cash &amp; FX</a>
+    <a class="here" href="puzzles.html">Puzzles</a>
     <a href="security.html">Security</a>
     <a href="software.html">Software</a>
     <a href="status.html">Status</a>
@@ -68,7 +68,6 @@
 <h1>Elliptic curves</h1>
 <p class="lead">The same idea as <a href="puzzles.html#dlog">Diffie–Hellman</a>, in a different group: the points of a curve. Because no shortcut like index calculus is known for good curves, a 256-bit curve gives about the security of a 3072-bit prime field. Bitcoin, TLS, SSH and Signal all use them.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#points">Points on a curve</a> · <a href="#adding">Adding points</a> · <a href="#ecdh">ECDH</a> · <a href="#signatures">ECDSA and EdDSA</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On-chain puzzles</a></p></div>
@@ -118,7 +117,7 @@
 <h2 id="breaks">How it breaks</h2>
 <p>Let n be the order of G.</p>
 <ul>
-<li><strong>Generic methods:</strong> baby-step giant-step and Pollard’s rho take about √n steps, exactly as for numbers mod p. For a good curve nothing better is known: no index calculus, no number field sieve. That is why a 256-bit curve (√n ≈ 2<sup>128</sup>) is as strong as a 3072-bit prime field. The public record is a 112-bit curve, solved in 2009 with Pollard’s rho on about 200 PlayStation 3 consoles.</li>
+<li><strong>Generic methods:</strong> baby-step giant-step and Pollard’s rho take about √n steps, exactly as for numbers mod p. For a good curve nothing better is known: no index calculus, no number field sieve. That is why a 256-bit curve (√n ≈ 2<sup>128</sup>) is as strong as a 3072-bit prime field. The public record for curves mod p is 112 bits, solved in 2009 with Pollard’s rho on about 200 PlayStation 3 consoles.</li>
 <li><strong>Pohlig–Hellman:</strong> if n splits into small primes, the problem splits too. Curves in use have prime n, or a small cofactor (Curve25519 has 8 times a prime).</li>
 <li><strong>Anomalous curves:</strong> if the number of points is exactly p, the problem can be moved to ordinary addition mod p and solved in moments (Smart; Satoh–Araki; Semaev; 1998–99). Such a curve looks fine and is worthless.</li>
 <li><strong>Small embedding degree:</strong> for some curves, including supersingular ones, a pairing moves the problem into a finite field F<sub>p<sup>k</sup></sub> with small k, where index calculus works again (Menezes–Okamoto–Vanstone, 1993). Pairing-based cryptography uses such curves on purpose, with larger sizes.</li>

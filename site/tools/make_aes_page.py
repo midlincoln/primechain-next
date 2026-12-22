@@ -110,7 +110,6 @@ article = f'''<div class="article">
 <h1>Block ciphers and AES</h1>
 <p class="lead">Public keys are slow, so they are used only to agree on a secret key; the data itself is encrypted with a fast secret-key cipher. Almost always that cipher is AES, chosen by an open competition in 2000. AES has resisted every attack for a quarter of a century. The failures happen around it: in how it is used, and in how it is built into chips and programs.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#what">What a block cipher is</a> · <a href="#aes">Inside AES</a> · <a href="#modes">Modes: how to encrypt more than one block</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>
@@ -208,7 +207,7 @@ article = f'''<div class="article">
 <p>On an ordinary computer the browser tries a few hundred thousand keys a second, and 20 bits takes a few seconds. At the same speed 56 bits would take thousands of years, which is why Deep Crack was special hardware, and 128 bits is out of reach of any machine.</p>
 
 <h2 id="onchain">On chain</h2>
-<p>PrimeChain uses no AES on chain: everything on chain is public, and what needs protection is signed, not encrypted. Its hashes are SHA3-256, with a domain label first. There are no puzzles of this kind on chain yet; the on-chain puzzles with prizes are discrete logarithms, <a href="puzzles.html#ladder">in numbers mod p</a> and <a href="puzzles-ec.html#onchain">on elliptic curves</a>.</p>
+<p>PrimeChain uses no AES on chain: everything on chain is public, and what needs protection is signed, not encrypted. Its hashes are SHA3-256. There are no puzzles of this kind on chain yet; the on-chain puzzles with prizes are discrete logarithms, <a href="puzzles.html#ladder">in numbers mod p</a> and <a href="puzzles-ec.html#onchain">on elliptic curves</a>.</p>
 
 <h3>Sources</h3>
 <ul>

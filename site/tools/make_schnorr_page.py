@@ -43,7 +43,6 @@ article = f'''<div class="article">
 <h1>ElGamal and Schnorr signatures</h1>
 <p class="lead">The group of <a href="puzzles.html#dlog">Diffie–Hellman</a> can do more than agree on a key: it can encrypt (ElGamal, 1985) and sign (Schnorr, 1989). Schnorr’s signature on a curve is EdDSA: PrimeChain’s hybrid addresses (pchy2_) sign with Ed448 together with ML-DSA, and Bitcoin has used Schnorr signatures since 2021.</p>
 
-<p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>On this page</h3>
 <p><a href="#setting">The setting</a> · <a href="#elgamal">ElGamal encryption</a> · <a href="#schnorr">Schnorr signatures</a> · <a href="#why">Why it is secure</a> · <a href="#breaks">How it breaks</a> · <a href="#defend">How real systems defend</a> · <a href="#practice">Practice in your browser</a> · <a href="#onchain">On chain</a></p></div>

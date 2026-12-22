@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What should a blockchain pay for? · PrimeChain Frontier</title>
+<meta name="description" content="PrimeChain serves an economy the chain cannot see. So what work can the protocol pay for by itself? Primes, running the network, and now cryptographic puzzles. How they work, and what we are still looking for.">
+<link rel="canonical" href="https://primechainlabs.com/frontier/2026-12-what-to-pay-for.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="PrimeChain Labs">
+<meta property="og:title" content="What should a blockchain pay for?">
+<meta property="og:description" content="PrimeChain serves an economy the chain cannot see. So what work can the protocol pay for by itself? Primes, running the network, and now cryptographic puzzles. How they work, and what we are still looking for.">
+<meta property="og:url" content="https://primechainlabs.com/frontier/2026-12-what-to-pay-for.html">
+<meta property="og:image" content="https://primechainlabs.com/frontier/img/paid-puzzles.png">
+<meta property="og:image:width" content="1536">
+<meta property="og:image:height" content="1024">
+<meta property="og:image:alt" content="A dark room. On the left, a window of frosted glass with a blurred factory, houses and a wheat field. On the right, a vault without a keyhole: its dial carries the powers of 5 mod 23 and an elliptic curve. Coins numbered with primes stand in front, beside a note: 5 to the x mod 23 = 8.">
+<meta property="article:published_time" content="2026-12-22">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="../index.html">PrimeChain <span>Labs</span></a>
+  <nav>
+    <a href="../main-chain.html">Main chain</a>
+    <a href="../rings.html">Rings</a>
+    <a href="../fed.html">Money &amp; Fed</a>
+    <a href="../monetary-policy.html">Monetary policy</a>
+    <a href="../lending.html">Lending</a>
+    <a href="../banks.html">Banks</a>
+    <a href="../cash-fx.html">Cash &amp; FX</a>
+    <a href="../puzzles.html">Puzzles</a>
+    <a href="../security.html">Security</a>
+    <a href="../software.html">Software</a>
+    <a href="../status.html">Status</a>
+    <a class="here" href="../frontier/index.html">Frontier</a>
+  </nav>
+</div></header>
+<main>
+<p><a href="index.html">&larr; PrimeChain Frontier</a></p>
+<p><img src="img/paid-puzzles.svg" width="1536" height="1024" alt="A dark room. On the left, a window of frosted glass with a blurred factory, houses and a wheat field. On the right, a vault without a keyhole: its dial carries the powers of 5 mod 23 and an elliptic curve. Coins numbered with primes stand in front, beside a note: 5 to the x mod 23 = 8."></p>
+<h1>What should a blockchain pay for?</h1>
+<p class="lead">Most of PrimeChain is built to serve an economy outside the chain. Banks, loans, currency
+exchange and the Fed are there so that money can keep in step with production. But the chain cannot see
+production. It does not know about a harvest, a factory or a day of work. It sees them only indirectly,
+through prices, and we did not want a feed that claims to report them.</p>
+<p><em>PrimeChain Frontier, 22 December 2026</em></p>
+
+<p>So we asked a narrower question: what work can the protocol itself pay for?</p>
+<p>It has to be work that the chain can check on its own, without trusting anyone's report. Once we asked
+it that way, there were few answers left. Finding primes is one, and PrimeChain has been built on it from
+the start. Keeping the network running is another.</p>
+<p>We were looking for more useful work of this kind, and we still are. It is harder than it sounds. A lot
+of work is useful but cannot be checked by a chain, and a lot of work can be checked but is not useful.
+Along the way we took the puzzles route.</p>
+
+<h2>Why puzzles</h2>
+<p>A cryptographic puzzle is hard to solve and quick to check. Nobody has to judge the answer. It also
+matters to the chain, because the chain itself rests on cryptography. Paying people to study and attack
+this kind of mathematics is a way to learn how strong it is. If a puzzle ever falls much sooner than
+expected, that is a warning worth having.</p>
+
+<h2>How it works today</h2>
+<p>Validators open a puzzle by a vote. The prize is set aside from the Fed fund, so no new money is
+created. Anyone can try. A solver first commits to an answer and then reveals it, so nobody can copy it on
+the way. The chain checks the answer and pays the prize.</p>
+<p>Prizes for breaking cryptography are not new. RSA and Certicom, both companies, ran public challenges,
+and in 2015 an anonymous person locked their own bitcoin behind a series of weakened keys, each harder than the last. Those
+were set up and paid for by someone outside the system. Here the puzzle is a task of the protocol itself.
+The rules say how it is opened, checked and paid. The target number comes from a block hash at the moment
+the puzzle opens, so nobody knows the answer in advance, including us. The prize waits in a vault that has
+no key. When the Fed tax is built, the money will come from the protocol too.</p>
+<p>It is still early. This runs on a testnet and the coins have no value. For now we top up the Fed fund by
+hand. The puzzles are small, chosen so that people can really break them, and their answers have no use
+outside the chain. Two kinds pay prizes so far: <a href="../puzzles.html#ladder">discrete logarithms</a>, and
+<a href="../puzzles-ec.html#onchain">discrete logarithms on elliptic curves</a>.</p>
+
+<h2>Lessons around the puzzles</h2>
+<p>Around the puzzles we wrote a learning path of 14 topics, from numbers mod p to zero knowledge proofs.
+Each one explains an idea and how it can break, most of them with exercises that run in the browser. You do
+not need a wallet or an account to read it.</p>
+<p><a href="../puzzles.html"><strong>The puzzles and the lessons &rarr;</strong></a></p>
+<p>If you know of useful work that a chain could check by itself, we would like to hear about it.</p>
+<p><em>PrimeChain Next is in testnet. Testnet coins have no value. The code is open:
+<a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>.</em></p>
+</main>
+<footer class="site"><div class="bar">
+  PrimeChain Next is in testnet. Testnet coins have no value. Code:
+  <a href="https://github.com/midlincoln/primechain-next">github.com/midlincoln/primechain-next</a>
+</div></footer>
+</body>
+</html>
