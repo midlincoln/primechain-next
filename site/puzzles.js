@@ -26,9 +26,22 @@
 
   function show(d) {
     current = d;
-    var open = 0, waiting = 0, total = 0;
+    var all = document.getElementById("pz-all");
+    if (all) {  // every puzzle on chain, both kinds
+      var ao = 0, adl = 0, aec = 0, aw = 0, as = 0;
+      d.puzzles.forEach(function (z) {
+        if (z.status === "solved") as++;
+        if (z.status !== "open") return;
+        ao++; aw += parseFloat(z.vault);
+        if (z.check === "discrete-log") adl++; else if (z.check === "ec-discrete-log") aec++;
+      });
+      fill(all, [el("strong", ao + " puzzles open on chain"), " (" + adl + " discrete log, " + aec + " elliptic curve), " +
+                 aw.toFixed(0) + " P in open prizes; " + as + " solved of " + d.puzzles.length + "."]);
+    }
+    var open = 0, waiting = 0, total = 0, kinds = 0;
     d.puzzles.forEach(function (z) {
       if (z.check !== "discrete-log") return;  // curve puzzles are counted on the elliptic curves page
+      kinds++;
       if (z.status === "open") { open++; waiting += z.open_commits; total += parseFloat(z.vault); }
       var st = z.status === "solved"
         ? [el("strong", "solved"), ": opened at block " + z.opened + ", won at block " + z.settled]
@@ -47,8 +60,8 @@
     if (live && d.updated) {
       var t = "Live from " + d.network + ": block " + d.height;
       if (d.chain && d.chain.blocks_last_hour !== undefined) t += " (" + d.chain.blocks_last_hour + " blocks in the last hour)";
-      t += ", checked " + d.updated.replace("T", " ").replace("Z", " UTC") + ". " + open + " open, " +
-           (d.puzzles.length - open) + " closed; " + total.toFixed(0) + " P waiting in open prizes";
+      t += ", checked " + d.updated.replace("T", " ").replace("Z", " UTC") + ". Discrete log puzzles: " + open + " open, " +
+           (kinds - open) + " closed; " + total.toFixed(0) + " P waiting in their open prizes";
       if (waiting) t += "; " + waiting + " commit(s) waiting for a reveal";
       live.textContent = t + ".";
     }

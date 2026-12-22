@@ -38,6 +38,20 @@ for n, pid, fname, _, _ in META:
         sys.exit(f"puzzle {n}: {fname} does not match the hash on chain")
 nopen = sum(1 for z in data["puzzles"] if z["status"] == "open" and z["check"] == "discrete-log")
 
+
+def summary(puzzles):
+    """The line on every chain puzzle: open by kind, prizes waiting, solved."""
+    op = [z for z in puzzles if z["status"] == "open"]
+    dl = sum(1 for z in op if z["check"] == "discrete-log")
+    ec = sum(1 for z in op if z["check"] == "ec-discrete-log")
+    waiting = sum(float(z["vault"]) for z in op)
+    solved = sum(1 for z in puzzles if z["status"] == "solved")
+    return (f"<strong>{len(op)} puzzles open on chain</strong> ({dl} discrete log, {ec} elliptic curve), "
+            f"{waiting:.0f} P in open prizes; {solved} solved of {len(puzzles)}.")
+
+
+all_line = summary(data["puzzles"])
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pages_common import sidebar  # noqa: E402
 
@@ -119,8 +133,9 @@ article = '''<div class="article">
 <p><strong>Draft for review:</strong> this page is not linked from the menu yet.</p>
 
 <div class="new"><h3>Latest</h3>
+<p id="pz-all">''' + all_line + '''</p>
 <p id="pz-live" class="small">Built in at block ''' + str(data['height']) + '''; live data loads when the page opens.</p>
-<p>Five new puzzles opened on 2026-12-22: <a href="#ladder">a ladder</a> of safe primes from 96 to 256 bits, with prizes from 2 P to 50 P. Puzzles 1 and 2 (64 bits) are solved.</p>
+<p>Discrete log puzzles 1 to 7 are <a href="#ladder">on this page</a>; curve puzzles 1 to 5 are on <a href="puzzles-ec.html#onchain">the elliptic curves page</a>.</p>
 <p><a href="#ladder">The puzzles</a> · <a href="#tools">Check an answer or look up an address</a> · <a href="wallet-linux.html">Install the wallet</a> · <a href="#claim">How claiming works</a>. The theory comes first; skip to the puzzles if you know it.</p></div>
 
 <h2 id="dlog">Discrete logarithm and Diffie–Hellman</h2>
