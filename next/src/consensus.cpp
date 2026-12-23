@@ -218,9 +218,17 @@ std::optional<std::uint32_t> Node::selfIndex() const {
     return std::nullopt;
 }
 
-std::uint32_t Node::proposer(std::uint64_t round) const {
-    return candidates_[(id_.h + id_.k + round) % candidates_.size()];
+// Skipping holds for the first kSkipRounds rounds of an instance; after them every validator takes its
+// turn. The missed-turn counts are not in the chain, so a validator that rejoined by block files
+// (Node::join) counts from zero and may see other candidates than its peers until the skipped one signs:
+// from round kSkipRounds on they agree on the proposer whatever their counts say (2026-12-23).
+std::uint32_t Node::proposerOf(const InstanceId& id, std::uint64_t round, const std::vector<std::uint32_t>& candidates,
+                               std::size_t validators) {
+    if (round >= kSkipRounds) return static_cast<std::uint32_t>((id.h + id.k + round) % validators);
+    return candidates[(id.h + id.k + round) % candidates.size()];
 }
+
+std::uint32_t Node::proposer(std::uint64_t round) const { return proposerOf(id_, round, candidates_, keys_.size()); }
 
 Vote Node::signVote(const InstanceId& id, std::uint64_t round, Phase phase, const std::optional<Hash256>& value) const {
     Vote v{id, round, phase, value, selfIndex().value_or(0), {}};
@@ -752,10 +760,10 @@ bool Node::applyValue(const Value& value, std::string& error) {
 void Node::updateMissed(const Certificate& c) {
     if (previous_candidates_.empty()) return;
     for (std::uint64_t r = 0; r < c.round; ++r) {
-        const auto idx = previous_candidates_[(c.id.h + c.id.k + r) % previous_candidates_.size()];
+        const auto idx = proposerOf(c.id, r, previous_candidates_, previous_keys_.size());
         ++missed_[sha3(previous_keys_[idx])];
     }
-    const auto winner = previous_candidates_[(c.id.h + c.id.k + c.round) % previous_candidates_.size()];
+    const auto winner = proposerOf(c.id, c.round, previous_candidates_, previous_keys_.size());
     missed_.erase(sha3(previous_keys_[winner]));
     for (std::size_t i = 0; i < previous_keys_.size(); ++i)
         if (c.signers[i / 8] >> (i % 8) & 1) missed_.erase(sha3(previous_keys_[i]));

@@ -126,6 +126,7 @@ int mine(const Args& a) {
                 continue;
             }
             std::cout << "connected " << e.text() << std::endl;
+            last = {};  // this validator may not have the last submission (the one that took it may be down)
         }
         const auto status = conn.status(5, error);
         if (!status) {

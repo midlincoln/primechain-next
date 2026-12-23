@@ -127,6 +127,9 @@ public:
     std::uint64_t round() const { return round_; }
     std::optional<std::uint32_t> selfIndex() const;
     std::uint32_t proposer(std::uint64_t round) const;  // for the current instance
+    static constexpr std::uint64_t kSkipRounds = 3;     // rounds of an instance in which skipping (A3-3) applies
+    static std::uint32_t proposerOf(const InstanceId& id, std::uint64_t round, const std::vector<std::uint32_t>& candidates,
+                                    std::size_t validators);
     const std::map<InstanceId, Decision>& decisions() const { return decisions_; }
     const std::map<InstanceId, Certificate>& certificates() const { return certificates_; }
     const std::vector<Evidence>& evidence() const { return evidence_; }
