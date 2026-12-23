@@ -1,0 +1,112 @@
+// Tests of our own spend proof verifier (docs/stark-verifier-spec.md, "Tests the C++ verifier
+// must pass"). The vectors come from the Rust prover (experiments/stark_cash/vectors).
+#include "primechain_next/stark_spend.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <string>
+
+using namespace primechain_next::stark;
+
+namespace {
+int failures = 0;
+void check(bool ok, const std::string& what) {
+    std::printf("  %-58s %s\n", what.c_str(), ok ? "ok" : "FAILED");
+    if (!ok) ++failures;
+}
+std::string hex(const std::array<std::uint8_t, 32>& h) {
+    std::string s;
+    char b[3];
+    for (auto x : h) { std::snprintf(b, sizeof b, "%02x", x); s += b; }
+    return s;
+}
+std::vector<std::uint8_t> readFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(f), {});
+}
+std::array<std::uint32_t, kSpendPublicValues> readPublic(const std::string& path) {
+    std::ifstream f(path);
+    std::array<std::uint32_t, kSpendPublicValues> v{};
+    for (auto& x : v) f >> x;
+    return v;
+}
+
+void primitives() {
+    using namespace detail;
+    check(hex(keccak256({})) == "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470", "Keccak-256 of the empty string");
+    check(hex(sha3_256ForTest({'a', 'b', 'c'})) == "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", "SHA3-256 of \"abc\" (same permutation)");
+    std::vector<std::uint8_t> long_msg(200, 0x61);
+    check(hex(sha3_256ForTest(long_msg)).size() == 64, "a message longer than one block");
+    bool orders = true;
+    for (unsigned k = 1; k < 28; ++k)
+        orders &= detail::pow(twoAdicGenerator(k), std::uint64_t{1} << (k - 1)) == kP - 1;
+    check(orders, "omega_k has order exactly 2^k, k = 1..27");
+    check(detail::pow(31u, (kP - 1) / 2) == kP - 1 && detail::pow(31u, (kP - 1) / 3) != 1 && detail::pow(31u, (kP - 1) / 5) != 1, "31 generates the multiplicative group");
+}
+
+void vectors(const std::string& dir) {
+    const auto honest = readFile(dir + "/honest.proof");
+    const auto pub = readPublic(dir + "/honest.public");
+    check(!honest.empty(), "honest proof read (" + std::to_string(honest.size()) + " bytes)");
+    const auto t0 = std::chrono::steady_clock::now();
+    const VerifyResult r = verifySpend(honest, pub);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    check(r.accepted, "honest proof accepted" + (r.accepted ? " in " + std::to_string(static_cast<int>(ms)) + " ms" : ": " + r.reason));
+
+    const VerifyResult forged = verifySpend(readFile(dir + "/forged.proof"), readPublic(dir + "/forged.public"));
+    check(!forged.accepted && forged.reason == "the spend rules do not hold at zeta",
+          "forged proof (note not in the tree) refused: " + forged.reason);
+
+    for (unsigned k : {0u, 8u, 16u, 24u, 32u, 40u, 41u, 42u, 43u}) {
+        auto p = pub;
+        p[k] = (p[k] + 1) % detail::kP;
+        const VerifyResult x = verifySpend(honest, p);
+        check(!x.accepted, "public value " + std::to_string(k) + " changed: refused (" + x.reason + ")");
+    }
+    auto big = pub;
+    big[0] = detail::kP;
+    check(!verifySpend(honest, big).accepted, "public value p (out of range) refused");
+}
+
+void tampering(const std::string& dir, unsigned flips) {
+    const auto honest = readFile(dir + "/honest.proof");
+    const auto pub = readPublic(dir + "/honest.public");
+    std::mt19937_64 rng(2026);
+    unsigned refused = 0;
+    for (unsigned n = 0; n < flips; ++n) {
+        auto b = honest;
+        b[rng() % b.size()] ^= static_cast<std::uint8_t>(1u << (rng() % 8));
+        refused += !verifySpend(b, pub).accepted;
+    }
+    check(refused == flips, "flipped bit at " + std::to_string(flips) + " random places: " + std::to_string(refused) + " refused");
+    unsigned cut_refused = 0, cuts = 0;
+    for (std::size_t len = 0; len < honest.size(); len += 997, ++cuts) {
+        std::vector<std::uint8_t> b(honest.begin(), honest.begin() + len);
+        cut_refused += !verifySpend(b, pub).accepted;
+    }
+    check(cut_refused == cuts, "truncated at " + std::to_string(cuts) + " lengths: all refused");
+    auto extra = honest;
+    extra.push_back(0);
+    check(!verifySpend(extra, pub).accepted, "one extra byte refused");
+    check(!verifySpend({}, pub).accepted, "empty file refused");
+    std::vector<std::uint8_t> huge_count(honest.begin(), honest.begin() + 40);
+    for (int i = 0; i < 9; ++i) huge_count.push_back(0xff);
+    huge_count.push_back(0x01);
+    check(!verifySpend(huge_count, pub).accepted, "an absurd count refused without allocating");
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string mode = argc > 1 ? argv[1] : "unit";
+    const std::string dir = argc > 2 ? argv[2] : "experiments/stark_cash/vectors";
+    if (mode == "unit") primitives();
+    else if (mode == "vectors") vectors(dir);
+    else if (mode == "tamper") tampering(dir, argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 200);
+    else { std::fprintf(stderr, "usage: %s unit|vectors|tamper [vector dir] [flips]\n", argv[0]); return 2; }
+    std::printf("%s\n", failures ? "FAILED" : "all passed");
+    return failures ? 1 : 0;
+}

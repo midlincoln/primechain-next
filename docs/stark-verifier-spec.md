@@ -1,11 +1,12 @@
 # Our STARK verifier: specification (draft, 2026-12-23)
 
-Status: parts 1 to 4 written. A reference verifier in Python
-(`experiments/stark_cash/ref_verify.py`, no Plonky3 code) implements all four and accepts a real
+Status: parts 1 to 5 written. A reference verifier in Python
+(`experiments/stark_cash/ref_verify.py`, no Plonky3 code) implements all of it and accepts a real
 proof. It refuses tampered proofs, and it refuses a proof forged for a note that is not in the
 tree; only the spend rules (part 1) catch that one, since its openings are all consistent.
-Still to do: part 5, then the C++ verifier.
-Nothing built.
+The C++ verifier (`next/src/stark_spend.cpp`, a library of its own, not yet linked into the
+validator) does the same: it accepts the honest proof in about 34 ms on val1 and passes the
+tests at the end of this file, except the bit flip at every byte, which is still to run.
 
 Validators will check every cash spend with a verifier of our own, written in C++ from this
 specification, and with Plonky3's verifier; both must accept (docs/monetary-layer.md, "Trust in
@@ -47,7 +48,12 @@ From `uni-stark/src/verifier.rs` (`verify_with_preprocessed`) and `transcript.rs
 - The number of quotient chunks follows from the largest constraint degree (3) and hiding; our
   code holds it as a constant computed once from Plonky3 and checked by a test.
 - The preprocessed (selector) commitment is a constant: the verifier never takes it from the
-  proof.
+  proof. It is the verifier key, and it must be **reproducible**: Plonky3's hiding Merkle tree
+  salts every leaf, the selector tree too, so a key made with fresh randomness would differ on
+  every run and nobody could check that it commits to the right selectors (a wrong key is a
+  wrong circuit). The setup therefore draws its salts from a published seed (our label, padded
+  to 32 bytes, last byte 1 for the tree and 2 for the hiding codewords), and anyone can rerun it
+  and get the same key. Found 2026-12-23 when the key changed between two runs.
 
 ### Shape checks (refuse on any mismatch)
 
@@ -301,18 +307,73 @@ is sent once. To check it:
    digest from the proof's list; compress them into the parent.
 3. Refuse unless the list is used up exactly and the last node is the root.
 
-## Parts still to write
+## Part 5: arithmetic and constants
 
-- **Part 5, arithmetic:** the Poseidon2 constants (round constants
-  `BABYBEAR_POSEIDON2_RC_16_*`, the 4×4 matrix [[2,3,1,1],[1,2,3,1],[1,1,2,3],[3,1,1,2]] applied
-  to each block of 4 then the sums of the blocks added, and the internal diagonal
-  −2, 1, 2, 1/2, 3, 4, −1/2, −3, −4, 1/2^8, 1/4, 1/8, 1/2^27, −1/2^8, −1/16, −1/2^27 on top of the
-  sum of the state), all already used by the reference verifier; the generator 31 and the table of two-adic generators ω_k (k = 0..27,
-  `TWO_ADIC_GENERATORS` in `baby-bear/src/baby_bear.rs`, ordinary numbers); field elements in
-  the proof file are 4 bytes little-endian in Montgomery form, EF elements 4 of them; the
-  extension's multiplication and inverse, Keccak-f[1600], and the Poseidon2 round constants and
-  linear layers that the constraints use.
+Every constant below is used by the reference verifier, which accepts real proofs with them.
 
-Then the test plan: honest proofs from the Rust prover must pass; every attack in the
-experiment, plus a corrupted byte at each position of a proof, must be refused by ours and by
-Plonky3's; and the folded constraint value must match Plonky3's on the same proof.
+### BabyBear
+
+- p = 15·2^27 + 1 = 2013265921. Elements are numbers 0 ≤ x < p.
+- **Montgomery form** is x·2^32 mod p. It appears in exactly three places: the proof file
+  (each field element is 4 bytes little-endian of its Montgomery form, and a value ≥ p is
+  refused), the transcript (part 2) and the Merkle leaves (part 4). Everything else, including
+  every challenge drawn from the transcript, is an ordinary number. Our code converts at those
+  three boundaries and computes with ordinary numbers in between.
+- Generator of the multiplicative group: 31. Two-adic generators ω_k of order 2^k, k = 0..27
+  (Plonky3's `TWO_ADIC_GENERATORS`; ω_k² = ω_(k−1)):
+
+      0x1, 0x78000000, 0x67055c21, 0x5ee99486, 0xbb4c4e4, 0x2d4cc4da, 0x669d6090, 0x17b56c64,
+      0x67456167, 0x688442f9, 0x145e952d, 0x4fe61226, 0x4c734715, 0x11c33e2a, 0x62c3d2b1,
+      0x77cad399, 0x54c131f4, 0x4cabd6a6, 0x5cf5713f, 0x3e9430e8, 0xba067a3, 0x18adc27d,
+      0x21fd55bc, 0x4b859b3d, 0x3bd57996, 0x4483d85a, 0x3a26eef8, 0x1a427a41
+
+  The verifier uses ω_7 (the trace domain), ω_8 to ω_10 (the folding and the query points).
+  A test checks that ω_k has order exactly 2^k.
+
+### The extension EF
+
+- EF = F[X]/(X^4 − 11). An element is (a0, a1, a2, a3) = a0 + a1·X + a2·X² + a3·X³, and
+  the proof file and the transcript list the coordinates in that order.
+- Product: the schoolbook product of the two polynomials, with X^4 replaced by 11.
+- Inverse: a^(p^4 − 2), or any faster method that a test checks against it. Zero has no
+  inverse; every place where the verifier divides has been shown above to refuse first
+  (ζ in a domain, an opening point equal to a query point).
+
+### Poseidon2, width 16 (the hash inside the spend circuit)
+
+Used by the constraints only; the verifier never hashes with it, it checks the circuit's
+columns against it.
+
+- S-box x^7. 4 full rounds, 13 partial rounds, 4 full rounds; before the first round the
+  external layer is applied once.
+- **Full round**: add the 16 round constants, S-box every lane, external layer.
+- **Partial round**: add the round constant to lane 0, S-box lane 0, internal layer.
+- **External layer**: multiply each block of 4 lanes by
+  [[2,3,1,1],[1,2,3,1],[1,1,2,3],[3,1,1,2]], then add to every lane i the sum of lanes
+  i mod 4 over all four blocks.
+- **Internal layer**: lane i becomes (sum of all lanes) + d_i · lane i, with
+  d = −2, 1, 2, 1/2, 3, 4, −1/2, −3, −4, 1/2^8, 1/4, 1/8, 1/2^27, −1/2^8, −1/16, −1/2^27.
+- Round constants: Plonky3's `BABYBEAR_POSEIDON2_RC_16_EXTERNAL_INITIAL` (4 × 16),
+  `_INTERNAL` (13), `_EXTERNAL_FINAL` (4 × 16), copied into the reference verifier and checked
+  there by the honest proof passing the constraint check.
+
+### Keccak
+
+- Keccak-f[1600] (24 rounds), the standard permutation. It is used two ways: as Keccak-256
+  with the original padding for the transcript (part 2), and as the padding-free sponge for the
+  Merkle trees (part 4).
+- A test checks our permutation against SHA3-256 from OpenSSL (the same permutation, other
+  padding) and against the 19 recorded transcript calls.
+
+## Tests the C++ verifier must pass
+
+1. Each part against the recorded run: Keccak and the field first, then the transcript (the
+   challenges α, ζ, the FRI challenges and the 50 query indices), the 12 Merkle trees, the 50
+   folds, the 387 constraints.
+2. The honest proof is accepted; Plonky3 and the Python reference verifier accept it too.
+3. Refused by ours, by Plonky3's and by the reference verifier: the forged proof (a note not in
+   the tree), other public values, another label, and a flipped bit at many positions of the
+   proof. In the end, a flipped bit at **every** byte of the proof (150,000 runs at about
+   25 ms each, about an hour, run off the validators).
+4. Malformed files: truncated, extra bytes, a field value ≥ p, a wrong count anywhere. The
+   reader must refuse each without reading past the end.

@@ -193,22 +193,32 @@ fn main() {
     type FieldHash = SerializingHasher<U64Hash>;
     type MyCompress = CompressionFunctionFromHasher<U64Hash, 2, 4>;
     type ValMmcs = MerkleTreeHidingMmcs<[F; p3_keccak::VECTOR_LEN], [u64; p3_keccak::VECTOR_LEN], FieldHash, MyCompress, StdRng, 2, 4, 4>;
-    let val_mmcs = ValMmcs::new(FieldHash::new(u64_hash), MyCompress::new(u64_hash), 0, seeded());
     type ChallengeMmcs = ExtensionMmcs<F, Challenge, ValMmcs>;
-    let challenge_mmcs = ChallengeMmcs::new(val_mmcs.clone());
     type Challenger = SerializingChallenger32<F, HashChallenger<u8, LogKeccak, 32>>;
     type Dft = p3_dft::Radix2DitParallel<F>;
     type Pcs = HidingFriPcs<F, Dft, ValMmcs, ChallengeMmcs, StdRng>;
     type Cfg = StarkConfig<Pcs, Challenge, Challenger>;
-    let fri = FriParameters { log_blowup, log_final_poly_len: 0, max_log_arity: 1, num_queries: queries,
-        batch_proof_of_work_bits: 0, commit_proof_of_work_bits: 0, query_proof_of_work_bits: pow, mmcs: challenge_mmcs };
+    // One configuration per source of salts: the prover's is fresh randomness; the setup's is a
+    // published seed, so that anyone can remake the verifier key (the selector commitment) and
+    // check it holds the right circuit.
+    let make = |val_rng: StdRng, pcs_rng: StdRng| {
+        let val_mmcs = ValMmcs::new(FieldHash::new(u64_hash), MyCompress::new(u64_hash), 0, val_rng);
+        let fri = FriParameters { log_blowup, log_final_poly_len: 0, max_log_arity: 1, num_queries: queries,
+            batch_proof_of_work_bits: 0, commit_proof_of_work_bits: 0, query_proof_of_work_bits: pow, mmcs: ChallengeMmcs::new(val_mmcs.clone()) };
+        (val_mmcs, fri, pcs_rng)
+    };
+    let (val_mmcs, fri, pcs_rng) = make(seeded(), seeded());
     let air = SpendAir { rows };
     let degree_bits = rows.trailing_zeros() as usize;
     let params = StarkSecurityParams::from_air::<F, Challenge, _>(fri.security_regime(), &air, AirLayout::from_air::<F>(&air),
         TwoAdicMultiplicativeCoset::new(F::ONE, degree_bits).unwrap(), 124, 128, 2, OpeningShape::hiding(4), fri.grinding_sites());
-    let pcs = Pcs::new(Dft::default(), val_mmcs, fri, 4, seeded());
+    let pcs = Pcs::new(Dft::default(), val_mmcs, fri, 4, pcs_rng);
     let config = Cfg::new(pcs, Challenger::from_hasher(LABEL.to_vec(), LogKeccak));
-    let (pk, vk) = setup_preprocessed::<Cfg, _>(&config, &air, degree_bits).unwrap().unwrap();
+    let setup_seed = |tag: u8| { let mut s = [0u8; 32]; s[..LABEL.len()].copy_from_slice(LABEL); s[31] = tag; StdRng::from_seed(s) };
+    let (sv, sf, sr) = make(setup_seed(1), setup_seed(2));
+    let setup_config = Cfg::new(Pcs::new(Dft::default(), sv, sf, 4, sr), Challenger::from_hasher(LABEL.to_vec(), LogKeccak));
+    let (pk, vk) = setup_preprocessed::<Cfg, _>(&setup_config, &air, degree_bits).unwrap().unwrap();
+    println!("verifier key (selector commitment, from the published seed): {:?}", vk.commitment);
 
     let mut rng = seeded();
     let t = Instant::now();
