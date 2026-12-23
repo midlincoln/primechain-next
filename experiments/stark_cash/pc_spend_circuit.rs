@@ -21,7 +21,7 @@ use p3_matrix::dense::RowMajorMatrix;
 use p3_merkle_tree::MerkleTreeHidingMmcs;
 use p3_poseidon2::GenericPoseidon2LinearLayers;
 use p3_poseidon2_air::{FullRound, PartialRound, Poseidon2Cols, RoundConstants, SBox, generate_trace_rows, num_cols};
-use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge, Permutation, SerializingHasher};
+use p3_symmetric::{CryptographicHasher, CompressionFunctionFromHasher, PaddingFreeSponge, Permutation, SerializingHasher};
 use p3_uni_stark::{OpeningShape, StarkConfig, StarkSecurityParams, prove_with_preprocessed, setup_preprocessed, verify_with_preprocessed};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -125,6 +125,24 @@ impl<AB: AirBuilder<F = F>> Air<AB> for SpendAir {
     }
 }
 
+/// Keccak-256 for the Fiat-Shamir transcript; when LOG is on it records every call, so the
+/// transcript can be replayed byte for byte by another verifier.
+static LOG_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOG: std::sync::Mutex<Vec<(Vec<u8>, [u8; 32])>> = std::sync::Mutex::new(Vec::new());
+#[derive(Clone, Copy)]
+struct LogKeccak;
+impl p3_symmetric::CryptographicHasher<u8, [u8; 32]> for LogKeccak {
+    fn hash_iter<I: IntoIterator<Item = u8>>(&self, input: I) -> [u8; 32] {
+        let v: Vec<u8> = input.into_iter().collect();
+        let out = Keccak256Hash {}.hash_slice(&v);
+        if LOG_ON.load(std::sync::atomic::Ordering::SeqCst) { LOG.lock().unwrap().push((v, out)); }
+        out
+    }
+}
+/// Our label, absorbed before Plonky3's own domain separator (founder, 2026-12-23).
+const LABEL: &[u8] = b"primechain-next/cash-spend/v1";
+fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+
 fn seeded() -> StdRng { use std::io::Read; let mut s = [0u8; 32]; std::fs::File::open("/dev/urandom").unwrap().read_exact(&mut s).unwrap(); StdRng::from_seed(s) }
 fn env(k: &str, d: usize) -> usize { std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d) }
 
@@ -178,7 +196,7 @@ fn main() {
     let val_mmcs = ValMmcs::new(FieldHash::new(u64_hash), MyCompress::new(u64_hash), 0, seeded());
     type ChallengeMmcs = ExtensionMmcs<F, Challenge, ValMmcs>;
     let challenge_mmcs = ChallengeMmcs::new(val_mmcs.clone());
-    type Challenger = SerializingChallenger32<F, HashChallenger<u8, Keccak256Hash, 32>>;
+    type Challenger = SerializingChallenger32<F, HashChallenger<u8, LogKeccak, 32>>;
     type Dft = p3_dft::Radix2DitParallel<F>;
     type Pcs = HidingFriPcs<F, Dft, ValMmcs, ChallengeMmcs, StdRng>;
     type Cfg = StarkConfig<Pcs, Challenge, Challenger>;
@@ -189,7 +207,7 @@ fn main() {
     let params = StarkSecurityParams::from_air::<F, Challenge, _>(fri.security_regime(), &air, AirLayout::from_air::<F>(&air),
         TwoAdicMultiplicativeCoset::new(F::ONE, degree_bits).unwrap(), 124, 128, 2, OpeningShape::hiding(4), fri.grinding_sites());
     let pcs = Pcs::new(Dft::default(), val_mmcs, fri, 4, seeded());
-    let config = Cfg::new(pcs, Challenger::from_hasher(vec![], Keccak256Hash {}));
+    let config = Cfg::new(pcs, Challenger::from_hasher(LABEL.to_vec(), LogKeccak));
     let (pk, vk) = setup_preprocessed::<Cfg, _>(&config, &air, degree_bits).unwrap().unwrap();
 
     let mut rng = seeded();
@@ -205,6 +223,20 @@ fn main() {
     let bytes = postcard::to_allocvec(&proof).unwrap();
     let mut ts = Vec::new();
     for _ in 0..5 { let t = Instant::now(); verify_with_preprocessed(&config, &air, &proof, &pubv, Some(&vk)).expect("verify"); ts.push(t.elapsed().as_secs_f64() * 1e3); }
+    if let Ok(path) = std::env::var("GOLDEN") {
+        // One verification with the transcript recorded: the proof, the public values in
+        // canonical form, and every Keccak call (input, output) in order.
+        LOG.lock().unwrap().clear();
+        LOG_ON.store(true, std::sync::atomic::Ordering::SeqCst);
+        verify_with_preprocessed(&config, &air, &proof, &pubv, Some(&vk)).expect("verify");
+        LOG_ON.store(false, std::sync::atomic::Ordering::SeqCst);
+        use p3_field::PrimeField32;
+        let pv: Vec<String> = pubv.iter().map(|x| x.as_canonical_u32().to_string()).collect();
+        let calls: Vec<String> = LOG.lock().unwrap().iter().map(|(i, o)| format!("{{\"in\":\"{}\",\"out\":\"{}\"}}", hex(i), hex(o))).collect();
+        std::fs::write(&path, format!("{{\"label\":\"{}\",\"rows\":{rows},\"log_blowup\":{log_blowup},\"queries\":{queries},\"pow\":{pow},\"public_values\":[{}],\"proof\":\"{}\",\"keccak_calls\":[\n{}\n]}}\n",
+            String::from_utf8_lossy(LABEL), pv.join(","), hex(&bytes), calls.join(",\n"))).unwrap();
+        println!("golden transcript: {} Keccak calls written to {path}", calls.len());
+    }
     ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
 
     // Attacks: each must be refused.

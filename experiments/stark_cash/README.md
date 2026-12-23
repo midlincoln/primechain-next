@@ -15,6 +15,12 @@ To run: copy both into `poseidon2-air/examples/` of the Plonky3 checkout, add
     cargo build --release -j1 -p p3-poseidon2-air --example pc_spend_circuit
     ROWS=128 BLOWUP=2 QUERIES=50 POW=16 target/release/examples/pc_spend_circuit
 
+With `GOLDEN=golden.json` the circuit program also records one verification: the proof, the
+public values and every Keccak call of the transcript. `replay_transcript.py golden.json`
+rebuilds the start of that transcript from the rules in docs/stark-verifier-spec.md, with its
+own Keccak and without Plonky3 (run it with `python3 -I`). The recording is not kept in git
+(about 330 KB); make a fresh one.
+
 Results and decisions: docs/monetary-layer.md, "The STARK note pool".
 This is a measurement, not the production circuit: the tree, nullifier and commitment layouts,
 the tags and the parameters are placeholders until they are designed.
