@@ -1,6 +1,6 @@
-"""Reference verifier, in Python, for the PrimeChain cash spend proof (spec parts 2 to 4).
+"""Reference verifier, in Python, for the PrimeChain cash spend proof (spec parts 1 to 4).
 Independent of Plonky3: reads the proof file, replays the whole transcript, checks every
-Merkle opening and the FRI arithmetic. The constraint check at zeta (part 1) is not in yet.
+Merkle opening and the FRI arithmetic. It also checks the spend circuit's constraints at zeta (part 1).
 Usage: python3 -I ref_verify.py golden.json"""
 import json, sys
 P = 15 * 2**27 + 1; R = 2**32 % P; RINV = pow(R, -1, P); W = 11
@@ -152,6 +152,93 @@ def merkle_verify(cap, height_log, indices, leaves, siblings):
         cur = nxt
     return cursor == len(siblings) and len(cur) == 1 and cur[0][0] == 0 and len(cap) == 1 and cap[0] == cur[0][1]
 
+# ---------- the spend circuit's constraints at zeta (spec part 1)
+RC_INI = [0x69cbb6af, 0x46ad93f9, 0x60a00f4e, 0x6b1297cd, 0x23189afe, 0x732e7bef, 0x72c246de, 0x2c941900,
+    0x0557eede, 0x1580496f, 0x3a3ea77b, 0x54f3f271, 0x0f49b029, 0x47872fe1, 0x221e2e36, 0x1ab7202e,
+    0x487779a6, 0x3851c9d8, 0x38dc17c0, 0x209f8849, 0x268dcee8, 0x350c48da, 0x5b9ad32e, 0x0523272b,
+    0x3f89055b, 0x01e894b2, 0x13ddedde, 0x1b2ef334, 0x7507d8b4, 0x6ceeb94e, 0x52eb6ba2, 0x50642905,
+    0x05453f3f, 0x06349efc, 0x6922787c, 0x04bfff9c, 0x768c714a, 0x3e9ff21a, 0x15737c9c, 0x2229c807,
+    0x0d47f88c, 0x097e0ecc, 0x27eadba0, 0x2d7d29e4, 0x3502aaa0, 0x0f475fd7, 0x29fbda49, 0x018afffd,
+    0x0315b618, 0x6d4497d1, 0x1b171d9e, 0x52861abd, 0x2e5d0501, 0x3ec8646c, 0x6e5f250a, 0x148ae8e6,
+    0x17f5fa4a, 0x3e66d284, 0x0051aa3b, 0x483f7913, 0x2cfe5f15, 0x023427ca, 0x2cc78315, 0x1e36ea47]
+RC_FIN = [0x7290a80d, 0x6f7e5329, 0x598ec8a8, 0x76a859a0, 0x6559e868, 0x657b83af, 0x13271d3f, 0x1f876063,
+    0x0aeeae37, 0x706e9ca6, 0x46400cee, 0x72a05c26, 0x2c589c9e, 0x20bd37a7, 0x6a2d3d10, 0x20523767,
+    0x5b8fe9c4, 0x2aa501d6, 0x1e01ac3e, 0x1448bc54, 0x5ce5ad1c, 0x4918a14d, 0x2c46a83f, 0x4fcf6876,
+    0x61d8d5c8, 0x6ddf4ff9, 0x11fda4d3, 0x02933a8f, 0x170eaf81, 0x5a9c314f, 0x49a12590, 0x35ec52a1,
+    0x58eb1611, 0x5e481e65, 0x367125c9, 0x0eba33ba, 0x1fc28ded, 0x066399ad, 0x0cbec0ea, 0x75fd1af0,
+    0x50f5bf4e, 0x643d5f41, 0x6f4fe718, 0x5b3cbbde, 0x1e3afb3e, 0x296fb027, 0x45e1547b, 0x4a8db2ab,
+    0x59986d19, 0x30bcdfa3, 0x1db63932, 0x1d7c2824, 0x53b33681, 0x0673b747, 0x038a98a3, 0x2c5bce60,
+    0x351979cd, 0x5008fb73, 0x547bca78, 0x711af481, 0x3f93bf64, 0x644d987b, 0x3c8bcd87, 0x608758b8]
+RC_PAR = [0x5a8053c0, 0x693be639, 0x3858867d, 0x19334f6b, 0x128f0fd8, 0x4e2b1ccb, 0x61210ce0, 0x3c318939,
+    0x0b5b2f22, 0x2edb11d5, 0x213effdf, 0x0cac4606, 0x241af16d]
+def frac(n, k): return n * pow(pow(2, k, P), -1, P) % P
+DIAG = [P-2, 1, 2, frac(1,1), 3, 4, frac(-1,1), P-3, P-4, frac(1,8), frac(1,2), frac(1,3), frac(1,27), frac(-1,8), frac(-1,4), frac(-1,27)]
+def esum(xs):
+    r = ZERO
+    for x in xs: r = eadd(r, x)
+    return r
+def eb(v): return (v % P, 0, 0, 0)
+def ext_layer(s):
+    M = [[2,3,1,1],[1,2,3,1],[1,1,2,3],[3,1,1,2]]
+    s = [esum(escal(s[4*b + j], M[i][j]) for j in range(4)) for b in range(4) for i in range(4)]
+    sums = [esum(s[k::4]) for k in range(4)]
+    return [eadd(s[i], sums[i % 4]) for i in range(16)]
+def int_layer(s):
+    tot = esum(s)
+    return [eadd(tot, escal(s[i], DIAG[i])) for i in range(16)]
+def constraints(loc, nxt, s, pv):
+    """Every constraint of the spend circuit, in the circuit's order; all vanish on an honest trace."""
+    C = []; pos = 16; pub = [eb(v) for v in pv]
+    def sbox(x, reg):  # degree 7 through one helper column holding x^3
+        C.append(esub(reg, emul(emul(x, x), x))); return emul(emul(reg, reg), x)
+    def full(st, rc):
+        nonlocal pos
+        new = []
+        for i in range(16): new.append(sbox(eadd(st[i], eb(rc[i])), loc[pos + i]))
+        st = ext_layer(new); post = loc[pos + 16:pos + 32]; pos += 32
+        C.extend(esub(st[i], post[i]) for i in range(16)); return list(post)
+    st = ext_layer(list(loc[:16]))
+    for r in range(4): st = full(st, RC_INI[16*r:16*r+16])
+    for r in range(13):
+        x = sbox(eadd(st[0], eb(RC_PAR[r])), loc[pos]); C.append(esub(x, loc[pos + 1]))
+        st[0] = loc[pos + 1]; pos += 2; st = int_layer(st)
+    for r in range(4): st = full(st, RC_FIN[16*r:16*r+16])
+    out = st; inp = loc[:16]; ninp = nxt[:16]; bit = loc[298]; nbit = nxt[298]
+    NFV, CMV, LINK, ROOTV, NFS, CMS, ROOTS, OUT = range(8)
+    when = lambda sel, x: C.append(emul(s[sel], x))
+    C.append(emul(bit, esub(ONE, bit)))
+    for sel, off in ((NFV, 16), (NFS, 24)):   # nullifier = hash(key, tag 1), same key as the note in the next row
+        for k in range(8): when(sel, esub(out[k], pub[off + k]))
+        when(sel, esub(inp[4], eb(1)))
+        for k in range(5, 16): when(sel, inp[k])
+        for k in range(4): when(sel, esub(ninp[k], inp[k]))
+    for sel, den in ((CMV, 40), (CMS, 41), (OUT, 40)):  # commitment = hash(key, randomness, denomination, series, network, tag 2)
+        when(sel, esub(inp[8], pub[den])); when(sel, esub(inp[9], pub[42])); when(sel, esub(inp[10], pub[43]))
+        when(sel, esub(inp[11], eb(2)))
+        for k in range(12, 16): when(sel, inp[k])
+    for k in range(8): when(OUT, esub(out[k], pub[32 + k]))
+    for k in range(8):                        # the path: this hash is the next row's left or right input
+        when(LINK, eadd(emul(esub(ONE, nbit), esub(ninp[k], out[k])), emul(nbit, esub(ninp[8 + k], out[k]))))
+    for k in range(8): when(ROOTV, esub(out[k], pub[k]))
+    for k in range(8): when(ROOTS, esub(out[k], pub[8 + k]))
+    return C
+def constraint_check(ov, pv, alpha, zeta):
+    zh = lambda x, shift: esub(epow(escal(x, finv(shift)), 128), ONE)   # vanishing polynomial of shift * <w_7>
+    Z = zh(zeta, 1)
+    if Z == ZERO: return False, 0
+    C = constraints([cef(v) for v in ov['trace_local']], [cef(v) for v in ov['trace_next']], [cef(v) for v in ov['pre_local']], pv)
+    acc = ZERO
+    for c in C: acc = eadd(emul(acc, alpha), c)
+    shifts = [GEN * pow(TWO_ADIC[10], i, P) % P for i in range(8)]      # the 8 quotient chunk domains
+    q = ZERO
+    for i in range(8):
+        w = ONE
+        for j in range(8):
+            if j != i: w = emul(w, emul(zh(zeta, shifts[j]), einv(zh(eb(shifts[i]), shifts[j]))))
+        v = [cef(x) for x in ov['quot'][i]]   # 4 base columns opened at zeta, recombined with 1, X, X^2, X^3
+        q = eadd(q, emul(w, esum(emul(v[k], tuple(int(k == m) for m in range(4))) for k in range(4))))
+    return emul(q, Z) == acc, len(C)
+
 def verify(g, proof_bytes, public_values, label, consts):
     pr = parse(proof_bytes); ov = pr['ov']; fri = pr['fri']; Q = g['queries']; LB = g['log_blowup']
     res = {}
@@ -165,6 +252,7 @@ def verify(g, proof_bytes, public_values, label, consts):
     alpha = t.ext()
     t.digest(pr['quot_c'][0]); t.digest(pr['rand_c'][0])
     zeta = t.ext()
+    res['spend rules hold at zeta'], res['constraints'] = constraint_check(ov, public_values, alpha, zeta)
     # opening claims, in order: random, trace, quotient chunks, preprocessed (part 3)
     ro = pr['rand_open']
     z = zeta; zn = escal(zeta, TWO_ADIC[7])
@@ -254,5 +342,5 @@ if __name__ == '__main__':
     proof = bytes.fromhex(g['proof']); pv = [int(v) for v in g['public_values']]
     res = verify(g, proof, pv, label, consts)
     for k, v in res.items(): print('  %-46s %s' % (k, v))
-    good = all(v is True or k == 'keccak calls' for k, v in res.items()) and res['keccak calls'] == len(calls)
+    good = all(v is True or k in ('keccak calls', 'constraints') for k, v in res.items()) and res['keccak calls'] == len(calls)
     print('honest proof accepted:', good)

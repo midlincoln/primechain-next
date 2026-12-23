@@ -22,10 +22,11 @@ own Keccak and without Plonky3 (run it with `python3 -I`). The recording is not 
 (about 330 KB); make a fresh one.
 
 `ref_verify.py golden.json` is a reference verifier in Python, written from the spec with no
-Plonky3 code: it parses the proof file, replays the whole transcript, checks all Merkle openings
-and the FRI folding, and accepts the honest proof (about 6 s). `attack_ref.py golden.json`
-tampers with the proof and the public values and checks it refuses. The constraint check at ζ
-is not in it yet.
+Plonky3 code: it parses the proof file, replays the whole transcript, checks the spend rules at ζ,
+all Merkle openings and the FRI folding, and accepts the honest proof (about 6 s). `attack_ref.py golden.json`
+tampers with the proof and the public values and checks it refuses; with a second file,
+recorded by the circuit program with `GOLDEN_FORGED=forged.json`, it also checks that a proof
+made for a note that is not in the tree is refused (only the spend rules catch it).
 
 Results and decisions: docs/monetary-layer.md, "The STARK note pool".
 This is a measurement, not the production circuit: the tree, nullifier and commitment layouts,

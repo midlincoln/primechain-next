@@ -1,9 +1,10 @@
 # Our STARK verifier: specification (draft, 2026-12-23)
 
 Status: parts 1 to 4 written. A reference verifier in Python
-(`experiments/stark_cash/ref_verify.py`, no Plonky3 code) implements parts 2 to 4 and accepts a
-real proof; it refuses tampered ones. Still to do: the constraint check at ζ in the reference
-verifier, part 5, then the C++ verifier.
+(`experiments/stark_cash/ref_verify.py`, no Plonky3 code) implements all four and accepts a real
+proof. It refuses tampered proofs, and it refuses a proof forged for a note that is not in the
+tree; only the spend rules (part 1) catch that one, since its openings are all consistent.
+Still to do: part 5, then the C++ verifier.
 Nothing built.
 
 Validators will check every cash spend with a verifier of our own, written in C++ from this
@@ -86,11 +87,24 @@ count as a spend. A new circuit or new parameters get a new version in the label
    is_transition = u − g^−1, inv_vanishing = 1/Z.
 3. Evaluate every constraint of the spend circuit at the opened values, in the same order as
    the circuit, folding with α: acc = acc·α + c for each constraint c. The constraints are our
-   own code, written from the circuit, not generated from Plonky3; their order must match
-   Plonky3's evaluation order exactly, and a test checks the folded value on real proofs.
-4. Recompose the quotient at ζ from its chunks: with chunk domains D_i, the weight of chunk i
-   is the product over j ≠ i of Z_j(ζ)/Z_j(first point of D_i); each chunk's 4 coordinates
-   form one EF element. Check acc · inv_vanishing = quotient. Refuse otherwise.
+   own code, written from the circuit, not generated from Plonky3; their order must match the
+   circuit's evaluation order exactly. The measured circuit has 387 constraints, in this order:
+   - the Poseidon2 permutation of the row's 16 inputs: the external linear layer first; then
+     per full round 16 S-box constraints (helper column = x³, x = state + round constant) and 16
+     constraints that the layer's output equals the round's columns; per partial round one
+     S-box constraint and one for the stored output; 4 + 13 + 4 rounds;
+   - the path bit is 0 or 1;
+   - the nullifier rows, the commitment rows, the new note, the path links and the two roots,
+     each multiplied by its selector column (`experiments/stark_cash/ref_verify.py`,
+     `constraints`, follows the circuit line by line).
+   A selector multiplies the constraint (degree goes up by one); the trace columns, selectors
+   and public values are the opened values, and public values are taken into EF as constants.
+4. Recompose the quotient at ζ from its chunks. The 8 chunk domains are the cosets
+   D_i = 31·ω_10^i · ⟨ω_7⟩, with vanishing polynomial Z_i(X) = (X / (31·ω_10^i))^128 − 1. The
+   weight of chunk i is the product over j ≠ i of Z_j(ζ) / Z_j(31·ω_10^i). A chunk is opened as
+   4 base columns, each value in EF; the chunk's value is Σ_k v_k · e_k with e_k the k-th basis
+   element of EF (1, X, X², X³). Check acc = quotient · Z(ζ), Z(X) = X^128 − 1 the vanishing
+   polynomial of the trace domain. Refuse otherwise.
 5. Accept only if the opening argument (part 3) also accepts.
 
 ## Part 2: the transcript
@@ -289,7 +303,11 @@ is sent once. To check it:
 
 ## Parts still to write
 
-- **Part 5, arithmetic:** the generator 31 and the table of two-adic generators ω_k (k = 0..27,
+- **Part 5, arithmetic:** the Poseidon2 constants (round constants
+  `BABYBEAR_POSEIDON2_RC_16_*`, the 4×4 matrix [[2,3,1,1],[1,2,3,1],[1,1,2,3],[3,1,1,2]] applied
+  to each block of 4 then the sums of the blocks added, and the internal diagonal
+  −2, 1, 2, 1/2, 3, 4, −1/2, −3, −4, 1/2^8, 1/4, 1/8, 1/2^27, −1/2^8, −1/16, −1/2^27 on top of the
+  sum of the state), all already used by the reference verifier; the generator 31 and the table of two-adic generators ω_k (k = 0..27,
   `TWO_ADIC_GENERATORS` in `baby-bear/src/baby_bear.rs`, ordinary numbers); field elements in
   the proof file are 4 bytes little-endian in Montgomery form, EF elements 4 of them; the
   extension's multiplication and inverse, Keccak-f[1600], and the Poseidon2 round constants and

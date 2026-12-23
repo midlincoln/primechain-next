@@ -255,6 +255,12 @@ fn main() {
     let mut v2 = Vec::with_capacity(rows * WIDTH);
     for r in 0..rows { v2.extend_from_slice(&pt2.values[r * NP..(r + 1) * NP]); v2.push(bits2[r]); }
     let forged = prove_with_preprocessed(&config, &air, RowMajorMatrix::new(v2, WIDTH), &pub2, Some(&pk));
+    if let (Ok(path), Ok(p)) = (std::env::var("GOLDEN_FORGED"), &forged) {
+        // The forged proof and the public values it claims, for other verifiers to refuse.
+        use p3_field::PrimeField32;
+        let pv: Vec<String> = pub2.iter().map(|x| x.as_canonical_u32().to_string()).collect();
+        std::fs::write(&path, format!("{{\"public_values\":[{}],\"proof\":\"{}\"}}\n", pv.join(","), hex(&postcard::to_allocvec(p).unwrap()))).unwrap();
+    }
     let r = match forged { Err(_) => true, Ok(p) => verify_with_preprocessed(&config, &air, &p, &pub2, Some(&vk)).is_err() };
     refused.push(("note not in the tree", r));
 
