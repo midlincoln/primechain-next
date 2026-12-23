@@ -87,3 +87,23 @@ print('call 1 = previous output + quotient commitment + random commitment:',
       c1[:32] == bytes.fromhex(calls[0]['out']) and in_proof(c1[32:64]) and in_proof(c1[64:96]) and len(c1) == 96)
 zeta, _ = draw(bytes.fromhex(calls[1]['out']))
 print('alpha =', alpha); print('zeta  =', zeta)
+
+# ---- The opening argument (spec part 3): sizes of every Keccak call, and the query proof of work.
+def seed_len_bytes(n_values):  # a seed with n instance values, as absorbed field elements
+    s = 64 + 32 + 4 + 12 * n_values + 1
+    return 4 * (1 + -(-s // 3))
+sizes = [len(c['in']) // 2 for c in calls]
+n_ef = (4 + 4) + 2 * (299 + 4) + 8 * (4 + 4) + 8   # random round, trace at ζ and gζ, 8 quotient chunks, preprocessed
+expect = [537, 96, 32 + seed_len_bytes(16) + 16 * n_ef, 32 + seed_len_bytes(10) + 32] + [64] * 7 + [32 + 16, 32 + 4] + [32] * 6
+print('Keccak call sizes match the spec (%d calls):' % len(expect), sizes == expect)
+def take(state, n):  # squeeze n bytes from a digest's output buffer (from the end backwards)
+    return bytes(state.pop() for _ in range(n))
+out13 = list(bytes.fromhex(calls[12]['out']))
+pow_bits = int.from_bytes(take(out13, 4), 'little') & ((1 << g['pow']) - 1)
+print('query proof of work: low %d bits are zero:' % g['pow'], pow_bits == 0)
+buf, idx = out13, []
+k = 13
+while len(idx) < g['queries']:
+    if not buf: buf = list(bytes.fromhex(calls[k]['out'])); k += 1
+    idx.append(int.from_bytes(take(buf, 4), 'little') & (2**10 - 1))
+print('query indices (first 8 of %d, 10 bits each):' % len(idx), idx[:8], 'calls used up to', k)

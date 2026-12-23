@@ -1,6 +1,7 @@
 # Our STARK verifier: specification (draft, 2026-12-23)
 
-Status: parts 1 and 2 written; part 2 checked by an independent replay; parts 3 to 5 to do.
+Status: parts 1 to 3 written; the transcript of all three checked by an independent replay;
+parts 4 and 5 to do.
 Nothing built.
 
 Validators will check every cash spend with a verifier of our own, written in C++ from this
@@ -123,6 +124,7 @@ The transcript is a hash chain over bytes with Keccak-256 (the original Keccak p
   little-endian u32 of them, keep its low 31 bits; if the result is below p it is the element
   (as an ordinary number, not Montgomery form), else draw again. An EF challenge is 4 base
   elements, the coordinates in order.
+- Bytes are squeezed one at a time, so a value may take its bytes from two digests.
 - **Bits** (query indices): squeeze 4 bytes, little-endian u32, keep the low `bits` bits.
   There is no rejection here.
 - **Proof of work** with k bits: squeeze one byte and discard it, absorb the witness (a field
@@ -158,14 +160,93 @@ The preprocessed commitment of the measured circuit is
 `e607530d84fdf4e9c0b04e4e7cda715ef7238fcf0330493a57de73844c8965c8`; it changes with the
 circuit's final layout and is then fixed in our code.
 
+## Part 3: the opening argument (hiding FRI)
+
+From `fri/src` (`hiding_pcs.rs`, `two_adic_pcs.rs`, `pcs_transcript.rs`, `transcript.rs`,
+`verifier.rs`). The sizes of all 19 Keccak calls of a verification, and the query proof of work,
+are checked by the replay; the arithmetic below is checked when our verifier runs (a mistake
+there makes honest proofs fail).
+
+### What is opened
+
+Four commitments ("rounds"), in this order. Domains are cosets of size 256 (the 128-row trace
+doubled by hiding); each is committed on a domain 4 times larger (blowup 4), so every matrix
+has height 2^10 and there is a single height.
+
+| Round | Commitment | Opened at | Values per point |
+|---|---|---|---|
+| 0 | randomization | ζ | 4 + 4 |
+| 1 | trace | ζ and gζ, g the generator of the 128-row domain | 299 + 4 |
+| 2 | quotient, 8 chunks (8 matrices) | ζ | 4 + 4 each |
+| 3 | preprocessed (selectors) | ζ | 8 |
+
+The "+ 4" are the hiding codewords: every committed matrix except the preprocessed one carries
+4 random columns, and their values at each point come in the proof
+(`opening_proof.0`) and are appended to the claimed values. The preprocessed matrix carries
+none. All values are in EF.
+
+Hiding budget: half the domain (128) must be at least 2 × (queries + 4 × points); with 50
+queries and 2 points that is 116. Our verifier holds the parameters as constants, so this is a
+check of the constants, done once in a test.
+
+### Transcript
+
+1. A second seed, absorbed like the first (part 2) but with protocol name `p3-fri-pcs` and 16
+   instance values: the number of rounds (4), then for each round its number of matrices and
+   for each matrix its number of points: 1, 1 | 1, 2 | 8, 1 × 8 | 1, 1.
+2. All claimed values, in the order of the table (round, matrix, point), each EF element as
+   4 field elements (686 values). With the previous digest and the seed this is the
+   11,404-byte call.
+3. Draw the batching challenge α' in EF (the batch proof of work is off: its witness must be 0).
+4. A third seed, protocol name `p3-fri`, 10 instance values: log blowup 2, max log arity 1, then
+   the log arity of each of the 8 rounds (all 1).
+5. For each of the 8 folding rounds: absorb that round's commitment, draw β_i in EF. (The
+   per-round proof of work is off: those witnesses must be 0.)
+6. Absorb the final polynomial (1 coefficient, EF).
+7. Query proof of work, 16 bits (part 2), with the witness from the proof.
+8. Draw 50 query indices of 10 bits each.
+
+### Checks per query (index i in 0..1023)
+
+*Input openings.* For each round, the proof opens the committed rows at position i; part 4
+says how they are authenticated against the commitment. The row x of the domain is
+x = 31 · ω_10^rev10(i), with 31 the BabyBear generator, ω_10 the generator of order 2^10 and
+rev10 the reversal of 10 bits. Refuse if x equals any opening point.
+
+*Reduced opening.* With the powers 1, α', α'^2, ... running over the values of all matrices of
+the same height (here one ladder for everything, in the table's order), for each matrix and each
+of its points z with claimed values v_j and row values r_j:
+
+    RO += (Σ_j α'^(o+j) · v_j − Σ_j α'^(o+j) · r_j) / (z − x)
+
+where o is the offset of that point's first value in the ladder: the offset starts at 0 and runs
+on across all points and matrices of one height (here 0 to 685), and is the same for every
+query. The claimed part Σ α'^(o+j) · v_j is computed once per point, not per query.
+
+*Folding.* Start with e = RO and j = i. For each round r = 1..8, with the sibling value s from
+the proof (`commit_phase_openings[r].sibling_values[query]`, one value since arity is 2):
+
+- if j is even the pair is (e, s), else (s, e): call them (lo, hi);
+- j ← j >> 1; the height becomes 2^(10 − r);
+- t = ω_(11 − r)^rev(10 − r)(j), the point of the pair;
+- e ← (lo + hi)/2 + (lo − hi) · β_r / (2t).
+
+The pair (lo, hi) is the row to authenticate at position j against round r's commitment
+(part 4). After 8 rounds the height is 2^2 = blowup with final length 1.
+
+*Final check.* With the final polynomial c (one coefficient) refuse unless e = c. (Generally:
+c evaluated by Horner at ω_10^rev10(j) with j the index after folding.)
+
+All 50 queries must pass, and every Merkle opening (input rounds and the 8 folding rounds)
+must verify.
+
 ## Parts still to write
 
-- **Part 3, hiding FRI:** the batching of all openings with one challenge, the random
-  codewords, the folding rounds and their challenges, the final polynomial, the query phase
-  (50 queries), and the exact checks per query.
 - **Part 4, Merkle openings:** leaf hashing of rows with their salts, the compression function,
   the order of paths, and how matrices of different heights share a tree.
-- **Part 5, arithmetic:** BabyBear in Montgomery form or not (the proof's bytes decide), the
+- **Part 5, arithmetic:** the generator 31 and the table of two-adic generators ω_k (k = 0..27,
+  `TWO_ADIC_GENERATORS` in `baby-bear/src/baby_bear.rs`, ordinary numbers); field elements in
+  the proof file are 4 bytes little-endian in Montgomery form, EF elements 4 of them; the
   extension's multiplication and inverse, Keccak-f[1600], and the Poseidon2 round constants and
   linear layers that the constraints use.
 
