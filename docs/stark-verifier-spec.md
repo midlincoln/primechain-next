@@ -1,7 +1,9 @@
 # Our STARK verifier: specification (draft, 2026-12-23)
 
-Status: parts 1 to 3 written; the transcript of all three checked by an independent replay;
-parts 4 and 5 to do.
+Status: parts 1 to 4 written. A reference verifier in Python
+(`experiments/stark_cash/ref_verify.py`, no Plonky3 code) implements parts 2 to 4 and accepts a
+real proof; it refuses tampered ones. Still to do: the constraint check at ζ in the reference
+verifier, part 5, then the C++ verifier.
 Nothing built.
 
 Validators will check every cash spend with a verifier of our own, written in C++ from this
@@ -163,9 +165,8 @@ circuit's final layout and is then fixed in our code.
 ## Part 3: the opening argument (hiding FRI)
 
 From `fri/src` (`hiding_pcs.rs`, `two_adic_pcs.rs`, `pcs_transcript.rs`, `transcript.rs`,
-`verifier.rs`). The sizes of all 19 Keccak calls of a verification, and the query proof of work,
-are checked by the replay; the arithmetic below is checked when our verifier runs (a mistake
-there makes honest proofs fail).
+`verifier.rs`). All of it is implemented in the reference verifier, which accepts a real proof: the
+19 Keccak calls, the proof of work, the reduced openings and the folding of all 50 queries.
 
 ### What is opened
 
@@ -240,10 +241,54 @@ c evaluated by Horner at ω_10^rev10(j) with j the index after folding.)
 All 50 queries must pass, and every Merkle opening (input rounds and the 8 folding rounds)
 must verify.
 
+## Part 4: Merkle openings with salts
+
+From `merkle-tree/src` (`hiding_mmcs.rs`, `mmcs/mod.rs`, `pruning.rs`) and `symmetric/src`
+(`sponge.rs`, `serializing_hasher.rs`, `compression.rs`). Implemented in the reference verifier,
+which checks all 12 trees of a real proof (4 input commitments, 8 folding rounds).
+
+### Hashes
+
+- **Keccak-f[1600] sponge** over 64-bit words: a state of 25 words (word i is lane x + 5y,
+  i = x + 5y), rate 17, output the first 4 words. Words are **written over** the first state
+  words (not XORed); after each 17 words the permutation runs; if the input does not end on a
+  multiple of 17 the permutation runs once more. There is **no padding**: inputs of different
+  lengths can collide (a row [a] and a row [a, 0] hash alike). This is safe only because every
+  width is a constant of the circuit, and our verifier must check every width exactly.
+- **Leaf**: the opened row of every matrix in the tree, each followed by its 4 salt elements,
+  all concatenated in matrix order; field elements in Montgomery form, packed two per word
+  (first in the low 32 bits); an odd last element is a word alone.
+- **Inner node**: the sponge over the 8 words of the left child then the right child.
+- A **commitment** is a cap of one root (a list of length 1 in the proof file); the walk must
+  end at that root.
+
+### What each tree holds
+
+| Tree | Leaves | Row per leaf |
+|---|---|---|
+| randomization | 1024 | 4 + 4 random columns, salt 4 |
+| trace | 1024 | 299 + 4, salt 4 |
+| quotient | 1024 | 8 matrices, each 4 + 4, each with its own salt 4 |
+| preprocessed | 1024 | 8, salt 4 |
+| folding round r (1 to 8) | 2^(10 − r) | the pair (lo, hi) as 8 base elements, salt 4 |
+
+The salts come in the proof, one list per query and matrix. Every count is checked: 50 queries,
+the number of matrices, the width of each row, 4 salt elements.
+
+### The pruned multi-opening
+
+The 50 paths of one tree share one list of sibling digests, so a sibling shared by several paths
+is sent once. To check it:
+
+1. Take the query positions, sort them and drop duplicates. Two queries at the same position
+   must carry identical rows and salts, else refuse.
+2. Hash each leaf. Then, level by level up to the root: go through the known nodes in order of
+   position; for each parent take its two children, the known node if present, else the next
+   digest from the proof's list; compress them into the parent.
+3. Refuse unless the list is used up exactly and the last node is the root.
+
 ## Parts still to write
 
-- **Part 4, Merkle openings:** leaf hashing of rows with their salts, the compression function,
-  the order of paths, and how matrices of different heights share a tree.
 - **Part 5, arithmetic:** the generator 31 and the table of two-adic generators ω_k (k = 0..27,
   `TWO_ADIC_GENERATORS` in `baby-bear/src/baby_bear.rs`, ordinary numbers); field elements in
   the proof file are 4 bytes little-endian in Montgomery form, EF elements 4 of them; the
