@@ -373,7 +373,11 @@ A3-1 to A3-3 and the model test. Choices the design left open, for review:
 2. **Skipping:** the proposer is candidates[(h + k + r) mod |candidates|],
    where candidates is the active set (in validator order) minus validators
    with ≥ M missed turns; if that is empty, nobody is skipped. M is
-   `Policy::proposer_skip_after` (3).
+   `Policy::proposer_skip_after` (3). **Only in rounds 0 to 2 (decided, founder, 2026-12-23):** from
+   round 3 on the proposer is set[(h + k + r) mod n], over the whole active set. The counts are not in
+   the chain: a validator that rejoins by block files starts them at zero, so it may skip others than
+   its peers do. The testnet crash test stood still for two minutes that way when a second validator
+   went down before the skipped one had signed.
 3. **What a certificate certifies (decided 2026-11-24):** the value hash
    of an instance. A prime value includes the **hash of the sealed block
    header**, so the certificate of a block's prime decision certifies that

@@ -61,6 +61,7 @@ def crash(net):
         say("  %s killed at height %d, restarted; all agree at %d" % (NAMES[i], before, h))
     ok, text = net.transfer(1000)
     check(ok, "Alice's transfer to Bob is accepted and included:\n" + text)
+    net.wait_agree()  # the wallet saw the block at one validator; the others may be a moment behind
     for i in range(3):
         rc, text = net.balance(net.bob, i)
         check(rc == 0 and " 1000" in text, "%s shows Bob's 1000:\n%s" % (NAMES[i], text))

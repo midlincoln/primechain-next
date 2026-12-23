@@ -1477,6 +1477,64 @@ void ringsCrashTest() {
 
 }  // namespace
 
+// A validator that rejoins by block files (Node::join) knows no missed turns, while its peers still skip
+// it. If another validator goes down before it signs, the two left must still agree on a proposer
+// (2026-12-23: the testnet crash test stood still for two minutes).
+void rejoinTest() {
+    std::uint64_t worst = 0;
+    std::size_t differed = 0;
+    for (std::uint64_t extra = 0; extra < 6; ++extra) {  // the turn depends on the height
+        for (std::size_t back = 0; back < 3; ++back) {
+            Options o;
+            o.mldsa = false;
+            o.seed = 100 + 10 * extra + back;
+            Harness net(o);
+            const std::size_t stays = (back + 1) % 3, leaves = (back + 2) % 3;
+            const std::string what = "rejoin of " + std::to_string(back) + ", extra " + std::to_string(extra);
+            require(net.runUntil([&] { return net.reached(5); }, 10'000'000), what + ": start");
+            net.crash(back);
+            const Hash256 key = sha3(net.vals[back].record.consensus_key);
+            auto skipped = [&] {
+                const auto missed = net.nodes[stays]->durable().missed;
+                const auto it = missed.find(key);
+                return it != missed.end() && it->second >= 3;
+            };
+            require(net.runUntil(skipped, 10'000'000), what + ": the peers skip the absent validator");
+            const std::uint64_t from = net.nodes[stays]->engine().height() + 1 + extra;
+            require(net.runUntil([&] { return net.nodes[stays]->engine().height() >= from && net.nodes[stays]->instance().k == 0; }, 10'000'000),
+                    what + ": a block boundary");
+            const Node& peer = *net.nodes[stays];
+            Node::Joined j;  // as Daemon::joinConsensus fills it: no missed turns
+            j.tip = peer.certificates().rbegin()->second;
+            for (const auto& v : peer.engine().validators()) j.tip_keys.push_back(v.consensus_key);
+            j.tip_digest = peer.engine().validatorSetDigest();
+            j.certificates = peer.certificates();
+            net.nodes[back].emplace(Node::join(net.vals[back].consensus.pair.public_key, net.secret(back), Engine(peer.engine()), j, net.crypt, Timing{}));
+            differed += skipped() && net.nodes[back]->durable().missed.empty();
+            net.crash(leaves);
+            std::vector<Outgoing> out;
+            net.nodes[back]->start(net.now, out);
+            net.dispatch(static_cast<std::uint32_t>(back), out);
+            // The work comes late, when both are already some rounds in (in the crash test the miner had
+            // given it to the validator that went down).
+            net.mining = false;
+            require(net.runUntil([&] { return net.nodes[back]->round() >= 3 + extra % 3 && net.nodes[stays]->round() >= 3 + extra % 3; }, 1'000'000),
+                    what + ": rounds pass without work");
+            net.mining = true;
+            net.next_mine = net.now;
+            for (int blocks = 0; blocks < 3; ++blocks) {
+                const std::uint64_t h = net.minHeight() + 1, t0 = net.now;
+                require(net.runUntil([&] { return net.reached(h); }, 240'000),
+                        what + ": two validators go on (no block in 240 s at height " + std::to_string(h) + ")");
+                worst = std::max(worst, net.now - t0);
+            }
+            net.requireConsistent(what);
+        }
+    }
+    require(differed == 18, "the missed-turn counts differed at every rejoin");
+    std::cout << "  rejoin: 18 rejoins with different counts, slowest block " << worst / 1000 << " s (simulated)\n";
+}
+
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     const std::uint64_t arg = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 0;
@@ -1491,6 +1549,7 @@ int main(int argc, char** argv) {
         else if (mode == "retention") retentionTest();
         else if (mode == "header") headerTest();
         else if (mode == "fuzz") fuzzTest(arg ? arg : 20);
+        else if (mode == "rejoin") rejoinTest();
         else if (mode == "rings") ringsTest();  // B3.6
         else if (mode == "rings_crash") ringsCrashTest();
         else if (mode == "rings_partition") partitionTest(true);
