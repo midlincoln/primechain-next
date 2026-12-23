@@ -1,0 +1,233 @@
+//! PrimeChain cash: the full spend statement, proved with hiding on.
+//! Public: two tree roots (value and stamp), two nullifiers, the new note's commitment (or the
+//! payee), the two denominations, the series and the network. Private: the notes' keys and
+//! randomness, both Merkle paths. One Poseidon2 permutation per row; fixed selector columns
+//! say what each row is.
+#![allow(deprecated)]
+use core::borrow::Borrow;
+use std::time::Instant;
+use p3_air::symbolic::AirLayout;
+use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
+use p3_baby_bear::{BABYBEAR_POSEIDON2_RC_16_EXTERNAL_FINAL as RC_F, BABYBEAR_POSEIDON2_RC_16_EXTERNAL_INITIAL as RC_I,
+    BABYBEAR_POSEIDON2_RC_16_INTERNAL as RC_P, BabyBear, GenericPoseidon2LinearLayersBabyBear as LL, default_babybear_poseidon2_16};
+use p3_challenger::{HashChallenger, SerializingChallenger32};
+use p3_commit::ExtensionMmcs;
+use p3_field::coset::TwoAdicMultiplicativeCoset;
+use p3_field::extension::BinomialExtensionField;
+use p3_field::PrimeCharacteristicRing;
+use p3_fri::{FriParameters, HidingFriPcs};
+use p3_keccak::{Keccak256Hash, KeccakF};
+use p3_matrix::dense::RowMajorMatrix;
+use p3_merkle_tree::MerkleTreeHidingMmcs;
+use p3_poseidon2::GenericPoseidon2LinearLayers;
+use p3_poseidon2_air::{FullRound, PartialRound, Poseidon2Cols, RoundConstants, SBox, generate_trace_rows, num_cols};
+use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge, Permutation, SerializingHasher};
+use p3_uni_stark::{OpeningShape, StarkConfig, StarkSecurityParams, prove_with_preprocessed, setup_preprocessed, verify_with_preprocessed};
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
+
+type F = BabyBear;
+type Challenge = BinomialExtensionField<F, 4>;
+const NP: usize = num_cols::<16, 7, 1, 4, 13>();
+const WIDTH: usize = NP + 1; // the last column is the path bit
+const DEPTH: usize = 32;
+const NFV: usize = 0; const CMV: usize = 1; const LINK: usize = 2; const ROOTV: usize = 3;
+const NFS: usize = 4; const CMS: usize = 5; const ROOTS: usize = 6; const OUT: usize = 7; const NSEL: usize = 8;
+// public values: rootv 0..8, roots 8..16, nfv 16..24, nfs 24..32, out 32..40, denom 40, stamp denom 41, series 42, network 43
+const NPUB: usize = 44;
+const TAG_NF: u32 = 1; const TAG_CM: u32 = 2;
+// row layout
+const R_NFV: usize = 0; const R_CMV: usize = 1; const R_NFS: usize = R_CMV + DEPTH + 1; const R_CMS: usize = R_NFS + 1;
+const R_OUT: usize = R_CMS + DEPTH + 1;
+
+struct SpendAir { rows: usize }
+
+impl BaseAir<F> for SpendAir {
+    fn width(&self) -> usize { WIDTH }
+    fn preprocessed_width(&self) -> usize { NSEL }
+    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<F>> {
+        let mut v = F::zero_vec(self.rows * NSEL);
+        let mut set = |r: usize, s: usize| v[r * NSEL + s] = F::ONE;
+        set(R_NFV, NFV); set(R_CMV, CMV); set(R_NFS, NFS); set(R_CMS, CMS); set(R_OUT, OUT);
+        set(R_CMV + DEPTH, ROOTV); set(R_CMS + DEPTH, ROOTS);
+        for r in R_CMV..R_CMV + DEPTH { set(r, LINK); }
+        for r in R_CMS..R_CMS + DEPTH { set(r, LINK); }
+        Some(RowMajorMatrix::new(v, NSEL))
+    }
+    fn main_next_row_columns(&self) -> Vec<usize> { let mut c: Vec<usize> = (0..16).collect(); c.push(NP); c }
+    fn preprocessed_next_row_columns(&self) -> Vec<usize> { vec![] }
+    fn num_public_values(&self) -> usize { NPUB }
+    fn max_constraint_degree(&self) -> Option<usize> { Some(3) }
+}
+
+fn full_round<AB: AirBuilder<F = F>>(st: &mut [AB::Expr; 16], fr: &FullRound<AB::Var, 16, 7, 1>, rc: &[F; 16], b: &mut AB) {
+    for i in 0..16 { st[i] = st[i].clone() + rc[i]; sbox::<AB>(&fr.sbox[i], &mut st[i], b); }
+    LL::external_linear_layer(st);
+    for i in 0..16 { b.assert_eq(st[i].clone(), fr.post[i]); st[i] = fr.post[i].into(); }
+}
+fn partial_round<AB: AirBuilder<F = F>>(st: &mut [AB::Expr; 16], pr: &PartialRound<AB::Var, 7, 1>, rc: F, b: &mut AB) {
+    st[0] = st[0].clone() + rc; sbox::<AB>(&pr.sbox, &mut st[0], b);
+    b.assert_eq(st[0].clone(), pr.post_sbox); st[0] = pr.post_sbox.into();
+    LL::internal_linear_layer(st);
+}
+fn sbox<AB: AirBuilder<F = F>>(s: &SBox<AB::Var, 7, 1>, x: &mut AB::Expr, b: &mut AB) {
+    let x3: AB::Expr = s.0[0].into();
+    b.assert_eq(x3.clone(), x.cube());
+    *x = x3.square() * x.clone();
+}
+
+impl<AB: AirBuilder<F = F>> Air<AB> for SpendAir {
+    fn eval(&self, b: &mut AB) {
+        let main = b.main();
+        let (loc, nxt) = (main.current_slice(), main.next_slice());
+        let s: Vec<AB::Expr> = b.preprocessed().current_slice().iter().map(|&x| x.into()).collect();
+        let p: Vec<AB::Expr> = b.public_values().iter().map(|&x| x.into()).collect();
+        let local: &Poseidon2Cols<AB::Var, 16, 7, 1, 4, 13> = loc[..NP].borrow();
+        let next: &Poseidon2Cols<AB::Var, 16, 7, 1, 4, 13> = nxt[..NP].borrow();
+        let bit: AB::Expr = loc[NP].into();
+        let nbit: AB::Expr = nxt[NP].into();
+        let inp: Vec<AB::Expr> = local.inputs.iter().map(|&x| x.into()).collect();
+        let ninp: Vec<AB::Expr> = next.inputs.iter().map(|&x| x.into()).collect();
+
+        let mut st: [AB::Expr; 16] = local.inputs.map(|x| x.into());
+        LL::external_linear_layer(&mut st);
+        for r in 0..4 { full_round::<AB>(&mut st, &local.beginning_full_rounds[r], &RC_I[r], b); }
+        for r in 0..13 { partial_round::<AB>(&mut st, &local.partial_rounds[r], RC_P[r], b); }
+        for r in 0..4 { full_round::<AB>(&mut st, &local.ending_full_rounds[r], &RC_F[r], b); }
+        let out = st; // the permutation output, first 8 lanes are the hash
+
+        let one = AB::Expr::ONE;
+        b.assert_zero(bit.clone() * (one.clone() - bit.clone()));
+        // nullifier rows: hash of (key, TAG_NF), key shared with the commitment row below
+        for (sel, off) in [(NFV, 16), (NFS, 24)] {
+            for k in 0..8 { b.when(s[sel].clone()).assert_eq(out[k].clone(), p[off + k].clone()); }
+            b.when(s[sel].clone()).assert_eq(inp[4].clone(), AB::Expr::from(F::new(TAG_NF)));
+            for k in 5..16 { b.when(s[sel].clone()).assert_zero(inp[k].clone()); }
+            for k in 0..4 { b.when(s[sel].clone()).assert_eq(ninp[k].clone(), inp[k].clone()); }
+        }
+        // commitment rows (spent notes and the new note): (key, rand, denomination, series, network, TAG_CM, 0...)
+        for (sel, den) in [(CMV, 40), (CMS, 41), (OUT, 40)] {
+            b.when(s[sel].clone()).assert_eq(inp[8].clone(), p[den].clone());
+            b.when(s[sel].clone()).assert_eq(inp[9].clone(), p[42].clone());
+            b.when(s[sel].clone()).assert_eq(inp[10].clone(), p[43].clone());
+            b.when(s[sel].clone()).assert_eq(inp[11].clone(), AB::Expr::from(F::new(TAG_CM)));
+            for k in 12..16 { b.when(s[sel].clone()).assert_zero(inp[k].clone()); }
+        }
+        for k in 0..8 { b.when(s[OUT].clone()).assert_eq(out[k].clone(), p[32 + k].clone()); }
+        // tree: this row's hash goes left (bit 0) or right (bit 1) of the next row's input
+        for k in 0..8 {
+            let left = ninp[k].clone() - out[k].clone();
+            let right = ninp[8 + k].clone() - out[k].clone();
+            b.when(s[LINK].clone()).assert_zero((one.clone() - nbit.clone()) * left + nbit.clone() * right);
+        }
+        for k in 0..8 { b.when(s[ROOTV].clone()).assert_eq(out[k].clone(), p[k].clone()); }
+        for k in 0..8 { b.when(s[ROOTS].clone()).assert_eq(out[k].clone(), p[8 + k].clone()); }
+    }
+}
+
+fn seeded() -> StdRng { use std::io::Read; let mut s = [0u8; 32]; std::fs::File::open("/dev/urandom").unwrap().read_exact(&mut s).unwrap(); StdRng::from_seed(s) }
+fn env(k: &str, d: usize) -> usize { std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d) }
+
+/// The witness: Poseidon2 inputs per row, path bits, and the public values.
+fn witness(rows: usize, rng: &mut StdRng) -> (Vec<[F; 16]>, Vec<F>, Vec<F>) {
+    let perm = default_babybear_poseidon2_16();
+    let h = |x: [F; 16]| -> [F; 8] { let o = perm.permute(x); core::array::from_fn(|i| o[i]) };
+    let (denom, stamp, series, net) = (F::new(1_000_000), F::new(1_000), F::new(1), F::new(5));
+    let mut inputs: Vec<[F; 16]> = (0..rows).map(|_| rng.random()).collect();
+    let mut bits = vec![F::ZERO; rows];
+    let mut pubv = vec![F::ZERO; NPUB];
+    let mut note = |r_nf: usize, den: F, pub_root: usize, pub_nf: usize, inputs: &mut Vec<[F; 16]>, bits: &mut Vec<F>, pubv: &mut Vec<F>, rng: &mut StdRng| {
+        let key: [F; 4] = rng.random(); let rnd: [F; 4] = rng.random();
+        let mut nf_in = [F::ZERO; 16]; nf_in[..4].copy_from_slice(&key); nf_in[4] = F::new(TAG_NF);
+        let mut cm_in = [F::ZERO; 16]; cm_in[..4].copy_from_slice(&key); cm_in[4..8].copy_from_slice(&rnd);
+        cm_in[8] = den; cm_in[9] = series; cm_in[10] = net; cm_in[11] = F::new(TAG_CM);
+        inputs[r_nf] = nf_in; inputs[r_nf + 1] = cm_in;
+        pubv[pub_nf..pub_nf + 8].copy_from_slice(&h(nf_in));
+        let mut cur = h(cm_in);
+        for lvl in 0..DEPTH {
+            let sib: [F; 8] = rng.random(); let bit = rng.random::<bool>();
+            let mut x = [F::ZERO; 16];
+            if bit { x[..8].copy_from_slice(&sib); x[8..].copy_from_slice(&cur); } else { x[..8].copy_from_slice(&cur); x[8..].copy_from_slice(&sib); }
+            let r = r_nf + 2 + lvl; inputs[r] = x; bits[r] = if bit { F::ONE } else { F::ZERO };
+            cur = h(x);
+        }
+        pubv[pub_root..pub_root + 8].copy_from_slice(&cur);
+    };
+    note(R_NFV, denom, 0, 16, &mut inputs, &mut bits, &mut pubv, rng);
+    note(R_NFS, stamp, 8, 24, &mut inputs, &mut bits, &mut pubv, rng);
+    let key: [F; 4] = rng.random(); let rnd: [F; 4] = rng.random();
+    let mut o = [F::ZERO; 16]; o[..4].copy_from_slice(&key); o[4..8].copy_from_slice(&rnd);
+    o[8] = denom; o[9] = series; o[10] = net; o[11] = F::new(TAG_CM);
+    inputs[R_OUT] = o; pubv[32..40].copy_from_slice(&h(o));
+    pubv[40] = denom; pubv[41] = stamp; pubv[42] = series; pubv[43] = net;
+    (inputs, bits, pubv)
+}
+
+fn main() {
+    let rows = env("ROWS", 128);
+    let log_blowup = env("BLOWUP", 2);
+    let queries = env("QUERIES", 50);
+    let pow = env("POW", 16);
+    assert!(rows.is_power_of_two() && rows > R_OUT);
+
+    type U64Hash = PaddingFreeSponge<KeccakF, 25, 17, 4>;
+    let u64_hash = U64Hash::new(KeccakF {});
+    type FieldHash = SerializingHasher<U64Hash>;
+    type MyCompress = CompressionFunctionFromHasher<U64Hash, 2, 4>;
+    type ValMmcs = MerkleTreeHidingMmcs<[F; p3_keccak::VECTOR_LEN], [u64; p3_keccak::VECTOR_LEN], FieldHash, MyCompress, StdRng, 2, 4, 4>;
+    let val_mmcs = ValMmcs::new(FieldHash::new(u64_hash), MyCompress::new(u64_hash), 0, seeded());
+    type ChallengeMmcs = ExtensionMmcs<F, Challenge, ValMmcs>;
+    let challenge_mmcs = ChallengeMmcs::new(val_mmcs.clone());
+    type Challenger = SerializingChallenger32<F, HashChallenger<u8, Keccak256Hash, 32>>;
+    type Dft = p3_dft::Radix2DitParallel<F>;
+    type Pcs = HidingFriPcs<F, Dft, ValMmcs, ChallengeMmcs, StdRng>;
+    type Cfg = StarkConfig<Pcs, Challenge, Challenger>;
+    let fri = FriParameters { log_blowup, log_final_poly_len: 0, max_log_arity: 1, num_queries: queries,
+        batch_proof_of_work_bits: 0, commit_proof_of_work_bits: 0, query_proof_of_work_bits: pow, mmcs: challenge_mmcs };
+    let air = SpendAir { rows };
+    let degree_bits = rows.trailing_zeros() as usize;
+    let params = StarkSecurityParams::from_air::<F, Challenge, _>(fri.security_regime(), &air, AirLayout::from_air::<F>(&air),
+        TwoAdicMultiplicativeCoset::new(F::ONE, degree_bits).unwrap(), 124, 128, 2, OpeningShape::hiding(4), fri.grinding_sites());
+    let pcs = Pcs::new(Dft::default(), val_mmcs, fri, 4, seeded());
+    let config = Cfg::new(pcs, Challenger::from_hasher(vec![], Keccak256Hash {}));
+    let (pk, vk) = setup_preprocessed::<Cfg, _>(&config, &air, degree_bits).unwrap().unwrap();
+
+    let mut rng = seeded();
+    let t = Instant::now();
+    let (inputs, bits, pubv) = witness(rows, &mut rng);
+    let rc = RoundConstants::<F, 16, 4, 13>::new(RC_I, RC_P, RC_F);
+    let pt = generate_trace_rows::<F, LL, 16, 7, 1, 4, 13>(inputs, &rc, 0);
+    let mut v = Vec::with_capacity(rows * WIDTH);
+    for r in 0..rows { v.extend_from_slice(&pt.values[r * NP..(r + 1) * NP]); v.push(bits[r]); }
+    let trace = RowMajorMatrix::new(v, WIDTH);
+    let proof = prove_with_preprocessed(&config, &air, trace, &pubv, Some(&pk)).expect("prove");
+    let t_prove = t.elapsed().as_secs_f64();
+    let bytes = postcard::to_allocvec(&proof).unwrap();
+    let mut ts = Vec::new();
+    for _ in 0..5 { let t = Instant::now(); verify_with_preprocessed(&config, &air, &proof, &pubv, Some(&vk)).expect("verify"); ts.push(t.elapsed().as_secs_f64() * 1e3); }
+    ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+
+    // Attacks: each must be refused.
+    let mut refused = Vec::new();
+    for (name, idx) in [("other root", 0usize), ("other stamp root", 8), ("other nullifier", 16), ("other new note (redirect)", 32), ("other denomination", 40), ("other network", 43)] {
+        let mut pv = pubv.clone(); pv[idx] += F::ONE;
+        refused.push((name, verify_with_preprocessed(&config, &air, &proof, &pv, Some(&vk)).is_err()));
+    }
+    let mut bad = bytes.clone(); let n = bad.len(); bad[n / 3] ^= 4;
+    let r = match postcard::from_bytes::<p3_uni_stark::Proof<Cfg>>(&bad) { Ok(p) => verify_with_preprocessed(&config, &air, &p, &pubv, Some(&vk)).is_err(), Err(_) => true };
+    refused.push(("corrupted proof", r));
+    // A note that is not in the tree: an honest witness with a wrong public root, proved anyway.
+    let (inputs2, bits2, mut pub2) = witness(rows, &mut rng);
+    pub2[0] += F::ONE;
+    let pt2 = generate_trace_rows::<F, LL, 16, 7, 1, 4, 13>(inputs2, &rc, 0);
+    let mut v2 = Vec::with_capacity(rows * WIDTH);
+    for r in 0..rows { v2.extend_from_slice(&pt2.values[r * NP..(r + 1) * NP]); v2.push(bits2[r]); }
+    let forged = prove_with_preprocessed(&config, &air, RowMajorMatrix::new(v2, WIDTH), &pub2, Some(&pk));
+    let r = match forged { Err(_) => true, Ok(p) => verify_with_preprocessed(&config, &air, &p, &pub2, Some(&vk)).is_err() };
+    refused.push(("note not in the tree", r));
+
+    println!("rows={rows} width={WIDTH} blowup=2^{log_blowup} queries={queries} pow={pow} | proof {} bytes | prove {:.2} s | verify median {:.1} ms | conjectured {} bits, proven {:?}",
+        bytes.len(), t_prove, ts[2], proof.conjectured_security(&params).security_bits, proof.proven_security(&params));
+    for (n, r) in &refused { println!("   {:<28} refused: {}", n, r); }
+    assert!(refused.iter().all(|(_, r)| *r), "an attack was accepted");
+}

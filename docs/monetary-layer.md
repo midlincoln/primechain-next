@@ -2003,6 +2003,172 @@ The model follows real currency.
 - **Measures, at every block:** notes in validator vaults, in bank vaults,
   and with the public (M0); backing (= M0); deposits; M1 = cash + deposits.
 
+### The STARK note pool (sketch, 2026-12-23; nothing built)
+
+Each part says whether it is agreed or proposed. The pool itself was decided
+on 2026-12-20 (top of this section).
+
+**How it works (proposed).** One hash tree and one keyless vault per
+denomination and series.
+
+- **Note:** a secret held in a wallet. The chain stores only its commitment, a
+  leaf of the tree.
+- **Withdrawal:** the customer's wallet makes the note and gives the bank the
+  commitment. The bank pays the units into the vault and the leaf is added.
+  The bank knows whose leaf it is, but does not recognise the note when spent.
+- **Spend:** a proof that "I hold a note in this tree" without saying which,
+  and a nullifier, a number fixed by the note that marks it used. A nullifier
+  seen before is refused. The proof is checked against one of the last N roots.
+  - **Refresh:** adds one new commitment; no units move.
+  - **Redeem:** names an address; the vault pays it at par.
+- **What the spender signs up to is inside the proof:** the new commitment or
+  the address, the denomination, series and network are public inputs, so
+  nobody who sees a spend can redirect it. This replaces the one-time key
+  (starting rule 6).
+- **Paying someone online:** the receiver sends a fresh commitment and the
+  payer refreshes straight into it. No secret changes hands, so the payer
+  keeps no copy to race with. **Offline**, the payer hands over the secret and
+  the receiver refreshes later, on trust until then.
+- **Privacy:** a spend may be any note of its tree. A young tree with few notes
+  hides little, and timing can still link a withdrawal to a quick redemption.
+  A wallet must fetch all leaves (or whole ranges), never ask a server for the
+  path of its own leaf, since that names the note.
+
+**Trust in the proof system (agreed 2026-12-23).** Only the verifier guards
+against forged money; a bad prover cannot create notes, but could leak a
+wallet's secrets.
+
+1. **We own a verifier in C++**, written from the papers and the library's
+   specification. Library code settles format questions only. The parts known
+   to go wrong are written and reviewed against the papers: every public value
+   in the Fiat-Shamir hash, FRI parameters and degree bounds, and the
+   constraints of our statement.
+2. **Two verifiers:** ours and the library's both check each spend, and any
+   disagreement refuses it. A straight port would share the original's
+   mistakes, which is why ours is written separately.
+3. **Attack tests, kept for ever:** corrupted proofs, proofs of false
+   statements, fuzzing; all must be refused.
+4. **Pinned code:** an exact commit, copied into our repository. Apache parts
+   keep their notice in separate files.
+5. **The prover runs in the wallet without network access,** and the parts that
+   touch secrets are reviewed.
+6. **Limits stay:** total and per-kind cash limits, one vault per kind, the
+   redemption speed limit.
+
+Two costs of point 2: if the library is in Rust, Rust enters the validator
+build; and a disagreement caused by a harmless bug would refuse honest spends,
+or split validators running different versions. Both verifiers therefore belong
+to the consensus version and change together.
+
+**Zero knowledge is a requirement, not a given (found 2026-12-23).** A STARK
+shows a statement is true; it hides the secret only if randomness is mixed in
+for that. Without it a spend could leak which note it is, or the secret itself.
+Checked in the libraries' own pages and source:
+
+| Library | Language | Hides the secret? | Notes |
+|---|---|---|---|
+| Plonky3 | Rust | yes, with its hiding FRI and the univariate STARK | audit report in the repository; active |
+| Triton VM | Rust | yes, argued in its specification | a whole virtual machine, larger than we need; used by Neptune Cash |
+| Winterfell | Rust | no, says so | calls itself research, not audited |
+| ethSTARK | C++ | no, says so | audited, unmaintained since 2023 |
+| Stone | C++ | no support found in the source | last commit 2024 |
+
+So no C++ library we found fits. **Proposed:** measure **Plonky3** first, with
+hiding on, and read Triton VM's specification for comparison. Plonky3 itself
+warns that hiding commitments alone do not make a whole system zero knowledge,
+so this needs its own review.
+
+**Forgery and the freeze.** Leaves and nullifiers are public counts per tree. A
+refresh adds one of each; a redemption adds only a nullifier. More nullifiers
+than leaves proves forgery, but a forger can stay below that until the vault is
+nearly empty, and can refresh a forged note into an ordinary one. So the
+trigger comes late, as with RSA, and the redemption speed limit and the cash
+limits are the real protection.
+
+**Growth (estimates; the measurement replaces them).** With 100 KB proofs and
+testnet 5's pace on 2026-12-22 (about 4,300 blocks an hour), one spend in every
+block is about 10 GB a day. The per-block cap on spends must be low, and proofs
+must be pruned once final (as signatures are, D15). What stays for ever is 32
+bytes per leaf and 32 per nullifier before index overhead, about 64 MB per
+million refreshes. Redo the validator memory audit before building.
+
+**Decided (founder, 2026-12-23), on the proposals above and the measurement below:**
+
+- **Hash inside the proof:** Poseidon2 for the cash tree, commitments and nullifiers
+  only; SHA3 everywhere else. If the newer hash breaks, notes can be forged; the
+  cash limits bound that.
+- **Cash is expensive on purpose.** A spend costs every validator about 110 KB and
+  up to 80 ms with two verifiers, some twenty times a transfer. Cash is for privacy
+  and safe keeping; small everyday payments use transfers and bank deposits.
+  1. **A fixed fee per spend,** the same for refresh and redemption, a voted
+     parameter set to cover the cost, published, never raised for one person.
+  2. **Stamp notes pay it:** a small denomination for fees only, bought from banks
+     like any note. Each spend uses up one stamp in the same proof, so the fee
+     names no account. The fee goes to the Fed fund, which pays the validators.
+  3. **A cap on spends per block,** first come first served, with **a share kept
+     for redemptions**, so turning cash back into units can never be crowded out.
+     A fee that rises when blocks are full is left out until the testnet shows a
+     need, and if added it follows a rule known in advance.
+  4. **The smallest value note is many times the fee.**
+- **Refreshing cannot be limited per note** without linking notes, which would end
+  the privacy; price and the cap are the only limits. Daily refreshing is allowed
+  and paid for; it gains nothing, since only a receiver needs to refresh.
+- **Several notes per proof:** a spend proves at least a value note and a stamp
+  together; batching is cheap (about 30 notes in 183 KB).
+- **Notes never expire;** old series are swapped by choice. The price is that
+  nullifiers are never pruned.
+- **Security level: about 104 bits under the usual FRI conjecture** (ethSTARK), as
+  most deployed STARKs use, said openly. The level the library proves is lower (65
+  bits for the same proof). The cash limits bound the loss if the conjecture fails.
+
+**First step:** measure one spend on a tree of depth 32, hiding on, at a stated
+security level: proof size, proving time and memory on one core, verification
+time, and the size of the verifier to rewrite. Off chain only.
+
+**Measured (2026-12-23, val1, one core, Plonky3 at commit 0d803737b6).** The hash
+work of one spend proved with hiding on: Poseidon2 permutations over BabyBear (16
+wide), trace commitments with Keccak, FRI with a query proof of work of 16 bits.
+The links between tree levels are not constrained yet, so a real spend circuit is
+somewhat larger. Every corrupted proof was refused.
+
+| Rows | Blowup | Queries | Proof | Prove | Verify | Conjectured | Proven (list decoding) | Memory |
+|---|---|---|---|---|---|---|---|---|
+| 128 | 4 | 50 | 135 KB | 0.13 s | 38 ms | 105 bits | 65 bits | 6 MB |
+| 128 | 8 | 34 | 109 KB | 0.10 s | 19 ms | 104 bits | 66 bits | 7 MB |
+| 256 | 4 | 50 | 150 KB | 0.13 s | 20 ms | 104 bits | 65 bits | 8 MB |
+| 256 | 4 | 100 | 271 KB | 0.22 s | 47 ms | 104 bits | 94 bits | 8 MB |
+| 1024 | 4 | 50 | 183 KB | 0.31 s | 22 ms | 102 bits | 65 bits | 19 MB |
+
+- **Hiding sets a minimum size:** the mask must cover twice the queries plus the
+  opening points, so a spend needs at least 128 rows although it uses about 34
+  hashes.
+- **Proving is cheap:** a tenth of a second and a few megabytes, so any phone can
+  spend.
+- **Size and verification are the limits:** about 110 to 135 KB and 20 to 40 ms
+  per spend for each verifier, and two verifiers double the time.
+- **Batching helps:** 1024 rows (room for about 30 notes) costs 183 KB, about 6 KB
+  a note, but only for notes spent together by one wallet.
+- **Security level, a choice:** about 104 bits rests on the usual conjecture about
+  FRI (ethSTARK), which most deployed STARKs rely on; the level the library can
+  prove is far lower (65 bits) unless queries are doubled (94 bits, 271 KB). The
+  extension field (124 bits) caps the conjectured level.
+
+**The full spend statement, measured the same day** (`experiments/stark_cash/`): a
+value note and a stamp note in one proof, each with its nullifier, its commitment
+and a path of depth 32 to its tree's root, plus the new note's commitment; the
+denominations, series and network are public inputs. 69 hash rows, padded to 128.
+
+| Blowup | Queries | Proof | Prove | Verify | Conjectured | Memory |
+|---|---|---|---|---|---|---|
+| 4 | 50 | 152 KB | 0.09 s | 24 ms | 104 bits | 7 MB |
+| 8 | 34 | 122 KB | 0.16 s | 37 ms | 103 bits | 9 MB |
+
+All eight attacks were refused: a different root (value or stamp), nullifier,
+new note (a redirected spend), denomination or network; a corrupted proof; and a
+proof made for a note that is not in the tree. Times vary by about half on val1,
+which runs a validator beside the test. So one spend with its stamp costs about
+120 to 150 KB and a few tens of milliseconds per verifier.
+
 ### Isogeny cash from block work (research idea, 2026-12-19; not a decision)
 
 **Update the same day: the block-work part does not hold.** PEGASIS (Dartois
