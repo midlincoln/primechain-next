@@ -2213,6 +2213,58 @@ The verifier key is made from a published seed, so anyone can remake it.
   the three transactions; the second verifier; the wallet prover; a drill on testnet 5 with
   Bank A.
 
+**Cash step 3, the remaining details (decided, founder, 2026-12-23: all 12 accepted).** For the state and the
+three transactions.
+
+1. **Network as a field element:** n = the first 4 bytes of SHA3-256("primechain-next/cash-network"
+   || network id), little endian, top two bits cleared (below 2^30, so below p). A collision between
+   two networks would not let a note cross: every spend must also name a recent root of this chain's
+   own tree.
+2. **Kinds are opened by vote,** a new governance kind **CashSeriesOpen**: a series number (the next
+   one, counting from 1), its role (value or stamp) and its denominations (at most 8). A kind is
+   (series, denomination). The denomination is the note's value in micro-units, below p (about
+   2,013 units), so the decided values 1,000 to 1,000,000 fit. A stamp series normally has one
+   denomination, the fee. The circuit's value note must be of a value kind and its stamp of a stamp
+   kind. This adds a governance kind beside CashFreeze; without it nobody can say which kinds
+   exist.
+3. **Which primes back a note:** a vault is an ordinary keyless account holding labeled primes.
+   Cash buy pays any primes the bank chooses; a redemption pays the oldest first (in the order they
+   came into the vault), so nobody picks labels out of another holder's backing.
+4. **Who buys:** an active bank, signed from one of its operations addresses; no new role. A buy names
+   one kind, N new leaves (at most 8 per block across all buys) and the money, N times the
+   denomination, plus the usual fee, and is refused past the cash limits (CashTotalLimit,
+   CashKindLimit, today 0). The cap of 8 leaves keeps the memory audit's figure within about a
+   half more (256 B a block at most).
+5. **Recent roots:** one root per kind is recorded at the end of each block that changed its tree;
+   the last 100 are kept. A spend whose root has dropped out is refused and the wallet proves again
+   (a tenth of a second); the nullifiers are the same, so nothing is lost.
+6. **The two slots per block:** one for any spend, one for redemptions only. A spend over a limit,
+   with a seen nullifier, an old root or a frozen kind is simply not included (it has no account to
+   charge, so the "included as refused" rule does not apply); invalid ones are dropped from the
+   waiting list.
+7. **Redemption speed limit:** per kind, in windows of 1,000 blocks (height / 1,000), at most 5% of
+   the kind's notes outstanding at the window's start, and at least 4 (parameters
+   CashRedeemWindow, CashRedeemShareBp, CashRedeemMin). Further redemptions wait for the next
+   window. At testnet pace a window is about 15 minutes, which leaves bank swap-ins room.
+8. **Freeze:** automatic in the block where a kind's nullifiers would exceed its leaves (that spend is
+   refused and the kind frozen); or by a CashFreeze vote, effective at once like EmergencyPause.
+   For this step a frozen kind only stops: no buy, refresh or redemption. The presentation window
+   and the pro-rata payout come in a later step, before cash opens to the public.
+9. **Block format:** a `cash` list after the puzzles, encoded only when it has entries. A spend in
+   the list carries its mode, its 46 public values (184 bytes) and the SHA3 hash of its proof; the
+   transactions root commits to that. The proofs travel in a **cash sidecar** beside the proposal;
+   a validator votes for a block only after it has every proof and both verifiers accepted it.
+   Sidecars are kept 1,000 blocks and then pruned; catch-up from an older checkpoint trusts the
+   certificates for the spends in between, as agreed in the audit.
+10. **The state:** per kind, the frontier (32 nodes), the 100 roots, the counts of leaves and
+    nullifiers, the series role and a frozen flag, in the light state; the leaves and the nullifier
+    index in the state store's own tables (audit finding 4). `privacy_root` commits to the per-kind
+    records, each with a running hash of its nullifiers (h = SHA3(h || nullifier)), so the root
+    covers the nullifiers without a tree over them. Validators get Poseidon2 in C++ for the tree.
+11. **Queries for wallets:** the kinds and their roots, leaves by range (audit finding 5), and whether a
+    nullifier is spent.
+12. **Testnet 5:** this changes the block format and the state root, so it goes in at the next reset.
+
 ### Isogeny cash from block work (research idea, 2026-12-19; not a decision)
 
 **Update the same day: the block-work part does not hold.** PEGASIS (Dartois
