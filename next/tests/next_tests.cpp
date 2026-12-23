@@ -3982,6 +3982,135 @@ void certificateTests() {
 // bought by a bank, a refresh and a redemption with real proofs about this chain's trees (the vectors
 // chain_refresh and chain_redeem, made from cash_tests' fixed notes by the Rust prover), the limits,
 // a freeze by vote, and a reopen from the store.
+// The cash rules that no honest proof can reach, or that would need hundreds of proofs. Everything runs
+// inside a dry run, so the engine is left as it was.
+namespace primechain::next {
+struct CashTestAccess {
+    static void rules(const Engine& engine, CashTx sample_redeem, const Miner& ops, const Miner& stranger, const Integer& a, const Integer& b) {
+        const CashKindId vid{1, 1000}, sid{2, 10};
+        auto scenario = [&](const std::string& name, const std::function<void(Engine&)>& f) {
+            const Hash256 before = engine.cashRoot();
+            require(engine.dryRun([&](Engine& sim) {
+                sim.cash_trust_proofs_ = true;  // the spends below carry no proof
+                sim.cashBegin();
+                f(sim);
+                return true;
+            }), name);
+            require(engine.cashRoot() == before, name + ": the dry run left no trace");
+        };
+        std::uint32_t next = 1000;
+        auto spend = [&](const Engine& sim, bool redeem) {
+            CashTx t = sample_redeem;
+            t.kind = redeem ? CashTxKind::Redeem : CashTxKind::Refresh;
+            auto& pv = t.public_values;
+            for (std::size_t i = 0; i < 8; ++i) {
+                pv[i] = sim.cash_kinds_.at(vid).roots.back()[i];
+                pv[8 + i] = sim.cash_kinds_.at(sid).roots.back()[i];
+                pv[16 + i] = ++next;
+                pv[24 + i] = ++next;
+                if (!redeem) pv[32 + i] = ++next;
+            }
+            pv[45] = redeem ? 1 : 0;
+            return t;
+        };
+        auto buy = [&](const Engine& sim, const Miner& who, const CashKindId& id, std::size_t notes) {
+            CashTx t;
+            t.network_id = sim.policy().network_id;
+            t.kind = CashTxKind::Buy;
+            t.buyer = who.address;
+            t.series = id.first;
+            t.denomination = id.second;
+            t.money = {{a, Amount(std::uint64_t(id.second) * notes)}};
+            for (std::size_t i = 0; i < notes; ++i) t.leaves.push_back({++next, 1, 1, 1, 1, 1, 1, 1});
+            t.fee_asset = a;
+            t.fee = Amount(1);
+            t.nonce = sim.nonce(who.address) + 1;
+            return t;
+        };
+        std::string error;
+        auto stamps = [&](Engine& sim) {  // six more stamps, in a block of their own
+            require(sim.applyCash(buy(sim, ops, sid, 6), error), "stamps: " + error);
+            sim.cashStep();
+            sim.cashBegin();
+        };
+        scenario("slots", [&](Engine& sim) {
+            stamps(sim);
+            const CashTx first = spend(sim, false);
+            require(sim.applyCash(first, error), "one refresh fits: " + error);
+            require(!sim.applyCash(spend(sim, false), error) && error.find("for redemptions") != std::string::npos, "a second refresh does not: " + error);
+            CashTx again = spend(sim, true);
+            for (std::size_t i = 16; i < 24; ++i) again.public_values[i] = first.public_values[i];
+            require(!sim.applyCash(again, error) && error == "a note already spent", "a note spent earlier in the block: " + error);
+            require(sim.applyCash(spend(sim, true), error), "a redemption takes the second slot: " + error);
+            require(!sim.applyCash(spend(sim, true), error) && error.find("most cash spends") != std::string::npos, "a third spend does not fit: " + error);
+            sim.cashStep();
+            sim.cashBegin();
+            require(sim.applyCash(spend(sim, true), error), "the next block has new slots: " + error);
+        });
+        scenario("speed limit", [&](Engine& sim) {
+            stamps(sim);
+            CashKindState& v = sim.cash_kinds_.at(vid);
+            v.window_outstanding = 60;  // 5% is 3: the floor of 4 holds
+            v.window_redeemed = 4;
+            require(!sim.applyCash(spend(sim, true), error) && error.find("speed limit") != std::string::npos, "the floor: " + error);
+            require(sim.applyCash(spend(sim, false), error), "a refresh is not held to it: " + error);
+            v.window_outstanding = 200;  // 5% is 10
+            v.window_redeemed = 10;
+            require(!sim.applyCash(spend(sim, true), error) && error.find("speed limit") != std::string::npos, "the share: " + error);
+            v.window_redeemed = 9;
+            require(sim.applyCash(spend(sim, true), error) && v.window_redeemed == 10, "the tenth redemption fits: " + error);
+            sim.cashStep();
+            v.window += 1;  // another window than this block's
+            sim.cashBegin();
+            require(v.window_redeemed == 0 && v.window_outstanding == v.tree.size - v.spent, "a new window starts from the notes outstanding");
+            require(sim.applyCash(spend(sim, true), error), "and redeems again: " + error);
+        });
+        for (const bool stamp : {false, true})
+            scenario("automatic freeze", [&](Engine& sim) {
+                stamps(sim);
+                CashKindState& k = sim.cash_kinds_.at(stamp ? sid : vid);
+                CashKindState& other = sim.cash_kinds_.at(stamp ? vid : sid);
+                k.spent = k.tree.size;  // every note ever made is spent: one more is a forgery
+                const CashKindState k0 = k, other0 = other;
+                const Address vv = cashVaultAddress(1, 1000), sv = cashVaultAddress(2, 10);
+                const Amount in_v = sim.mainBalance(vv), in_s = sim.mainBalance(sv);
+                const CashTx t = spend(sim, true);
+                require(sim.applyCash(t, error), "the spend is included: " + error);
+                cash::Digest n;
+                std::copy(t.public_values.begin() + 16, t.public_values.begin() + 24, n.begin());
+                require(k.frozen && !other.frozen && k.spent == k0.spent && other == other0 && sim.mainBalance(vv) == in_v &&
+                            sim.mainBalance(sv) == in_s && !sim.cashNullifierSpent(n),
+                        "it freezes the kind and does nothing else");
+                require(!sim.applyCash(spend(sim, true), error) && error == "the kind is frozen", "a frozen kind takes no spend: " + error);
+            });
+        scenario("full tree", [&](Engine& sim) {
+            stamps(sim);
+            CashKindState& v = sim.cash_kinds_.at(vid);
+            const std::uint64_t left = v.tree.size - v.spent;
+            v.tree.size = cash::kTreeCapacity;
+            v.spent = v.tree.size - left;
+            const CashKindState v0 = v, s0 = sim.cash_kinds_.at(sid);
+            const CashTx t = spend(sim, false);
+            require(!sim.applyCash(t, error) && error == "the kind's tree is full", "no refresh into a full tree: " + error);
+            cash::Digest n;
+            std::copy(t.public_values.begin() + 16, t.public_values.begin() + 24, n.begin());
+            require(v == v0 && sim.cash_kinds_.at(sid) == s0 && !sim.cashNullifierSpent(n), "a refused refresh changes nothing");
+            require(!sim.applyCash(buy(sim, ops, vid, 1), error) && error == "the kind's tree is full", "no buy either: " + error);
+            require(sim.applyCash(spend(sim, true), error), "a redemption still works: " + error);
+        });
+        scenario("buys", [&](Engine& sim) {
+            CashTx t = buy(sim, ops, vid, 1);
+            t.money = {{a, Amount::fromRaw(~u128{0})}, {b, Amount(1001)}};  // wraps to 1,000
+            require(!sim.applyCash(t, error) && error == "the payment overflows", "amounts that overflow: " + error);
+            require(!sim.applyCash(buy(sim, stranger, vid, 1), error) && error.find("operations address") != std::string::npos, "only a bank buys: " + error);
+            require(!sim.applyCash(buy(sim, ops, vid, 2), error) && error.find("over the cash limits") != std::string::npos, "the kind limit: " + error);
+            require(sim.applyCash(buy(sim, ops, sid, 8), error), "eight notes in a block: " + error);
+            require(!sim.applyCash(buy(sim, ops, sid, 1), error) && error.find("most bought notes") != std::string::npos, "not nine: " + error);
+        });
+    }
+};
+}  // namespace primechain::next
+
 void cashTests(const std::string& vectors) {
     namespace fs = std::filesystem;
     std::string tmpl = (fs::temp_directory_path() / "pcnext-cash-XXXXXX").string();
@@ -4080,11 +4209,11 @@ void cashTests(const std::string& vectors) {
         CashTx nine = buy(O, o_nonce + 1, 1, 1000, std::vector<cash::Digest>(9, values[0]));
         require(!e->submitCash(nine, {}, error), "nine notes in one buy are refused");
         CashTx stranger = buy(D, e->nonce(D.address) + 1, 1, 1000, {values[0]});  // the deposit address, not operations
-        require(e->submitCash(stranger, {}, error), "form ok: " + error);
+        require(!e->submitCash(stranger, {}, error) && error.find("operations address") != std::string::npos, "only a bank's operations address waits: " + error);
         CashTx four = buy(O, o_nonce + 3, 1, 1000, {values[0], values[1], values[2], values[0]});  // 4,000 > the kind limit (waits; never fits)
         require(e->submitCash(four, {}, error), "form ok: " + error);
         mineDecided(*e, miners);
-        require(e->blocks().back().cash.empty() && e->cashKinds().at({1, 1000}).tree.size == 0, "a non-operations buyer and a buy over the limit are left out");
+        require(e->blocks().back().cash.empty() && e->cashKinds().at({1, 1000}).tree.size == 0, "a buy over the limit is left out");
     }
     require(e->submitCash(buy(O, ++o_nonce, 1, 1000, values), {}, error), "buy three notes: " + error);
     require(e->submitCash(buy(O, ++o_nonce, 2, 10, stamps), {}, error), "buy two stamps: " + error);
@@ -4144,6 +4273,15 @@ void cashTests(const std::string& vectors) {
     const Amount fed0 = e->mainBalance(fedFundAddress());
     require(e->submitCash(refresh, refresh_proof, error), "refresh: " + error);
     require(!e->submitCash(refresh, refresh_proof, error), "the same spend twice is refused");
+    {
+        // A stranger copies the waiting spend's proof and changes its nullifiers: refused, and the waiting
+        // spend keeps its proof (losing it would leave the proposer unable to build a block).
+        CashTx copy = refresh;
+        copy.public_values[16] ^= 1;
+        copy.public_values[24] ^= 1;
+        require(!e->submitCash(copy, refresh_proof, error) && error.find("refused") != std::string::npos, "a copied proof is refused: " + error);
+        require(e->cashProof(refresh.proof_hash).has_value(), "the waiting spend keeps its proof");
+    }
     mineDecided(*e, miners);
     {
         const auto& v = e->cashKinds().at({1, 1000});
@@ -4167,6 +4305,7 @@ void cashTests(const std::string& vectors) {
                 e->mainBalance(cashVaultAddress(1, 1000)) == Amount(2000) && e->mainBalance(cashVaultAddress(2, 10)) == Amount(0) &&
                 e->cashKinds().at({1, 1000}).window_redeemed == 1 && e->cashKinds().at({1, 1000}).tree.size == 4,
             "the redemption pays the payee from the vault, oldest primes first, and adds no note");
+    CashTestAccess::rules(*e, redeem, O, D, a, a == Integer(5) ? Integer(7) : Integer(5));
 
     // A freeze by vote takes effect at once; the kind then takes no buy.
     GovernanceProposal freeze;
@@ -4192,7 +4331,7 @@ void cashTests(const std::string& vectors) {
     require(again->height() == height && again->cashKinds() == kinds && again->cashRoot() == root &&
                 again->cashLeaves({1, 1000}, 0, 100).size() == 4,
             "the cash state survives a reopen");
-    std::cout << "cash: series by vote, bank buys, a refresh and a redemption with real proofs, limits, freeze, reopen ok\n";
+    std::cout << "cash: series by vote, bank buys, a refresh and a redemption with real proofs, a copied proof, slots, speed limit, both freezes, full tree, reopen ok\n";
 }
 
 int main(int argc, char** argv) {

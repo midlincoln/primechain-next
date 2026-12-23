@@ -2280,6 +2280,21 @@ decided above, in `next/src/engine_cash.cpp`, with the hashes and tree in `next/
   validator keeps proofs for 1,000 blocks.
 - **For wallets:** a CASH submission (a buy, or a spend with its proof) and CASH_REQUEST / CASH_PAGE
   (the kinds with their roots, leaves 2,048 per page, whether a nullifier is spent).
+- **Review (2026-12-23), before step 4.** Found and fixed:
+  - A refused spend erased its proof even when a waiting spend used the same proof. Anyone could copy a
+    waiting proof, change the public values, and leave proposers unable to build a block. A refused
+    spend now removes only a proof it brought itself, and the block builder skips a spend whose proof
+    is missing.
+  - The payment of a buy was added without an overflow check.
+  - A refresh into a full tree was refused only after its notes were recorded as spent.
+  - Any address could fill the waiting list of buys; now only an active bank's operations address waits.
+  - Refused proofs, and spends met in catch-up, each left a small record in memory for good.
+  - A spend that is merely out of date counted as misbehaviour of the client, and a client's waiting
+    spends did not count towards its limit (parameter 15).
+- **Tests added with the review:** the slots, the speed limit, the automatic freeze, the full tree and the
+  overflow (`next_cash`); three validators with real proofs, where a proposal without its proof is
+  refused, one validator gets the proof only from the proposal, and one catches up without it
+  (`next_consensus_cash`). The two client-accounting fixes in the daemon have no test of their own.
 - **Not yet:** Plonky3's own verifier as the second check (step 4); the wallet's prover and commands
   (step 5); the presentation window and pro-rata payout of a frozen kind (before cash opens).
 - **Payee (decided, founder, 2026-12-23):** a redemption's payee is read as a `pchy2_` address, since the 20 bytes do not

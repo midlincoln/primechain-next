@@ -630,6 +630,8 @@ private:
     std::shared_ptr<CashCache> cash_cache_ = std::make_shared<CashCache>();
     struct { std::size_t leaves{0}, spends{0}, refreshes{0}; } cash_block_;  // the open block's use of the cash limits
     bool cash_trust_proofs_{false};                           // replaying certified blocks: proofs not needed (audit finding 3)
+    friend struct CashTestAccess;                             // next_tests.cpp: cases no honest proof can reach
+    bool checkCashBuyer(const Address& buyer, std::string& error) const;
     bool checkCashForm(const CashTx& tx, std::string& error) const;
     bool checkCashSpendState(const CashTx& tx, std::string& error) const;
     bool cashProofAccepted(const CashTx& tx, std::string& error) const;

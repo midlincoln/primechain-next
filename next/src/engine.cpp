@@ -1066,7 +1066,8 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
         if (!strict) {
             if (included_cash_.size() >= kMaxCashLeavesPerBlock + kCashSpendsPerBlock) break;
             const auto proof = c.kind == CashTxKind::Buy ? std::optional<Bytes>(Bytes{}) : cashProof(c.proof_hash);
-            const std::size_t size = encode(c).size() + (proof ? proof->size() : 0) + 16;
+            if (!proof) continue;  // never build a block around a spend whose proof is not here
+            const std::size_t size = encode(c).size() + proof->size() + 16;
             if (value_bytes + size > value_limit) break;
             if (!checkCashForm(c, reason) || !applyCash(c, reason)) continue;
             value_bytes += size;

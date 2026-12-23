@@ -2317,8 +2317,13 @@ bool Daemon::stale(const consensus::Message& m, const std::string& error) const 
                 return x.nonce <= e.nonce(x.signer);
             else if constexpr (std::is_same_v<T, PuzzleTx>)
                 return x.kind == PuzzleKind::Commit && x.nonce <= e.nonce(x.solver);
-            else if constexpr (std::is_same_v<T, CashSubmission>)
-                return x.tx.kind == CashTxKind::Buy && x.tx.nonce <= e.nonce(x.tx.buyer);
+            else if constexpr (std::is_same_v<T, CashSubmission>) {
+                if (x.tx.kind == CashTxKind::Buy && x.tx.nonce <= e.nonce(x.tx.buyer)) return true;
+                // The chain moved on, or the same spend came before: an honest wallet meets these.
+                for (const char* why : {"the kind is frozen", "among the last 100", "a note already spent", "already waiting", "the bank is not active"})
+                    if (error.find(why) != std::string::npos) return true;
+                return false;
+            }
             else
                 return false;
         },
@@ -2425,7 +2430,11 @@ void Daemon::processPublic() {
         switch (node_->submit(cm, now, out, error)) {
         case Node::Submitted::Accepted:
             ++ps_.accepted;
-            if (cit != clients_.end()) cit->second.pending.insert(q.hash);
+            if (cit != clients_.end()) {
+                // Cash waits without its proof, so mempoolHashes() names it by the transaction alone.
+                const auto* cash = std::get_if<CashSubmission>(&cm);
+                cit->second.pending.insert(cash ? sha3(primechain::next::encode(cash->tx)) : q.hash);
+            }
             relay(cm, q.hash, out);
             result(pc, q.hash, wire::ResultCode::Accepted, "");
             break;

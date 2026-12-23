@@ -153,6 +153,13 @@ bool Engine::checkCashForm(const CashTx& t, std::string& error) const {
     return true;
 }
 
+bool Engine::checkCashBuyer(const Address& buyer, std::string& error) const {
+    const auto role = bankRoleOf(banks_, buyer);
+    if (!role || role->second != BankRole::Operations) { error = "a buyer is a bank's operations address"; return false; }
+    if (!bankActive(banks_.banks.at(role->first))) { error = "the bank is not active"; return false; }
+    return true;
+}
+
 // The checks of a spend that need no proof (cheap, done first; memory audit finding 1).
 bool Engine::checkCashSpendState(const CashTx& t, std::string& error) const {
     const auto v = cash_kinds_.find(cashValueKind(t));
@@ -201,7 +208,7 @@ void Engine::addCashProof(const Bytes& proof) {
 void Engine::pruneCashProofs(const Block& sealed) {
     auto& c = *cash_cache_;
     for (const auto& t : sealed.cash)
-        if (t.kind != CashTxKind::Buy) c.included[t.proof_hash] = sealed.header.height;
+        if (t.kind != CashTxKind::Buy && c.proofs.count(t.proof_hash)) c.included[t.proof_hash] = sealed.header.height;  // absent in catch-up
     std::set<Hash256> waiting;
     for (const auto& t : pending_cash_)
         if (t.kind != CashTxKind::Buy) waiting.insert(t.proof_hash);
@@ -235,6 +242,8 @@ bool Engine::submitCash(const CashTx& t, const Bytes& proof, std::string& error)
         const auto k = cash_kinds_.find({t.series, t.denomination});
         if (k == cash_kinds_.end()) { error = "no such cash kind"; return false; }
         if (k->second.frozen) { error = "the kind is frozen"; return false; }
+        // Checked here too, so that addresses that can never buy do not fill the waiting list.
+        if (!checkCashBuyer(t.buyer, error)) return false;
         if (t.nonce <= nonce(t.buyer)) { error = "nonce already used"; return false; }
         if (arrested(t.buyer)) { error = arrestText(t.buyer); return false; }
         if (!admitWaiting(kWaitCash, t.buyer, t.nonce, encode(t), error)) return false;
@@ -263,9 +272,15 @@ bool Engine::submitCash(const CashTx& t, const Bytes& proof, std::string& error)
         if (b.tokens < 1.0) { error = "busy: cash proofs are being checked at the most allowed; try again in a second"; return false; }
         b.tokens -= 1.0;
     }
+    // A refused spend takes out only a proof it brought itself: the same proof may belong to a waiting or
+    // included spend (anyone can copy a proof and change the public values).
+    const bool known = cash_cache_->proofs.count(t.proof_hash) > 0;
     addCashProof(proof);
     if (!cashProofAccepted(t, error)) {
-        cash_cache_->proofs.erase(t.proof_hash);
+        if (!known) {
+            cash_cache_->proofs.erase(t.proof_hash);
+            cash_cache_->seen.erase(t.proof_hash);
+        }
         return false;
     }
     pending_cash_.push_back(t);
@@ -369,14 +384,16 @@ bool Engine::applyCash(const CashTx& t, std::string& error) {
         CashKindState& k = it->second;
         if (k.frozen) { error = "the kind is frozen"; return false; }
         if (cash_block_.leaves + t.leaves.size() > kMaxCashLeavesPerBlock) { error = "the block holds the most bought notes (8)"; return false; }
-        const auto role = bankRoleOf(banks_, t.buyer);
-        if (!role || role->second != BankRole::Operations) { error = "a buyer is a bank's operations address"; return false; }
-        if (!bankActive(banks_.banks.at(role->first))) { error = "the bank is not active"; return false; }
+        if (!checkCashBuyer(t.buyer, error)) return false;
         if (arrested(t.buyer)) { error = arrestText(t.buyer); return false; }
         if (t.nonce != nonce(t.buyer) + 1) { error = "nonce out of order"; return false; }
         if (k.tree.size + t.leaves.size() > cash::kTreeCapacity) { error = "the kind's tree is full"; return false; }
         Amount paid;
-        for (const auto& m : t.money) paid = *paid.add(m.amount);
+        for (const auto& m : t.money) {
+            const auto sum = paid.add(m.amount);
+            if (!sum) { error = "the payment overflows"; return false; }
+            paid = *sum;
+        }
         const auto due = Amount(t.leaves.size()).mul(t.denomination);
         if (!due || paid != *due) { error = "the payment is not the notes' value"; return false; }
         const auto kind_after = cashOutstanding(&id), all_after = cashOutstanding(nullptr);
@@ -434,7 +451,9 @@ bool Engine::applyCash(const CashTx& t, std::string& error) {
         const u128 limit = std::max<u128>(share, parameter(Param::CashRedeemMin));
         if (v.window_redeemed >= limit) { error = "the kind's redemptions in this window are at the speed limit"; return false; }
     }
+    if (!redeem && v.tree.size >= cash::kTreeCapacity) { error = "the kind's tree is full"; return false; }
     if (!cash_trust_proofs_ && !cashProofAccepted(t, error)) return false;
+    // Every check is done: nothing below may refuse, since the state changes from here on.
     ++cash_block_.spends;
     if (!redeem) ++cash_block_.refreshes;
     // Proof of forgery: more notes spent than ever made. The kind freezes in this block; the spend does nothing else.
@@ -456,7 +475,6 @@ bool Engine::applyCash(const CashTx& t, std::string& error) {
         payFromVault(v, vid, *cashPayee(t.public_values), Amount(vid.second), item);
         ++v.window_redeemed;
     } else {
-        if (v.tree.size >= cash::kTreeCapacity) { error = "the kind's tree is full"; return false; }
         addCashLeaf(v, vid, slice(t.public_values, stark::kPubOut));
     }
     return true;

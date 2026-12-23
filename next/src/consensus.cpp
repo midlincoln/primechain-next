@@ -399,6 +399,9 @@ bool Node::valid(const Value& value) {
         std::size_t spends = 0;
         for (const auto& c : value.contents.cash) spends += c.kind != CashTxKind::Buy ? 1 : 0;
         if (spends != value.contents.cash_proofs.size()) return false;
+        std::size_t at = 0;  // and each must be the one its spend names (the wire checks this too)
+        for (const auto& c : value.contents.cash)
+            if (c.kind != CashTxKind::Buy && sha3(value.contents.cash_proofs[at++]) != c.proof_hash) return false;
     }
     const Hash256 h = valueHash(value);
     if (const auto it = valid_cache_.find(h); it != valid_cache_.end()) return it->second;

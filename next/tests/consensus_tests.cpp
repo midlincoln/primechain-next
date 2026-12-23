@@ -1477,6 +1477,207 @@ void ringsCrashTest() {
 
 }  // namespace
 
+// Cash step 3 across three validators, with the real proofs of the vectors (the same notes as
+// next_tests cash): the proofs travel beside the block, a proposal without them is refused, a validator
+// that never saw the spend gets its proof with the proposal, and one that was down catches up without it.
+void cashTest(const std::string& vectors) {
+    Options o;
+    o.mldsa = false;
+    o.persistent = true;
+    o.policy.governance_notice = 3;
+    o.policy.epoch_length = 100000;
+    o.policy.snapshot_interval = 7;
+    o.policy.parameters[static_cast<std::uint32_t>(Param::BankMinCapital)] = 3000;
+    o.policy.parameters[static_cast<std::uint32_t>(Param::BankWaiting)] = 1;
+    o.policy.parameters[static_cast<std::uint32_t>(Param::CashKindLimit)] = 3000;
+    o.policy.parameters[static_cast<std::uint32_t>(Param::CashTotalLimit)] = 5000;
+    Harness net(o);
+    const std::string network = o.policy.network_id;
+    const Key D = newKey(), O = newKey();
+    auto top = [&]() -> const Engine& { return net.reference()->engine(); };
+    auto all = [&](auto pred) {
+        for (const auto& n : net.nodes)
+            if (n && !pred(n->engine())) return false;
+        return true;
+    };
+    auto run = [&](auto done, const std::string& what) { require(net.runUntil(done, 10'000'000), what); };
+    auto toAll = [&](const Message& m) { net.gossip.push_back({m, 30}); };
+
+    // A bank whose operations address holds the coins for the notes.
+    Integer a;
+    run([&] {
+        for (std::uint64_t p = 5; p <= top().chainFrontier().get_ui(); p = nextPrime(p))
+            if (!(top().balance(net.miner.address, p) < Amount(9300))) { a = Integer(p); return true; }
+        return false;
+    }, "the miner earns the coins");
+    {
+        Transfer t;
+        t.network_id = network;
+        t.sender = net.miner.address;
+        t.inputs = {{a, Amount(6201)}};
+        t.outputs = {{a, Amount(6200), O.address}};
+        t.fee_asset = a;
+        t.fee = Amount(1);
+        t.nonce = top().nonce(net.miner.address) + 1;
+        if (!top().hasKey(net.miner.address)) t.public_key = net.miner.pair.public_key;
+        t.signature = sign(net.miner, transferSigningPayload(t));
+        toAll(t);
+    }
+    run([&] { return all([&](const Engine& e) { return e.balance(O.address, a) == Amount(6200); }); }, "the operations address is paid");
+    {
+        BankTx b;
+        b.network_id = network;
+        b.kind = BankKind::Found;
+        b.signer = net.miner.address;
+        b.fee_asset = a;
+        b.fee = Amount(1);
+        b.nonce = top().nonce(net.miner.address) + 1;
+        b.name = "Cash Consensus Bank";
+        b.founders = {{net.miner.address, Amount(3000)}};
+        b.roles = {{BankRole::Deposit, D.address}, {BankRole::Operations, O.address}};
+        const std::vector<const Key*> keys{&net.miner, &D, &O};
+        for (const auto& who : bankFoundCosigners(b)) {
+            BankSignature s;
+            s.address = who;
+            for (const Key* k : keys)
+                if (k->address == who && !top().hasKey(who)) s.key = k->pair.public_key;
+            b.cosigners.push_back(s);
+        }
+        const Bytes payload = bankSigningPayload(b);
+        b.signature = sign(net.miner, payload);
+        for (auto& s : b.cosigners)
+            for (const Key* k : keys)
+                if (k->address == s.address) s.signature = sign(*k, payload);
+        toAll(b);
+    }
+    run([&] { return all([](const Engine& e) { return e.banks().banks.size() == 1 && bankActive(e.banks().banks.begin()->second); }); },
+        "the bank is active");
+
+    std::uint64_t sequence = 0;
+    auto open = [&](std::uint32_t series, CashRole role, std::uint32_t denomination) {
+        GovernanceProposal p;
+        p.network_id = network;
+        p.kind = GovernanceKind::CashSeriesOpen;
+        p.cash_series = {series, role, {denomination}};
+        p.expiry_height = top().height() + 60;
+        p.sequence = ++sequence;
+        p.validator_set_digest = top().validatorSetDigest();
+        for (std::size_t v : {0, 1}) toAll(governanceTx(net.vals[v].consensus, p, GovernanceTxKind::Vote));
+        run([&] { return all([&](const Engine& e) { return e.cashSeries().size() == series; }); }, "series " + std::to_string(series) + " opens");
+    };
+    open(1, CashRole::Value, 1000);
+    open(2, CashRole::Stamp, 10);
+
+    const cash::Felt number = cash::networkNumber(network);
+    const CashKindId vid{1, 1000}, sid{2, 10};
+    auto buy = [&](const CashKindId& id, std::vector<cash::Digest> leaves) {
+        CashSubmission s;
+        CashTx& t = s.tx;
+        t.network_id = network;
+        t.kind = CashTxKind::Buy;
+        t.buyer = O.address;
+        t.series = id.first;
+        t.denomination = id.second;
+        t.money = {{a, Amount(std::uint64_t(id.second) * leaves.size())}};
+        t.leaves = std::move(leaves);
+        t.fee_asset = a;
+        t.fee = Amount(1);
+        t.nonce = top().nonce(O.address) + 1;
+        if (!top().hasKey(O.address)) t.public_key = O.pair.public_key;
+        t.signature = sign(O, cashSigningPayload(t));
+        toAll(s);
+        run([&] { return all([&](const Engine& e) { return e.cashKinds().at(id).tree.size == t.leaves.size(); }); }, "the notes are bought");
+    };
+    std::vector<cash::Digest> values, stamps;
+    for (std::uint32_t i = 0; i < 3; ++i) values.push_back(cash::noteCommitment({i + 1, 21, 22, 23}, {i + 101, 31, 32, 33}, 1000, 1, number));
+    for (std::uint32_t j = 0; j < 2; ++j) stamps.push_back(cash::noteCommitment({j + 51, 41, 42, 43}, {j + 151, 61, 62, 63}, 10, 2, number));
+    buy(vid, values);
+    buy(sid, stamps);
+    net.requireConsistent("cash bought");
+
+    auto spend = [&](const std::string& name, CashTxKind kind) {
+        std::ifstream f(vectors + "/" + name + ".proof", std::ios::binary);
+        CashSubmission s;
+        s.proof = Bytes(std::istreambuf_iterator<char>(f), {});
+        require(!s.proof.empty(), "vector " + name + " is missing");
+        std::ifstream v(vectors + "/" + name + ".public");
+        s.tx.network_id = network;
+        s.tx.kind = kind;
+        for (auto& x : s.tx.public_values) v >> x;
+        s.tx.proof_hash = sha3(s.proof);
+        return s;
+    };
+    const CashSubmission refresh = spend("chain_refresh", CashTxKind::Refresh), redeem = spend("chain_redeem", CashTxKind::Redeem);
+    auto spends = [](const Proposal& p) {
+        return p.value.kind == Value::Kind::Prime &&
+               std::any_of(p.value.contents.cash.begin(), p.value.contents.cash.end(), [](const CashTx& c) { return c.kind != CashTxKind::Buy; });
+    };
+
+    // 1. The first proposer of the refresh sends its proposal without the proof: same value hash, valid
+    // signature. The others refuse it, and the refresh is decided in a later round, with its proof.
+    std::optional<std::pair<InstanceId, std::uint64_t>> bad;
+    std::size_t stripped = 0;
+    bool resending = false;
+    net.filter = [&](std::uint32_t from, std::uint32_t to, const Message& m) {
+        const auto* p = std::get_if<Proposal>(&m);
+        if (resending || !p || !spends(*p)) return true;
+        if (!bad) bad = {p->id, p->round};
+        if (*bad != std::pair<InstanceId, std::uint64_t>{p->id, p->round}) return true;
+        Proposal without = *p;
+        without.value.contents.cash_proofs.clear();
+        resending = true;
+        net.send(from, to, without);
+        resending = false;
+        ++stripped;
+        return false;
+    };
+    toAll(refresh);
+    run([&] { return all([&](const Engine& e) { return e.cashKinds().at(vid).spent == 1; }); }, "the refresh is decided");
+    net.filter = nullptr;
+    require(stripped >= 2, "a proposal went out without its proof");
+    {
+        const auto& decided = net.reference()->decisions();
+        const auto it = decided.find(bad->first);
+        require(it != decided.end() && it->second.certificate.round > bad->second, "the proposal without its proof was not decided");
+        bool found = false;
+        for (const auto& [id, d] : decided)
+            if (d.value.kind == Value::Kind::Prime && !d.value.contents.cash.empty() && d.value.contents.cash[0].kind == CashTxKind::Refresh) {
+                found = true;
+                require(d.value.contents.cash_proofs.empty() && valueHash(d.value) == d.certificate.value,
+                        "the logged decision keeps no proof and still hashes to its certificate");
+            }
+        require(found, "the refresh is in the log");
+    }
+    net.requireConsistent("cash refresh");
+
+    // 2. Validator 2 goes down; the redemption reaches only validator 0. Validator 1 has it from the
+    // proposal. Validator 2 comes back, and applies the decided block without ever seeing the proof.
+    net.crash(2);
+    net.filter = [&](std::uint32_t, std::uint32_t to, const Message& m) { return !std::holds_alternative<CashSubmission>(m) || to == 0; };
+    toAll(redeem);
+    run([&] { return all([&](const Engine& e) { return e.cashKinds().at(vid).spent == 2; }); }, "the redemption is decided by two");
+    require(net.nodes[1]->engine().cashProof(redeem.tx.proof_hash).has_value(), "validator 1 got the proof with the proposal");
+    net.gossip.clear();
+    const std::uint64_t target = top().height() + 2;
+    run([&] { return net.reached(target); }, "blocks go on");
+    net.restart(2);
+    run([&] { return net.reached(target + 2) && net.nodes[2]->engine().height() >= target; }, "validator 2 catches up");
+    net.filter = nullptr;
+    require(!net.nodes[2]->engine().cashProof(redeem.tx.proof_hash), "validator 2 never had the proof");
+    require(all([&](const Engine& e) {
+                return e.cashKinds().at(vid).spent == 2 && e.cashKinds().at(vid).tree.size == 4 &&
+                       e.balance(*cashPayee(redeem.tx.public_values), a) == Amount(1000) && e.mainBalance(cashVaultAddress(1, 1000)) == Amount(2000);
+            }), "every validator has the redemption");
+    net.requireRingsIdentical("cash");  // identical engines and block files
+
+    // 3. Every validator restarts from its store and goes on.
+    for (std::size_t i = 0; i < 3; ++i) { net.crash(i); net.restart(i); }
+    const std::uint64_t later = net.minHeight() + 3;
+    run([&] { return net.reached(later); }, "blocks go on after the restarts");
+    net.requireConsistent("cash restarted");
+    std::cout << "  cash: " << stripped << " proposals without a proof refused; decided, caught up and restarted at height " << net.minHeight() << "\n";
+}
+
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     const std::uint64_t arg = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 0;
@@ -1491,6 +1692,7 @@ int main(int argc, char** argv) {
         else if (mode == "retention") retentionTest();
         else if (mode == "header") headerTest();
         else if (mode == "fuzz") fuzzTest(arg ? arg : 20);
+        else if (mode == "cash") cashTest(argc > 2 ? argv[2] : "experiments/stark_cash/vectors");
         else if (mode == "rings") ringsTest();  // B3.6
         else if (mode == "rings_crash") ringsCrashTest();
         else if (mode == "rings_partition") partitionTest(true);
@@ -1498,7 +1700,7 @@ int main(int argc, char** argv) {
         else if (mode == "rings_fuzz") fuzzTest(arg ? arg : 4, true);
         else {
             std::cerr << "usage: primechain-next-consensus-tests chain|crash|g2|partition|byzantine4|byzantine3|"
-                         "governance|retention|header|fuzz [n]|rings|rings_crash|rings_partition|rings_byzantine|rings_fuzz [n]\n";
+                         "governance|retention|header|fuzz [n]|cash [vectors]|rings|rings_crash|rings_partition|rings_byzantine|rings_fuzz [n]\n";
             return 2;
         }
     } catch (const std::exception& e) {

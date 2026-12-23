@@ -200,6 +200,9 @@ foreach(mode chain crash g2 partition byzantine4 byzantine3 governance retention
     add_test(NAME next_consensus_${mode} COMMAND primechain-next-consensus-tests ${mode})
     set_tests_properties(next_consensus_${mode} PROPERTIES TIMEOUT 1800)
 endforeach()
+add_test(NAME next_consensus_cash COMMAND primechain-next-consensus-tests cash
+         ${CMAKE_CURRENT_SOURCE_DIR}/experiments/stark_cash/vectors)  # cash step 3
+set_tests_properties(next_consensus_cash PROPERTIES TIMEOUT 900)
 foreach(mode rings rings_crash rings_partition rings_byzantine rings_fuzz)  # B3.6
     add_test(NAME next_consensus_${mode} COMMAND primechain-next-consensus-tests ${mode})
     set_tests_properties(next_consensus_${mode} PROPERTIES TIMEOUT 1800)
