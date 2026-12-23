@@ -36,13 +36,35 @@ to 4,000 lines, plus tests. The proving side stays in Rust, in the wallet.
 
 From `uni-stark/src/verifier.rs` (`verify_with_preprocessed`) and `transcript.rs`.
 
+### The spend statement (final layout, 2026-12-23)
+
+A note of a kind (denomination d, series s) on network n is its key k (4 field elements) and
+its randomness r (4 field elements). With H the first 8 lanes of Poseidon2 on 16 lanes:
+
+- **Commitment** (the leaf): H(k, r, d, s, n, 2, 0, 0, 0, 0).
+- **Nullifier:** H(k, 1, d, s, n, 0, ..., 0). The kind is inside, so the same key used in two
+  kinds gives unrelated nullifiers. Nobody who sees the commitment can compute the nullifier
+  without k.
+- **Tree:** depth 32; a node is H(left, right) with the 8 lanes of each child.
+- **Public values,** 46 in order: value root (8), stamp root (8), value nullifier (8), stamp
+  nullifier (8), out (8), value denomination, value series, stamp denomination, stamp series,
+  network, mode.
+- **Mode 0, refresh:** out is the new note's commitment, of the value note's kind.
+- **Mode 1, redeem:** out is the payee: a 20-byte address cut into 8 pieces of 20 bits, first
+  byte first, each piece a field element. The new note's rows are not checked; the payee is
+  bound because every public value enters the transcript before the first challenge. A test
+  checks that a redemption with another payee, or presented as a refresh, is refused.
+- The stamp may be of another series than the value note; both must be on the same network.
+- How the network id maps to n, and series and denominations to numbers, is protocol work (the
+  cash transactions), not part of the circuit.
+
 ### Fixed by the circuit and the configuration
 
 - Field F = BabyBear (p = 15·2^27 + 1); challenge field EF = F[x]/(x^4 − 11), degree 4.
 - Hiding on (`HidingFriPcs`, 4 random codewords). Trace degree 2^7 = 128 rows before hiding;
   `degree_bits` in the proof is one more (hiding doubles the committed domain), and must equal
   the constant. A proof with any other value is refused before anything else.
-- Main width 299, preprocessed width 8, 44 public values, no periodic columns. The main trace
+- Main width 299, preprocessed width 8, 46 public values, no periodic columns. The main trace
   is opened at ζ and at the next point (gζ, g the generator of the 128-row domain); the
   preprocessed trace at ζ only.
 - The number of quotient chunks follows from the largest constraint degree (3) and hiding; our
@@ -62,7 +84,7 @@ From `uni-stark/src/verifier.rs` (`verify_with_preprocessed`) and `transcript.rs
    none at gζ, each quotient chunk has 4 base coordinates, the randomization opening has 4, and
    the number of chunks is the constant.
 3. The randomization commitment and its opening are present (hiding is on).
-4. Exactly 44 public values. The out-of-domain proof-of-work witness is zero when that
+4. Exactly 46 public values, each below p, and the mode 0 or 1. The out-of-domain proof-of-work witness is zero when that
    proof of work is off (it is off in our configuration).
 
 ### Transcript order (the Fiat–Shamir part)
@@ -72,7 +94,7 @@ The order is part of the protocol; a value left out of it is the "Frozen Heart" 
 1. Our label, then Plonky3's domain separator (exact bytes: part 2).
 2. Observe the trace commitment.
 3. Observe the preprocessed commitment.
-4. Observe the 44 public values. They are absorbed before the first challenge, so a proof
+4. Observe the 46 public values. They are absorbed before the first challenge, so a proof
    cannot be moved to other public values (confirmed by the attack tests).
 5. Draw α in EF.
 6. Observe the quotient commitment, then the randomization commitment.
@@ -94,14 +116,14 @@ count as a spend. A new circuit or new parameters get a new version in the label
 3. Evaluate every constraint of the spend circuit at the opened values, in the same order as
    the circuit, folding with α: acc = acc·α + c for each constraint c. The constraints are our
    own code, written from the circuit, not generated from Plonky3; their order must match the
-   circuit's evaluation order exactly. The measured circuit has 387 constraints, in this order:
+   circuit's evaluation order exactly. The circuit has 388 constraints, in this order:
    - the Poseidon2 permutation of the row's 16 inputs: the external linear layer first; then
      per full round 16 S-box constraints (helper column = x³, x = state + round constant) and 16
      constraints that the layer's output equals the round's columns; per partial round one
      S-box constraint and one for the stored output; 4 + 13 + 4 rounds;
-   - the path bit is 0 or 1;
+   - the path bit is 0 or 1; the mode is 0 or 1;
    - the nullifier rows, the commitment rows, the new note, the path links and the two roots,
-     each multiplied by its selector column (`experiments/stark_cash/ref_verify.py`,
+     each multiplied by its selector column, and the new note's rows also by (1 − mode) (`experiments/stark_cash/ref_verify.py`,
      `constraints`, follows the circuit line by line).
    A selector multiplies the constraint (degree goes up by one); the trace columns, selectors
    and public values are the opened values, and public values are taken into EF as constants.
@@ -136,7 +158,7 @@ The transcript is a hash chain over bytes with Keccak-256 (the original Keccak p
   x·2^32 mod p, not of x itself. An extension element is its 4 coordinates in order.
 - A **commitment** (a Merkle root of Keccak-f digests, cap of one root) is 32 bytes: 4 words of
   64 bits, each little-endian. In the proof file each word is a postcard varint.
-- **Public values**: the 44 field elements in order, as above.
+- **Public values**: the 46 field elements in order, as above.
 - Labels of the steps are **not** absorbed; the order of steps is fixed by the pattern hash in
   the seed, and our verifier simply performs the steps in that order.
 
@@ -174,13 +196,13 @@ test checks it against Plonky3.
 
 | Keccak call | Input |
 |---|---|
-| 1 | label (29) + seed (268) + trace commitment (32) + preprocessed commitment (32) + public values (176): 537 bytes. α is drawn from its digest. |
+| 1 | label (29) + seed (268) + trace commitment (32) + preprocessed commitment (32) + public values (184): 545 bytes. α is drawn from its digest. |
 | 2 | previous digest (32) + quotient commitment (32) + randomization commitment (32): 96 bytes. ζ is drawn from its digest. |
 | 3 to 19 | the opening argument (part 3) |
 
-The preprocessed commitment of the measured circuit is
-`e607530d84fdf4e9c0b04e4e7cda715ef7238fcf0330493a57de73844c8965c8`; it changes with the
-circuit's final layout and is then fixed in our code.
+The preprocessed commitment (the verifier key) is made from the published seed (part 1) and is
+fixed in our code; as words, `0xe70309f6b0957021, 0x8e7121bed39d9e3b, 0x03289cc91e7d89f2,
+0xdb0a4eec8185138f`. It changes only if the selectors change.
 
 ## Part 3: the opening argument (hiding FRI)
 
@@ -369,7 +391,7 @@ columns against it.
 
 1. Each part against the recorded run: Keccak and the field first, then the transcript (the
    challenges α, ζ, the FRI challenges and the 50 query indices), the 12 Merkle trees, the 50
-   folds, the 387 constraints.
+   folds, the 388 constraints.
 2. The honest proof is accepted; Plonky3 and the Python reference verifier accept it too.
 3. Refused by ours, by Plonky3's and by the reference verifier: the forged proof (a note not in
    the tree), other public values, another label, and a flipped bit at many positions of the

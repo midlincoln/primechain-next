@@ -28,8 +28,8 @@ tampers with the proof and the public values and checks it refuses; with a secon
 recorded by the circuit program with `GOLDEN_FORGED=forged.json`, it also checks that a proof
 made for a note that is not in the tree is refused (only the spend rules catch it).
 
-`vectors/` holds a proof and its public values from the Rust prover, honest and forged (a note
-not in the tree), for the C++ verifier's tests (`ctest -R next_stark`). Remake them with the
+`vectors/` holds proofs and their public values from the Rust prover: a refresh, a redemption
+(`MODE=1`) and a forged refresh (a note not in the tree), for the C++ verifier's tests (`ctest -R next_stark`). Remake them with the
 circuit program (`GOLDEN`, `GOLDEN_FORGED`) when the circuit changes; the verifier key is the
 same on every run, as the setup uses a published seed.
 

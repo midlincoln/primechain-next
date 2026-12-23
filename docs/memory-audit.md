@@ -297,3 +297,66 @@ The journals are 1.3-3.1 GB. Before opening: a disk check in the health log with
 
 **Still open from earlier revisits:** notes, deposits and the ring registry in the light state (written in full
 every block); not a problem at drill sizes.
+
+## Revisit before cash (2026-12-23)
+
+For the STARK cash pool as decided (monetary-layer.md, "Wiring cash into the protocol"). Nothing is built;
+these are the bounds the design must keep. Measured: a spend proof is 149 to 153 KB; our verifier takes
+about 34 ms on val1 and Plonky3's 24 to 41 ms (one core, the validator running beside it).
+
+**Per spend.** Each spend (refresh or redemption) carries one proof and spends two notes, the value note
+and its stamp: two nullifiers. A refresh also adds one leaf.
+
+| | Size | Kept |
+|---|---|---|
+| proof | ~150 KB | 1,000 blocks, then pruned |
+| nullifier, two per spend | 32 B each, ~100 B with the index | for ever (notes never expire) |
+| leaf, one per refresh or bought note | 32 B | for ever (wallets fetch all leaves) |
+| per kind: frontier, last 100 roots, counts | ~4 KB | for ever, a handful of kinds |
+
+**Worst case: every block full** (2 spends per block, the decided cap).
+
+| Pace | Proofs on disk (1,000 blocks) | Kept for ever, per day |
+|---|---|---|
+| testnet 5, ~4,300 blocks an hour (~103,000 a day) | ~300 MB | ~48 MB (nullifiers 41 MB, leaves 7 MB) |
+| the CPU limit, ~120,000 blocks a day | ~300 MB | ~56 MB |
+
+This corrects the "about 15 MB a day" first written in monetary-layer.md, which counted one nullifier per
+spend instead of two and left out the index. Against the chain's own ~220 MB a day at the CPU limit it adds a
+quarter; against val2's
+15 GB free, the 300 MB of proofs is the part to watch.
+
+**CPU.** Both verifiers on every spend: ~70 ms. At 2 spends per block and the CPU limit of ~85 blocks a
+minute, about 12 s of every minute, a fifth of the one core, on top of today's load. A spend is checked once
+when it arrives and the result kept by its hash, so that proposing and checking a block does not verify it
+again.
+
+**Findings (to build in, not after):**
+
+1. **Spam proofs cost CPU, not money.** A spend has no sender, so today's admission rules (16 per sender, a
+   balance check) do not apply. A junk proof is refused, but only after up to 70 ms of work, and the public
+   port allows 50 frames a second per client: one client could keep three cores busy. So: cheap checks first
+   (the proof's shape while reading, the kind not frozen, the roots among the last 100, the nullifiers
+   unseen), then the verifiers, with a fixed budget of verifications per second for all clients together
+   (proposed 4, about a quarter of the core) and a client whose proof fails backed off like any other
+   violation. A valid spend always costs its sender a stamp, so only failures need this budget.
+2. **Waiting spends need their own bound:** at most 64 valid spends waiting (~10 MB), first come first
+   served, and one waiting spend per nullifier (a second with the same nullifier is refused at once).
+3. **Pruning proofs needs a block format that allows it.** Signature pruning (D15) is written down but not
+   built. A block's transactions root must commit to the hash of each proof, not to the proof, and the proof
+   travels beside the block and is kept for 1,000 blocks. A validator catching up from a checkpoint older
+   than that relies on the checkpoint's certificates for the spends in between, as it does now for the
+   blocks themselves.
+4. **Nullifiers must stay out of the light state,** which is written in full every block (an open item from
+   the earlier revisits): they go in the state store's own table, looked up, never loaded whole. The per-kind
+   frontier and roots are small and can stay in the light state.
+5. **Leaves for wallets:** served in ranges, 32 B each, so the 1 MB reply buffer per connection holds about
+   32,000 leaves; a wallet asks for range after range. No new bound needed.
+6. **Frames:** a spend of ~150 KB fits the public message limit (parameter MessageBytes, 256 KB). Two spends
+   add ~300 KB to a proposal, far under ValidatorMessageBytes (16 MB).
+
+**Agreed (founder, 2026-12-23):** findings 1 to 3 as proposed: a budget of 4 verifications a second for all
+clients together, at most 64 valid spends waiting, and proofs that travel beside the block, committed by hash.
+
+**Before opening cash on a testnet:** the disk check with an alert below 5 GB (from the revisit before the
+public testnet), and the four findings above built.

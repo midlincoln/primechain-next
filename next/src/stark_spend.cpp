@@ -103,15 +103,15 @@ Digest compress(const Digest& a, const Digest& b) {
 
 // ---------------------------------------------------------------- the circuit and its configuration
 constexpr unsigned kTraceWidth = 299, kPreWidth = 8, kChunks = 8, kQueries = 50, kRounds = 8;
-constexpr unsigned kLogHeight = 10, kQueryPowBits = 16, kNumConstraintsExpected = 387;
+constexpr unsigned kLogHeight = 10, kQueryPowBits = 16, kNumConstraintsExpected = 388;
 const std::vector<std::uint8_t> kLabel = [] {
     const std::string s = "primechain-next/cash-spend/v1";
     return std::vector<std::uint8_t>(s.begin(), s.end());
 }();
 // Pattern hashes of the three transcript seeds: constants of this circuit's shape (spec part 2).
-constexpr std::uint8_t kPatternStark[32] = {0x8b, 0x52, 0xb6, 0x24, 0xe7, 0x85, 0x4b, 0x7c, 0x44, 0xb3, 0x4d,
-    0x5f, 0x06, 0xbc, 0x40, 0x22, 0xfc, 0xfc, 0x23, 0xfa, 0x34, 0x2a, 0xe8, 0x6b, 0x4c, 0xcd, 0x67, 0x7f, 0x46,
-    0xa2, 0xc9, 0xb8};
+constexpr std::uint8_t kPatternStark[32] = {0xa6, 0x4d, 0xe0, 0xbb, 0x94, 0x3f, 0xc9, 0x6b, 0xf9, 0x26, 0x39,
+    0x37, 0xaf, 0x55, 0x05, 0xea, 0xce, 0x75, 0xb4, 0x2d, 0xc6, 0xa1, 0x64, 0x1f, 0xf9, 0x1b, 0xd0, 0xab, 0x89,
+    0x9f, 0xfb, 0x1e};
 constexpr std::uint8_t kPatternPcs[32] = {0x66, 0x5e, 0xdf, 0x46, 0x6f, 0x49, 0xc7, 0xb0, 0x44, 0x61, 0x2a,
     0x11, 0xf3, 0x5e, 0x6c, 0x78, 0xb1, 0x12, 0x1f, 0x2b, 0x63, 0x8e, 0x8e, 0xc6, 0x08, 0x99, 0xf9, 0x23, 0xe7,
     0x3c, 0xc8, 0xc9};
@@ -472,26 +472,37 @@ void spendConstraints(Folder& f, const std::vector<E>& loc, const std::vector<E>
     const E bit = loc[298], nbit = nxt[298];
     enum { NFV, CMV, LINK, ROOTV, NFS, CMS, ROOTS, OUT };
     auto pub = [&](unsigned k) { return base(pv[k]); };
-    auto when = [&](int s, const E& x) { f.add(sel[s] * x); };
+    auto when = [&](const E& c, const E& x) { f.add(c * x); };
     f.add(bit * (kOne - bit));
-    for (auto [s, off] : {std::pair{NFV, 16u}, std::pair{NFS, 24u}}) {  // nullifier = hash(key, tag 1)
-        for (unsigned k = 0; k < 8; ++k) when(s, out[k] - pub(off + k));
-        when(s, loc[4] - base(1));
-        for (unsigned k = 5; k < 16; ++k) when(s, loc[k]);
-        for (unsigned k = 0; k < 4; ++k) when(s, nxt[k] - loc[k]);  // same key as the note
+    const E mode = pub(kPubMode), refresh = kOne - mode;  // 0 refresh, 1 redeem
+    f.add(mode * refresh);
+    struct NoteRows { int nf, cm; unsigned nf_pub, den, ser; };
+    for (const NoteRows& n : {NoteRows{NFV, CMV, 16, kPubValueDenom, kPubValueSeries},
+                              NoteRows{NFS, CMS, 24, kPubStampDenom, kPubStampSeries}}) {
+        const E& c = sel[n.nf];  // nullifier = hash(key, tag 1, denomination, series, network)
+        for (unsigned k = 0; k < 8; ++k) when(c, out[k] - pub(n.nf_pub + k));
+        when(c, loc[4] - base(1));
+        when(c, loc[5] - pub(n.den));
+        when(c, loc[6] - pub(n.ser));
+        when(c, loc[7] - pub(kPubNetwork));
+        for (unsigned k = 8; k < 16; ++k) when(c, loc[k]);
+        for (unsigned k = 0; k < 4; ++k) when(c, nxt[k] - loc[k]);  // same key as the note in the next row
     }
-    for (auto [s, den] : {std::pair{CMV, 40u}, std::pair{CMS, 41u}, std::pair{OUT, 40u}}) {  // commitments
-        when(s, loc[8] - pub(den));
-        when(s, loc[9] - pub(42));
-        when(s, loc[10] - pub(43));
-        when(s, loc[11] - base(2));
-        for (unsigned k = 12; k < 16; ++k) when(s, loc[k]);
+    struct CmRow { int s; unsigned den, ser; bool gated; };
+    for (const CmRow& r : {CmRow{CMV, kPubValueDenom, kPubValueSeries, false}, CmRow{CMS, kPubStampDenom, kPubStampSeries, false},
+                           CmRow{OUT, kPubValueDenom, kPubValueSeries, true}}) {
+        const E c = r.gated ? sel[r.s] * refresh : sel[r.s];  // commitment = hash(key, randomness, kind, network, tag 2)
+        when(c, loc[8] - pub(r.den));
+        when(c, loc[9] - pub(r.ser));
+        when(c, loc[10] - pub(kPubNetwork));
+        when(c, loc[11] - base(2));
+        for (unsigned k = 12; k < 16; ++k) when(c, loc[k]);
     }
-    for (unsigned k = 0; k < 8; ++k) when(OUT, out[k] - pub(32 + k));
+    for (unsigned k = 0; k < 8; ++k) when(sel[OUT] * refresh, out[k] - pub(32 + k));  // the new note, when refreshing
     for (unsigned k = 0; k < 8; ++k)  // the path: this hash is the next row's left or right input
-        when(LINK, (kOne - nbit) * (nxt[k] - out[k]) + nbit * (nxt[8 + k] - out[k]));
-    for (unsigned k = 0; k < 8; ++k) when(ROOTV, out[k] - pub(k));
-    for (unsigned k = 0; k < 8; ++k) when(ROOTS, out[k] - pub(8 + k));
+        when(sel[LINK], (kOne - nbit) * (nxt[k] - out[k]) + nbit * (nxt[8 + k] - out[k]));
+    for (unsigned k = 0; k < 8; ++k) when(sel[ROOTV], out[k] - pub(k));
+    for (unsigned k = 0; k < 8; ++k) when(sel[ROOTS], out[k] - pub(8 + k));
 }
 
 E vanishing(const E& x, u32 shift) { return epow(x * inv(shift), 128) - kOne; }  // of shift * <w_7>
@@ -524,6 +535,7 @@ bool constraintCheck(const Proof& pr, const std::array<u32, kSpendPublicValues>&
 VerifyResult verifyOrThrow(const std::vector<std::uint8_t>& bytes, const std::array<u32, kSpendPublicValues>& pv) {
     for (u32 v : pv)
         if (v >= kP) refuse("public value out of range");
+    if (pv[kPubMode] > 1) refuse("mode must be 0 (refresh) or 1 (redeem)");
     const Proof pr = readProof(bytes);
     Transcript t;
     t.seed("p3-uni-stark", kPatternStark, {8, 7, kTraceWidth, kPreWidth, 0, kChunks, 1, 0});

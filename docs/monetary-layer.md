@@ -2169,6 +2169,50 @@ proof made for a note that is not in the tree. Times vary by about half on val1,
 which runs a validator beside the test. So one spend with its stamp costs about
 120 to 150 KB and a few tens of milliseconds per verifier.
 
+**Our own verifier, built the same day.** `docs/stark-verifier-spec.md` says exactly what
+is checked; a Python reference verifier and the C++ verifier (`next/src/stark_spend.cpp`, not
+yet linked into the validator) both accept the honest proof and refuse a forged one (a note
+not in the tree), tampered ones and malformed files. The C++ one takes about 34 ms on val1.
+The verifier key is made from a published seed, so anyone can remake it.
+
+**Wiring cash into the protocol (decided, founder, 2026-12-23; sketch level, nothing built).**
+"Cash notes" here, not the promissory notes of the lending section.
+
+- **Three main-block transactions,** in a new `cash` list after the puzzles:
+  - **Cash buy:** a bank, signed from its cash address, pays N times the denomination into a
+    kind's keyless vault; N leaves are added to the kind's tree. Stamps are bought the same way.
+  - **Cash refresh:** anyone, no account or signature: a proof and its public values; spends a
+    value note and a stamp and adds one new leaf.
+  - **Cash redeem:** the same, but the vault pays the named address at par. A bank's swap-in is
+    a redemption to its cash address.
+  - Both spends need: our verifier and Plonky3's to accept; each root among the last 100 roots
+    of its tree; neither nullifier seen before; the kind not frozen.
+- **Fee:** the stamp's value moves from the stamp vault to the Fed fund, so the fee is the
+  stamp's denomination; a new fee is a new stamp series.
+- **The circuit gets a public mode** (refresh or redeem). For a redemption the 8 values of the
+  new note hold the payee's address instead; like every public value they are bound by the
+  transcript, so the payee cannot be changed. This is part of fixing the circuit's final layout.
+- **State per kind (series and denomination):** the tree's frontier (32 nodes), the last 100
+  roots, the counts of leaves and nullifiers, a nullifier index in the state store, the vault,
+  a frozen flag; committed under the header's reserved `privacy_root` and by the state root.
+  Validators keep every leaf (32 bytes) so that wallets can fetch them all; a wallet never asks
+  for the path of its own leaf. Validators need Poseidon2 in C++ for the tree.
+- **Limits:** 2 spends per block, one of them kept for redemptions; proofs kept for 1,000 blocks
+  (one checkpoint) and then pruned. At testnet 5's pace with every block full: 300 KB of proofs
+  per block, at most about 300 MB on disk; kept for ever about 48 MB a day (two nullifiers per
+  spend, with their index). The memory audit is redone with these numbers before building: done, `docs/memory-audit.md`,
+  "Revisit before cash", with four findings to build in.
+- **Freeze** as decided for cash (rule 9 and "Freezing a kind"): automatic when nullifiers
+  exceed leaves, the redemption speed limit per kind, and an emergency vote (a new governance
+  kind, CashFreeze).
+- **The second verifier in the validator:** a small Rust library, verify only, built from
+  vendored and pinned Plonky3 code and called from C++. Building the validator then needs Rust
+  (about 10 minutes the first time at -j1 on our one-core machines). The wallet needs the Rust
+  prover in any case.
+- **Order of work:** the memory audit numbers; the final circuit (mode, layout); the state and
+  the three transactions; the second verifier; the wallet prover; a drill on testnet 5 with
+  Bank A.
+
 ### Isogeny cash from block work (research idea, 2026-12-19; not a decision)
 
 **Update the same day: the block-work part does not hold.** PEGASIS (Dartois

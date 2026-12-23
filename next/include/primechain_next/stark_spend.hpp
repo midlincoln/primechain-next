@@ -16,16 +16,22 @@
 
 namespace primechain_next::stark {
 
-inline constexpr std::size_t kSpendPublicValues = 44;
+// The public values, in order (docs/stark-verifier-spec.md, part 1): value root 0..7, stamp root
+// 8..15, value nullifier 16..23, stamp nullifier 24..31, out 32..39 (the new note's commitment when
+// refreshing, the payee when redeeming), then the indices below.
+inline constexpr std::size_t kSpendPublicValues = 46;
+inline constexpr std::size_t kPubOut = 32;
+inline constexpr std::size_t kPubValueDenom = 40, kPubValueSeries = 41;
+inline constexpr std::size_t kPubStampDenom = 42, kPubStampSeries = 43;
+inline constexpr std::size_t kPubNetwork = 44, kPubMode = 45;  // mode: 0 refresh, 1 redeem
 
 struct VerifyResult {
     bool accepted = false;
     std::string reason;  // why it was refused; empty when accepted
 };
 
-// Verify a spend proof (the postcard bytes the Rust prover writes) against its 44 public
-// values, given as ordinary numbers below p: the two roots, the two nullifiers, the new note,
-// the two denominations, the series and the network (spec part 1).
+// Verify a spend proof (the postcard bytes the Rust prover writes) against its 46 public
+// values, given as ordinary numbers below p (layout above).
 VerifyResult verifySpend(const std::vector<std::uint8_t>& proof,
                          const std::array<std::uint32_t, kSpendPublicValues>& public_values);
 

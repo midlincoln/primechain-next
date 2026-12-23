@@ -33,8 +33,11 @@ const WIDTH: usize = NP + 1; // the last column is the path bit
 const DEPTH: usize = 32;
 const NFV: usize = 0; const CMV: usize = 1; const LINK: usize = 2; const ROOTV: usize = 3;
 const NFS: usize = 4; const CMS: usize = 5; const ROOTS: usize = 6; const OUT: usize = 7; const NSEL: usize = 8;
-// public values: rootv 0..8, roots 8..16, nfv 16..24, nfs 24..32, out 32..40, denom 40, stamp denom 41, series 42, network 43
-const NPUB: usize = 44;
+// public values (final layout, 2026-12-23): value root 0..8, stamp root 8..16, value nullifier 16..24,
+// stamp nullifier 24..32, out 32..40 (the new note's commitment, or the payee when redeeming),
+// value denomination 40, value series 41, stamp denomination 42, stamp series 43, network 44, mode 45
+const NPUB: usize = 46;
+const P_DV: usize = 40; const P_SV: usize = 41; const P_DS: usize = 42; const P_SS: usize = 43; const P_NET: usize = 44; const P_MODE: usize = 45;
 const TAG_NF: u32 = 1; const TAG_CM: u32 = 2;
 // row layout
 const R_NFV: usize = 0; const R_CMV: usize = 1; const R_NFS: usize = R_CMV + DEPTH + 1; const R_CMS: usize = R_NFS + 1;
@@ -98,22 +101,32 @@ impl<AB: AirBuilder<F = F>> Air<AB> for SpendAir {
 
         let one = AB::Expr::ONE;
         b.assert_zero(bit.clone() * (one.clone() - bit.clone()));
-        // nullifier rows: hash of (key, TAG_NF), key shared with the commitment row below
-        for (sel, off) in [(NFV, 16), (NFS, 24)] {
+        // the mode is 0 (refresh) or 1 (redeem); the new note is checked only when refreshing
+        let mode = p[P_MODE].clone();
+        b.assert_zero(mode.clone() * (one.clone() - mode.clone()));
+        let refresh = one.clone() - mode;
+        // nullifier rows: hash of (key, TAG_NF, denomination, series, network, 0...); the key is
+        // the same as in the note's commitment row below
+        for (sel, off, den, ser) in [(NFV, 16, P_DV, P_SV), (NFS, 24, P_DS, P_SS)] {
             for k in 0..8 { b.when(s[sel].clone()).assert_eq(out[k].clone(), p[off + k].clone()); }
             b.when(s[sel].clone()).assert_eq(inp[4].clone(), AB::Expr::from(F::new(TAG_NF)));
-            for k in 5..16 { b.when(s[sel].clone()).assert_zero(inp[k].clone()); }
+            b.when(s[sel].clone()).assert_eq(inp[5].clone(), p[den].clone());
+            b.when(s[sel].clone()).assert_eq(inp[6].clone(), p[ser].clone());
+            b.when(s[sel].clone()).assert_eq(inp[7].clone(), p[P_NET].clone());
+            for k in 8..16 { b.when(s[sel].clone()).assert_zero(inp[k].clone()); }
             for k in 0..4 { b.when(s[sel].clone()).assert_eq(ninp[k].clone(), inp[k].clone()); }
         }
-        // commitment rows (spent notes and the new note): (key, rand, denomination, series, network, TAG_CM, 0...)
-        for (sel, den) in [(CMV, 40), (CMS, 41), (OUT, 40)] {
-            b.when(s[sel].clone()).assert_eq(inp[8].clone(), p[den].clone());
-            b.when(s[sel].clone()).assert_eq(inp[9].clone(), p[42].clone());
-            b.when(s[sel].clone()).assert_eq(inp[10].clone(), p[43].clone());
-            b.when(s[sel].clone()).assert_eq(inp[11].clone(), AB::Expr::from(F::new(TAG_CM)));
-            for k in 12..16 { b.when(s[sel].clone()).assert_zero(inp[k].clone()); }
+        // commitment rows: (key, randomness, denomination, series, network, TAG_CM, 0...); the new
+        // note is of the value note's kind
+        for (sel, den, ser, gate) in [(CMV, P_DV, P_SV, one.clone()), (CMS, P_DS, P_SS, one.clone()), (OUT, P_DV, P_SV, refresh.clone())] {
+            let c = s[sel].clone() * gate;
+            b.when(c.clone()).assert_eq(inp[8].clone(), p[den].clone());
+            b.when(c.clone()).assert_eq(inp[9].clone(), p[ser].clone());
+            b.when(c.clone()).assert_eq(inp[10].clone(), p[P_NET].clone());
+            b.when(c.clone()).assert_eq(inp[11].clone(), AB::Expr::from(F::new(TAG_CM)));
+            for k in 12..16 { b.when(c.clone()).assert_zero(inp[k].clone()); }
         }
-        for k in 0..8 { b.when(s[OUT].clone()).assert_eq(out[k].clone(), p[32 + k].clone()); }
+        for k in 0..8 { b.when(s[OUT].clone() * refresh.clone()).assert_eq(out[k].clone(), p[32 + k].clone()); }
         // tree: this row's hash goes left (bit 0) or right (bit 1) of the next row's input
         for k in 0..8 {
             let left = ninp[k].clone() - out[k].clone();
@@ -150,13 +163,15 @@ fn env(k: &str, d: usize) -> usize { std::env::var(k).ok().and_then(|v| v.parse(
 fn witness(rows: usize, rng: &mut StdRng) -> (Vec<[F; 16]>, Vec<F>, Vec<F>) {
     let perm = default_babybear_poseidon2_16();
     let h = |x: [F; 16]| -> [F; 8] { let o = perm.permute(x); core::array::from_fn(|i| o[i]) };
-    let (denom, stamp, series, net) = (F::new(1_000_000), F::new(1_000), F::new(1), F::new(5));
+    let (denom, series, stamp, stamp_series, net) = (F::new(1_000_000), F::new(1), F::new(1_000), F::new(2), F::new(5));
+    let redeem = env("MODE", 0) == 1;
     let mut inputs: Vec<[F; 16]> = (0..rows).map(|_| rng.random()).collect();
     let mut bits = vec![F::ZERO; rows];
     let mut pubv = vec![F::ZERO; NPUB];
-    let mut note = |r_nf: usize, den: F, pub_root: usize, pub_nf: usize, inputs: &mut Vec<[F; 16]>, bits: &mut Vec<F>, pubv: &mut Vec<F>, rng: &mut StdRng| {
+    let note = |r_nf: usize, den: F, series: F, pub_root: usize, pub_nf: usize, inputs: &mut Vec<[F; 16]>, bits: &mut Vec<F>, pubv: &mut Vec<F>, rng: &mut StdRng| {
         let key: [F; 4] = rng.random(); let rnd: [F; 4] = rng.random();
-        let mut nf_in = [F::ZERO; 16]; nf_in[..4].copy_from_slice(&key); nf_in[4] = F::new(TAG_NF);
+        let mut nf_in = [F::ZERO; 16]; nf_in[..4].copy_from_slice(&key);
+        nf_in[4] = F::new(TAG_NF); nf_in[5] = den; nf_in[6] = series; nf_in[7] = net;
         let mut cm_in = [F::ZERO; 16]; cm_in[..4].copy_from_slice(&key); cm_in[4..8].copy_from_slice(&rnd);
         cm_in[8] = den; cm_in[9] = series; cm_in[10] = net; cm_in[11] = F::new(TAG_CM);
         inputs[r_nf] = nf_in; inputs[r_nf + 1] = cm_in;
@@ -171,13 +186,24 @@ fn witness(rows: usize, rng: &mut StdRng) -> (Vec<[F; 16]>, Vec<F>, Vec<F>) {
         }
         pubv[pub_root..pub_root + 8].copy_from_slice(&cur);
     };
-    note(R_NFV, denom, 0, 16, &mut inputs, &mut bits, &mut pubv, rng);
-    note(R_NFS, stamp, 8, 24, &mut inputs, &mut bits, &mut pubv, rng);
+    note(R_NFV, denom, series, 0, 16, &mut inputs, &mut bits, &mut pubv, rng);
+    note(R_NFS, stamp, stamp_series, 8, 24, &mut inputs, &mut bits, &mut pubv, rng);
     let key: [F; 4] = rng.random(); let rnd: [F; 4] = rng.random();
     let mut o = [F::ZERO; 16]; o[..4].copy_from_slice(&key); o[4..8].copy_from_slice(&rnd);
     o[8] = denom; o[9] = series; o[10] = net; o[11] = F::new(TAG_CM);
-    inputs[R_OUT] = o; pubv[32..40].copy_from_slice(&h(o));
-    pubv[40] = denom; pubv[41] = stamp; pubv[42] = series; pubv[43] = net;
+    if redeem {
+        // the payee: a 20-byte address as 8 values of 20 bits, first byte first; the row is unused
+        let addr: [u8; 20] = rng.random();
+        for k in 0..8 {
+            let mut v = 0u32;
+            for bit in 0..20 { let i = 20 * k + bit; v = (v << 1) | ((addr[i / 8] >> (7 - i % 8)) & 1) as u32; }
+            pubv[32 + k] = F::new(v);
+        }
+    } else {
+        inputs[R_OUT] = o; pubv[32..40].copy_from_slice(&h(o));
+    }
+    pubv[P_DV] = denom; pubv[P_SV] = series; pubv[P_DS] = stamp; pubv[P_SS] = stamp_series; pubv[P_NET] = net;
+    pubv[P_MODE] = if redeem { F::ONE } else { F::ZERO };
     (inputs, bits, pubv)
 }
 
@@ -251,7 +277,7 @@ fn main() {
 
     // Attacks: each must be refused.
     let mut refused = Vec::new();
-    for (name, idx) in [("other root", 0usize), ("other stamp root", 8), ("other nullifier", 16), ("other new note (redirect)", 32), ("other denomination", 40), ("other network", 43)] {
+    for (name, idx) in [("other root", 0usize), ("other stamp root", 8), ("other nullifier", 16), ("other new note (redirect)", 32), ("other denomination", P_DV), ("other series", P_SV), ("other stamp denomination", P_DS), ("other network", P_NET), ("other mode", P_MODE)] {
         let mut pv = pubv.clone(); pv[idx] += F::ONE;
         refused.push((name, verify_with_preprocessed(&config, &air, &proof, &pv, Some(&vk)).is_err()));
     }

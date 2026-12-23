@@ -57,11 +57,25 @@ void vectors(const std::string& dir) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     check(r.accepted, "honest proof accepted" + (r.accepted ? " in " + std::to_string(static_cast<int>(ms)) + " ms" : ": " + r.reason));
 
+    const auto redeem = readFile(dir + "/redeem.proof");
+    const auto rpub = readPublic(dir + "/redeem.public");
+    const VerifyResult rr = verifySpend(redeem, rpub);
+    check(rr.accepted && rpub[kPubMode] == 1, "honest redemption accepted" + (rr.accepted ? std::string() : ": " + rr.reason));
+    auto payee = rpub;
+    payee[kPubOut + 3] ^= 1;
+    check(!verifySpend(redeem, payee).accepted, "redemption to another payee refused");
+    auto as_refresh = rpub;
+    as_refresh[kPubMode] = 0;
+    check(!verifySpend(redeem, as_refresh).accepted, "redemption presented as a refresh refused");
+    auto bad_mode = pub;
+    bad_mode[kPubMode] = 2;
+    check(!verifySpend(honest, bad_mode).accepted, "mode 2 refused");
+
     const VerifyResult forged = verifySpend(readFile(dir + "/forged.proof"), readPublic(dir + "/forged.public"));
     check(!forged.accepted && forged.reason == "the spend rules do not hold at zeta",
           "forged proof (note not in the tree) refused: " + forged.reason);
 
-    for (unsigned k : {0u, 8u, 16u, 24u, 32u, 40u, 41u, 42u, 43u}) {
+    for (unsigned k : {0u, 8u, 16u, 24u, 32u, 40u, 41u, 42u, 43u, 44u, 45u}) {
         auto p = pub;
         p[k] = (p[k] + 1) % detail::kP;
         const VerifyResult x = verifySpend(honest, p);

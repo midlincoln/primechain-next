@@ -205,22 +205,26 @@ def constraints(loc, nxt, s, pv):
     for r in range(4): st = full(st, RC_FIN[16*r:16*r+16])
     out = st; inp = loc[:16]; ninp = nxt[:16]; bit = loc[298]; nbit = nxt[298]
     NFV, CMV, LINK, ROOTV, NFS, CMS, ROOTS, OUT = range(8)
-    when = lambda sel, x: C.append(emul(s[sel], x))
+    DV, SV, DS, SS, NET, MODE = 40, 41, 42, 43, 44, 45
+    when = lambda c, x: C.append(emul(c, x))
     C.append(emul(bit, esub(ONE, bit)))
-    for sel, off in ((NFV, 16), (NFS, 24)):   # nullifier = hash(key, tag 1), same key as the note in the next row
-        for k in range(8): when(sel, esub(out[k], pub[off + k]))
-        when(sel, esub(inp[4], eb(1)))
-        for k in range(5, 16): when(sel, inp[k])
-        for k in range(4): when(sel, esub(ninp[k], inp[k]))
-    for sel, den in ((CMV, 40), (CMS, 41), (OUT, 40)):  # commitment = hash(key, randomness, denomination, series, network, tag 2)
-        when(sel, esub(inp[8], pub[den])); when(sel, esub(inp[9], pub[42])); when(sel, esub(inp[10], pub[43]))
-        when(sel, esub(inp[11], eb(2)))
-        for k in range(12, 16): when(sel, inp[k])
-    for k in range(8): when(OUT, esub(out[k], pub[32 + k]))
+    mode = pub[MODE]; C.append(emul(mode, esub(ONE, mode))); refresh = esub(ONE, mode)
+    for sel, off, den, ser in ((NFV, 16, DV, SV), (NFS, 24, DS, SS)):  # nullifier = hash(key, tag 1, denomination, series, network)
+        c = s[sel]
+        for k in range(8): when(c, esub(out[k], pub[off + k]))
+        when(c, esub(inp[4], eb(1))); when(c, esub(inp[5], pub[den])); when(c, esub(inp[6], pub[ser])); when(c, esub(inp[7], pub[NET]))
+        for k in range(8, 16): when(c, inp[k])
+        for k in range(4): when(c, esub(ninp[k], inp[k]))   # same key as the note in the next row
+    for sel, den, ser, gate in ((CMV, DV, SV, ONE), (CMS, DS, SS, ONE), (OUT, DV, SV, refresh)):  # commitment = hash(key, randomness, denomination, series, network, tag 2)
+        c = emul(s[sel], gate)
+        when(c, esub(inp[8], pub[den])); when(c, esub(inp[9], pub[ser])); when(c, esub(inp[10], pub[NET]))
+        when(c, esub(inp[11], eb(2)))
+        for k in range(12, 16): when(c, inp[k])
+    for k in range(8): when(emul(s[OUT], refresh), esub(out[k], pub[32 + k]))
     for k in range(8):                        # the path: this hash is the next row's left or right input
-        when(LINK, eadd(emul(esub(ONE, nbit), esub(ninp[k], out[k])), emul(nbit, esub(ninp[8 + k], out[k]))))
-    for k in range(8): when(ROOTV, esub(out[k], pub[k]))
-    for k in range(8): when(ROOTS, esub(out[k], pub[8 + k]))
+        when(s[LINK], eadd(emul(esub(ONE, nbit), esub(ninp[k], out[k])), emul(nbit, esub(ninp[8 + k], out[k]))))
+    for k in range(8): when(s[ROOTV], esub(out[k], pub[k]))
+    for k in range(8): when(s[ROOTS], esub(out[k], pub[8 + k]))
     return C
 def constraint_check(ov, pv, alpha, zeta):
     zh = lambda x, shift: esub(epow(escal(x, finv(shift)), 128), ONE)   # vanishing polynomial of shift * <w_7>
@@ -247,6 +251,7 @@ def verify(g, proof_bytes, public_values, label, consts):
         and all(len(q) == 4 for q in ov['quot']) and len(ov['random']) == 4 and pr['ood_pow'] == 0)
     t = Transcript(label)
     seed(t, b'p3-uni-stark', consts['ph_stark'], [8, 7, 299, 8, 0, 8, 1, 0])
+    if len(public_values) != 46 or any(not 0 <= v < P for v in public_values): return {'public values': False}
     t.digest(pr['trace_c'][0]); t.digest(consts['pre_c'])
     t.felts([v * R % P for v in public_values])
     alpha = t.ext()
