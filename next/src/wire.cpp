@@ -64,6 +64,7 @@ const std::vector<TypeInfo> kTypes = {
     {Type::Note, "NOTE", kSubmission, LimitSource::MessageBytes, 0},
     {Type::Bank, "BANK", kSubmission, LimitSource::MessageBytes, 0},
     {Type::Puzzle, "PUZZLE", kSubmission, LimitSource::MessageBytes, 0},
+    {Type::Cash, "CASH", kSubmission, LimitSource::MessageBytes, 0},
     {Type::StatusRequest, "STATUS_REQUEST", kAll, LimitSource::Fixed, 0},
     {Type::Status, "STATUS", kAll, LimitSource::Fixed, kStatusBytes},
     {Type::SubmissionResult, "SUBMISSION_RESULT", kSubmission, LimitSource::Fixed, kResultBytes},
@@ -72,6 +73,8 @@ const std::vector<TypeInfo> kTypes = {
     {Type::AccountPageRequest, "ACCOUNT_PAGE_REQUEST", kPublicPort, LimitSource::Fixed, kAccountPageRequestBytes},
     {Type::PuzzleRequest, "PUZZLE_REQUEST", kPublicPort, LimitSource::Fixed, 32},
     {Type::PuzzlePage, "PUZZLE_PAGE", kPublicPort, LimitSource::Fixed, static_cast<std::uint32_t>(kPuzzlePageBytes)},
+    {Type::CashRequest, "CASH_REQUEST", kPublicPort, LimitSource::Fixed, 64},
+    {Type::CashPage, "CASH_PAGE", kPublicPort, LimitSource::Fixed, static_cast<std::uint32_t>(kCashPageBytes)},
     // T1a: the local query socket only (query.hpp); every other side refuses them from the header.
     {Type::HistoryRequest, "HISTORY_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
     {Type::ItemRequest, "ITEM_REQUEST", kLocalQuery, LimitSource::Fixed, kQueryRequestBytes},
@@ -112,19 +115,64 @@ u128 param(const ParameterValues& values, Param id) {
 
 // ---------------------------------------------------------------- bodies
 
+void writeCashDigest(Writer& w, const CashDigest& d) {  // 32 bytes: eight little-endian u32
+    Bytes b;
+    for (auto v : d)
+        for (unsigned i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+    w.raw(b);
+}
+
+bool readCashDigest(Reader& r, CashDigest& d) {
+    for (auto& v : d) {
+        v = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            std::uint8_t b = 0;
+            if (!r.u8(b)) return false;
+            v |= std::uint32_t{b} << (8 * i);
+        }
+        if (v >= 2013265921u) return false;
+    }
+    return true;
+}
+
 void writeWorks(Writer& w, const Value& v) {
     // Works attached (1) only for a ring batch that carries them; the logged form (0) keeps hashes only.
     const bool attached = v.kind == Value::Kind::RingBatch && !v.ring_works_dropped;
     w.u8(attached ? 1 : 0);
-    if (!attached) return;
-    w.varint(v.ring.works.size());
-    for (const auto& work : v.ring.works) w.bytes(encode(work));
+    if (attached) {
+        w.varint(v.ring.works.size());
+        for (const auto& work : v.ring.works) w.bytes(encode(work));
+    }
+    // Cash step 3: the sidecar, the proof of each spend in order (none in the logged form, or for other values).
+    w.varint(v.kind == Value::Kind::Prime ? v.contents.cash_proofs.size() : 0);
+    if (v.kind == Value::Kind::Prime)
+        for (const auto& p : v.contents.cash_proofs) w.bytes(p);
+}
+
+bool readCashProofs(Reader& r, Value& v, std::string& error) {
+    std::uint64_t count = 0;
+    if (!r.varint(count) || count > kCashSpendsPerBlock) { error = "bad cash proof count"; return false; }
+    if (count == 0) return true;
+    std::vector<const CashTx*> spends;
+    if (v.kind == Value::Kind::Prime)
+        for (const auto& c : v.contents.cash)
+            if (c.kind != CashTxKind::Buy) spends.push_back(&c);
+    if (count != spends.size()) { error = "the cash proofs do not match the value's spends"; return false; }
+    for (std::uint64_t i = 0; i < count; ++i) {
+        Bytes proof;
+        if (!r.bytes(proof, kMaxCashProofBytes) || sha3(proof) != spends[i]->proof_hash) {
+            error = "a cash proof does not match its spend";
+            return false;
+        }
+        v.contents.cash_proofs.push_back(std::move(proof));
+    }
+    return true;
 }
 
 bool readWorks(Reader& r, const Bytes& body, Value& v, const Limits& limits, std::string& error) {
     std::uint8_t attached = 0;
     if (!r.u8(attached) || attached > 1) { error = "bad works flag"; return false; }
-    if (!attached) return true;  // decode(Value) left a ring batch in its logged form
+    if (!attached) return readCashProofs(r, v, error);  // decode(Value) left a ring batch in its logged form
     if (v.kind != Value::Kind::RingBatch) { error = "works attached to a value that is not a ring batch"; return false; }
     std::uint64_t count = 0;
     if (!r.varint(count) || count != v.ring_work_hashes.size() || count > r.remaining()) {
@@ -141,7 +189,7 @@ bool readWorks(Reader& r, const Bytes& body, Value& v, const Limits& limits, std
     }
     v.ring_works_dropped = false;
     v.ring_work_hashes.clear();
-    return true;
+    return readCashProofs(r, v, error);
 }
 
 bool readValue(Reader& r, const Bytes& body, Value& v, const Limits& limits, std::string& error) {
@@ -217,6 +265,34 @@ struct BodyWriter {
     }
     void operator()(const AccountRequest& a) const { w.text(a.address); }
     void operator()(const PuzzleRequest& q) const { w.hash(q.after); }
+    void operator()(const CashRequest& q) const {
+        w.u8(static_cast<std::uint8_t>(q.what));
+        w.varint(q.series);
+        w.varint(q.denomination);
+        w.varint(q.from);
+        writeCashDigest(w, q.nullifier);
+    }
+    void operator()(const CashPage& p) const {
+        w.varint(p.height);
+        w.hash(p.tip);
+        w.u8(static_cast<std::uint8_t>(p.what));
+        w.varint(p.kinds.size());
+        for (const auto& k : p.kinds) {
+            w.varint(k.series);
+            w.varint(k.denomination);
+            w.u8(static_cast<std::uint8_t>(k.role));
+            w.varint(k.leaves);
+            w.varint(k.spent);
+            w.u8(k.frozen ? 1 : 0);
+            w.amount(k.vault);
+            w.varint(k.roots.size());
+            for (const auto& r : k.roots) writeCashDigest(w, r);
+        }
+        w.varint(p.leaves.size());
+        for (const auto& l : p.leaves) writeCashDigest(w, l);
+        w.u8(p.spent ? 1 : 0);
+        w.u8(p.more ? 1 : 0);
+    }
     void operator()(const PuzzlePage& p) const {
         w.varint(p.height);
         w.hash(p.tip);
@@ -310,6 +386,7 @@ bool ourNetwork(const Message& m, const std::string& n) {
                                std::is_same_v<T, RingPayee> || std::is_same_v<T, RingWork> || std::is_same_v<T, NoteTx> ||
                                std::is_same_v<T, BankTx> || std::is_same_v<T, PuzzleTx>)
                 return x.network_id == n;
+            else if constexpr (std::is_same_v<T, CashSubmission>) return x.tx.network_id == n;
             else return true;  // no network ID inside (votes, requests, reveals, status)
         },
         m);
@@ -501,6 +578,53 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
     case Type::Note: return decodeCanonical<NoteTx>(body, out, limits, error);
     case Type::Bank: return decodeCanonical<BankTx>(body, out, limits, error);
     case Type::Puzzle: return decodeCanonical<PuzzleTx>(body, out, limits, error);
+    case Type::Cash: return decodeCanonical<CashSubmission>(body, out, limits, error);
+    case Type::CashRequest: {
+        CashRequest q;
+        std::uint8_t what = 0;
+        std::uint64_t series = 0, den = 0;
+        if (!r.u8(what) || what < 1 || what > 3 || !r.varint(series) || series > UINT32_MAX || !r.varint(den) || den > UINT32_MAX ||
+            !r.varint(q.from) || !readCashDigest(r, q.nullifier))
+            return fail("bad cash request");
+        q.what = static_cast<CashQuery>(what);
+        q.series = static_cast<std::uint32_t>(series);
+        q.denomination = static_cast<std::uint32_t>(den);
+        return finish(std::move(q));
+    }
+    case Type::CashPage: {
+        CashPage p;
+        std::uint8_t what = 0, spent = 0, more = 0;
+        std::uint64_t count = 0;
+        if (!r.varint(p.height) || !r.hash(p.tip) || !r.u8(what) || what < 1 || what > 3 || !r.varint(count) || count > kCashPageKinds ||
+            count > r.remaining())
+            return fail("bad cash page");
+        p.what = static_cast<CashQuery>(what);
+        for (std::uint64_t i = 0; i < count; ++i) {
+            CashKindInfo k;
+            std::uint64_t series = 0, den = 0, roots = 0;
+            std::uint8_t role = 0, frozen = 0;
+            if (!r.varint(series) || series > UINT32_MAX || !r.varint(den) || den > UINT32_MAX || !r.u8(role) || role < 1 || role > 2 ||
+                !r.varint(k.leaves) || !r.varint(k.spent) || !r.u8(frozen) || frozen > 1 || !r.amount(k.vault) || !r.varint(roots) ||
+                roots > kCashRecentRoots || roots * 32 > r.remaining())
+                return fail("bad cash kind");
+            k.series = static_cast<std::uint32_t>(series);
+            k.denomination = static_cast<std::uint32_t>(den);
+            k.role = static_cast<CashRole>(role);
+            k.frozen = frozen == 1;
+            k.roots.resize(roots);
+            for (auto& x : k.roots)
+                if (!readCashDigest(r, x)) return fail("bad cash root");
+            p.kinds.push_back(std::move(k));
+        }
+        if (!r.varint(count) || count > kCashPageLeaves || count * 32 > r.remaining()) return fail("bad cash leaf count");
+        p.leaves.resize(count);
+        for (auto& l : p.leaves)
+            if (!readCashDigest(r, l)) return fail("bad cash leaf");
+        if (!r.u8(spent) || spent > 1 || !r.u8(more) || more > 1) return fail("bad cash page");
+        p.spent = spent == 1;
+        p.more = more == 1;
+        return finish(std::move(p));
+    }
     case Type::RingReveal: return decodeCanonical<RingReveal>(body, out, limits, error);
     case Type::RingWork: {
         RingWork work;
@@ -620,7 +744,8 @@ Type typeOf(const Message& m) {
                                       Type::RingReveal, Type::RingWork,  Type::StatusRequest,    Type::Status,
                                       Type::SubmissionResult, Type::Hello, Type::Auth, Type::AccountRequest,
                                       Type::Account, Type::Note, Type::Bank, Type::AccountPageRequest,
-                                      Type::Puzzle, Type::PuzzleRequest, Type::PuzzlePage};
+                                      Type::Puzzle, Type::PuzzleRequest, Type::PuzzlePage, Type::Cash,
+                                      Type::CashRequest, Type::CashPage};
     static_assert(std::size(kOrder) == std::variant_size_v<Message>);
     return kOrder[m.index()];
 }

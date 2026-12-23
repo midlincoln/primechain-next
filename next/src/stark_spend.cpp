@@ -436,6 +436,26 @@ void internalLayer(std::array<E, 16>& s) {
     for (int i = 0; i < 16; ++i) s[i] = total + s[i] * diag()[i];
 }
 
+void externalLayerPlain(std::array<u32, 16>& s) {
+    static const u32 M[4][4] = {{2, 3, 1, 1}, {1, 2, 3, 1}, {1, 1, 2, 3}, {3, 1, 1, 2}};
+    std::array<u32, 16> t{};
+    for (int b = 0; b < 4; ++b)
+        for (int i = 0; i < 4; ++i) {
+            u32 acc = 0;
+            for (int j = 0; j < 4; ++j) acc = add(acc, mul(s[4 * b + j], M[i][j]));
+            t[4 * b + i] = acc;
+        }
+    for (int i = 0; i < 16; ++i) {
+        u32 sum = 0;
+        for (int b = 0; b < 4; ++b) sum = add(sum, t[4 * b + i % 4]);
+        s[i] = add(t[i], sum);
+    }
+}
+u32 pow7(u32 x) {
+    const u32 x3 = mul(mul(x, x), x);
+    return mul(mul(x3, x3), x);
+}
+
 // Folds every constraint into acc = acc * alpha + c, in the circuit's order.
 struct Folder {
     E alpha, acc;
@@ -657,6 +677,24 @@ VerifyResult verifyOrThrow(const std::vector<std::uint8_t>& bytes, const std::ar
 }
 
 }  // namespace
+
+void poseidon2Permute(std::array<u32, 16>& s) {
+    for (u32& x : s)
+        if (x >= kP) x %= kP;
+    externalLayerPlain(s);
+    auto full = [&](const u32* rc) {
+        for (int i = 0; i < 16; ++i) s[i] = pow7(add(s[i], rc[i]));
+        externalLayerPlain(s);
+    };
+    for (int r = 0; r < 4; ++r) full(kRcInitial + 16 * r);
+    for (int r = 0; r < 13; ++r) {
+        s[0] = pow7(add(s[0], kRcPartial[r]));
+        u32 total = 0;
+        for (u32 x : s) total = add(total, x);
+        for (int i = 0; i < 16; ++i) s[i] = add(total, mul(s[i], diag()[i]));
+    }
+    for (int r = 0; r < 4; ++r) full(kRcFinal + 16 * r);
+}
 
 namespace detail {
 std::uint32_t pow(std::uint32_t b, std::uint64_t e) {

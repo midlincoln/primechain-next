@@ -35,6 +35,10 @@ struct VerifyResult {
 VerifyResult verifySpend(const std::vector<std::uint8_t>& proof,
                          const std::array<std::uint32_t, kSpendPublicValues>& public_values);
 
+// Poseidon2 over BabyBear, width 16 (Plonky3's default constants, the permutation the circuit
+// proves), on ordinary numbers below p. The cash tree, commitments and nullifiers use it.
+void poseidon2Permute(std::array<std::uint32_t, 16>& state);
+
 // Building blocks, exposed for the tests.
 namespace detail {
 inline constexpr std::uint32_t kP = 2013265921u;  // 15 * 2^27 + 1

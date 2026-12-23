@@ -194,6 +194,10 @@ Hash256 Engine::stateRoot() const {
         w.text("primechain-next/puzzles");
         w.hash(puzzlesRoot());
     }
+    if (!cash_series_.empty()) {  // cash step 3 (absent: the root is unchanged)
+        w.text("primechain-next/cash");
+        w.hash(cashRoot());
+    }
     return sha3(w.data());
 }
 
@@ -515,6 +519,13 @@ void Engine::rebuildWaiting() {
               const auto cost = z.deposit.add(min_fee);
               return cost && canPay(z.solver, z.deposit_asset, *cost);
           });
+    sweep(pending_cash_, kWaitCash, drops_.cash,  // cash step 3: spends have no sender; they stay while they still apply
+          [](const CashTx& c) { return c.kind == CashTxKind::Buy ? c.buyer : std::string("(cash spends)"); },
+          [&](const CashTx& c) {
+              std::string ignored;
+              if (c.kind == CashTxKind::Buy) return c.nonce > nonce(c.buyer) && canPay(c.buyer, c.fee_asset, c.fee);
+              return checkCashSpendState(c, ignored);
+          });
     waiting_since_ = std::move(since);
     waiting_by_ = std::move(by);
     waiting_bytes_ = bytes;
@@ -588,6 +599,7 @@ bool Engine::checkGovernanceForm(const GovernanceTx& tx, std::string& error) con
     }
     if (!checkPauseProposal(p, error)) return false;
     if (!checkPuzzleProposal(p, error)) return false;
+    if (!checkCashProposal(p, error)) return false;
     if (tx.kind == GovernanceTxKind::Ready) {
         if (p.kind != GovernanceKind::ValidatorAdd || tx.signer_key != p.validator.consensus_key) {
             error = "governance: ready must be signed by the validator being added";
@@ -690,8 +702,9 @@ bool Engine::applyGovernance(const GovernanceTx& tx, std::string& error) {
         const std::uint64_t notice = static_cast<std::uint64_t>(params_.value(Param::GovernanceNotice, h));
         // R2: an emergency pause takes effect at once, from the next block (the batch of this block
         // was decided before its prime); every other change after the notice.
-        const std::uint64_t effective =
-            p.kind == GovernanceKind::EmergencyPause ? h + 1 : std::max(p.effective_height, h + notice);
+        // Cash step 3: a cash freeze too (an unfreeze takes the notice).
+        const bool at_once = p.kind == GovernanceKind::EmergencyPause || (p.kind == GovernanceKind::CashFreeze && p.cash_freeze);
+        const std::uint64_t effective = at_once ? h + 1 : std::max(p.effective_height, h + notice);
         scheduled_.emplace_back(effective, p);
         last_sequence_ = std::max(last_sequence_, p.sequence);
         tallies_.erase(id);
@@ -752,6 +765,8 @@ void Engine::activateScheduled(std::uint64_t height) {
             if (it != puzzles_.end() &&
                 (it->second.status == Puzzle::Status::Open || it->second.status == Puzzle::Status::Opening))
                 it->second.status = Puzzle::Status::Closing;
+        } else if (p.kind == GovernanceKind::CashSeriesOpen || p.kind == GovernanceKind::CashFreeze) {  // cash step 3
+            activateCashProposal(p);
         } else if (p.kind == GovernanceKind::ValidatorRemove && validators_.size() > 1) {
             const auto before = validators_.size();
             std::erase_if(validators_, [&](const ValidatorRecord& x) { return sha3(x.consensus_key) == p.remove_key_hash; });
@@ -857,6 +872,8 @@ std::optional<Block> Engine::closeBlock(const PrimeSubmission& prime, std::strin
     pending_banks_.clear();
     candidates.puzzles = std::move(pending_puzzles_);
     pending_puzzles_.clear();
+    candidates.cash = std::move(pending_cash_);
+    pending_cash_.clear();
     auto block = closeAccepted(accepted, candidates, /*strict=*/false, error);
     rebuildWaiting();
     std::erase_if(pending_ring_reveals_, [&](const RingReveal& v) {
@@ -886,7 +903,8 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     if (strict) {
         if (contents.transfers.size() > max_items || contents.governance.size() > max_items ||
             contents.ring_commits.size() > max_items || contents.ring_payees.size() > max_items ||
-            contents.notes.size() > max_items || contents.banks.size() > max_items || contents.puzzles.size() > max_items) {
+            contents.notes.size() > max_items || contents.banks.size() > max_items || contents.puzzles.size() > max_items ||
+            contents.cash.size() > kMaxCashLeavesPerBlock + kCashSpendsPerBlock) {
             error = "block holds more items than parameter 8 allows";
             return std::nullopt;
         }
@@ -898,6 +916,8 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
         for (const auto& n : contents.notes) total += encode(n).size() + 8;
         for (const auto& b : contents.banks) total += encode(b).size() + 8;
         for (const auto& z : contents.puzzles) total += encode(z).size() + 8;
+        for (const auto& c : contents.cash) total += encode(c).size() + 8;
+        for (const auto& p : contents.cash_proofs) total += p.size() + 8;  // the sidecar rides in the same value
         if (total > value_limit) {
             error = "block contents exceed the validator message size (parameter 72)";
             return std::nullopt;
@@ -1035,6 +1055,30 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
         }
     }
     puzzleStep();
+    // 1b-cash. Cash step 3: buys, refreshes and redemptions, in the block's order; then each changed tree
+    // records its root. Never refused: an invalid one is left out (live) or makes the block invalid (strict).
+    // The spends' proofs come beside the block (contents.cash_proofs) or were submitted here.
+    for (const auto& p : contents.cash_proofs) addCashProof(p);
+    cashBegin();
+    included_cash_.clear();
+    for (const auto& c : contents.cash) {
+        std::string reason;
+        if (!strict) {
+            if (included_cash_.size() >= kMaxCashLeavesPerBlock + kCashSpendsPerBlock) break;
+            const auto proof = c.kind == CashTxKind::Buy ? std::optional<Bytes>(Bytes{}) : cashProof(c.proof_hash);
+            const std::size_t size = encode(c).size() + (proof ? proof->size() : 0) + 16;
+            if (value_bytes + size > value_limit) break;
+            if (!checkCashForm(c, reason) || !applyCash(c, reason)) continue;
+            value_bytes += size;
+            included_cash_.push_back(c);
+        } else if (checkCashForm(c, reason) && applyCash(c, reason)) {
+            included_cash_.push_back(c);
+        } else {
+            error = "invalid cash transaction in block: " + reason;
+            return std::nullopt;
+        }
+    }
+    cashStep();
     // 1c. Governance votes and ready messages (A3-2), after the transfers.
     included_governance_.clear();
     for (const auto& g : contents.governance) {
@@ -1106,6 +1150,8 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     included_banks_.clear();
     block.puzzles = std::move(included_puzzles_);
     included_puzzles_.clear();
+    block.cash = std::move(included_cash_);
+    included_cash_.clear();
     block.refused = std::move(included_refused_);  // in section order, then position: increasing
     included_refused_.clear();
     block.prime = accepted;
@@ -1127,9 +1173,11 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     for (const auto& n : block.notes) tx_leaves.push_back(encode(n));
     for (const auto& b : block.banks) tx_leaves.push_back(encode(b));
     for (const auto& z : block.puzzles) tx_leaves.push_back(encode(z));
+    for (const auto& c : block.cash) tx_leaves.push_back(encode(c));  // a spend's leaf commits to its proof's hash
     if (!block.refused.empty()) tx_leaves.push_back(encodeRefusals(block.refused));  // fix 1: the marks are committed
     h.transactions_root = merkleRoot(tx_leaves);
     h.state_root = stateRoot();
+    h.privacy_root = cashRoot();  // cash step 3: zero until a cash series is open
     h.finance_root = cachedFinanceRoot();  // M2/M3: zero while no note is open and no bank exists
     // ring-records section 3 (proposed form): the ring records with their tips and pause state,
     // ordered by number, the open commits, then the ring batch decided for this block (its ring
@@ -1137,6 +1185,7 @@ Block Engine::sealBlock(const Integer& prime, const std::optional<AcceptedPrime>
     h.extension_root = registry_.extensionRoot(open_batch_hash_);  // B3.8: cached leaf hashes
     open_batch_hash_ = {};
     tip_ = blockHash(h);
+    if (!ledger_.journalActive()) pruneCashProofs(block);  // cash step 3 (not in dry runs)
     blocks_.push_back(block);
     activateScheduled(height_ + 1);  // A3-2/A3-3: changes effective at the next height start now
     if (store_) {  // D19: fail-stop if the block cannot be made durable
@@ -1337,7 +1386,12 @@ bool Engine::applyBlock(const Block& b, std::string& error) {
     contents.banks = b.banks;
     contents.refused = b.refused;
     contents.puzzles = b.puzzles;
+    contents.cash = b.cash;
+    // Cash step 3: a replayed block is certified; its spends' proofs were checked when it was decided and
+    // are pruned after 1,000 blocks (memory audit finding 3), so the replay does not need them.
+    cash_trust_proofs_ = true;
     const auto rebuilt = closeAccepted(*b.prime, contents, /*strict=*/true, error);
+    cash_trust_proofs_ = false;
     if (!rebuilt) {
         error += where;
         return false;
@@ -1488,6 +1542,10 @@ Bytes Engine::encodeState() const {
         w.u8(6);
         encodePuzzles(w);
     }
+    if (!cash_series_.empty()) {  // cash step 3
+        w.u8(7);
+        encodeCash(w);
+    }
     return w.data();
 }
 
@@ -1567,6 +1625,8 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
     auctions_.clear();
     auction_liens_.clear();
     puzzles_.clear();
+    cash_series_.clear();
+    cash_kinds_.clear();
     finance_root_cache_.reset();
     for (std::uint8_t last = 0; !r.done();) {  // M2/M3: optional sections in tag order
         std::uint8_t tag = 0;
@@ -1628,6 +1688,9 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
         } else if (tag == 6) {
             std::string inner;
             if (!decodePuzzles(r, inner) || puzzles_.empty()) return fail("bad puzzle table: " + inner);
+        } else if (tag == 7) {
+            std::string inner;
+            if (!decodeCash(r, inner)) return fail("bad cash state: " + inner);
         } else {
             return fail("unknown state section");
         }
@@ -1920,6 +1983,7 @@ std::set<Hash256> Engine::mempoolHashes() const {
     for (const auto& n : pending_notes_) out.insert(sha3(encode(n)));
     for (const auto& b : pending_banks_) out.insert(sha3(encode(b)));
     for (const auto& z : pending_puzzles_) out.insert(sha3(encode(z)));
+    for (const auto& c : pending_cash_) out.insert(sha3(encode(c)));
     return out;
 }
 
@@ -1951,6 +2015,7 @@ std::optional<Engine::PrimeContents> Engine::buildPrimeContents(const PrimeSubmi
     candidates.notes = pending_notes_;
     candidates.banks = pending_banks_;
     candidates.puzzles = pending_puzzles_;
+    candidates.cash = pending_cash_;
     PrimeContents out;
     const bool ok = dryRun([&](Engine& sim) {
         if (!sim.validatePrime(prime, error)) return false;
@@ -1965,6 +2030,13 @@ std::optional<Engine::PrimeContents> Engine::buildPrimeContents(const PrimeSubmi
         out.banks = block->banks;
         out.refused = block->refused;
         out.puzzles = block->puzzles;
+        out.cash = block->cash;
+        for (const auto& c : block->cash)  // the sidecar: every spend's proof, in order
+            if (c.kind != CashTxKind::Buy) {
+                const auto proof = sim.cashProof(c.proof_hash);
+                if (!proof) { error = "a cash spend's proof is missing"; return false; }
+                out.cash_proofs.push_back(*proof);
+            }
         out.header_hash = blockHash(block->header);
         return true;
     });
@@ -1972,8 +2044,10 @@ std::optional<Engine::PrimeContents> Engine::buildPrimeContents(const PrimeSubmi
     return out;
 }
 
-bool Engine::checkPrimeValue(const PrimeSubmission& prime, const PrimeContents& contents, std::string& error) const {
+bool Engine::checkPrimeValue(const PrimeSubmission& prime, const PrimeContents& contents, std::string& error,
+                             bool trust_cash_proofs) const {
     return dryRun([&](Engine& sim) {
+        sim.cash_trust_proofs_ = trust_cash_proofs;
         if (!sim.validatePrime(prime, error)) return false;
         if (!prime.public_key.empty() && !sim.registerKey(prime.provider, prime.public_key, error)) return false;
         const auto block = sim.closeAccepted(acceptedFrom(prime), contents, /*strict=*/true, error);
@@ -1990,7 +2064,11 @@ std::optional<Block> Engine::applyDecidedPrime(const PrimeSubmission& prime, con
     const std::size_t ranges_waiting = pending_.size();
     std::size_t primes_waiting = 0;
     for (const auto& p : pending_primes_) primes_waiting += submissionHash(p) == submissionHash(prime) ? 0 : 1;
+    // Cash step 3: a decided value's spends were checked with their proofs by the quorum (and by this
+    // validator when it took part), so applying it does not need them again.
+    cash_trust_proofs_ = true;
     auto block = closeAccepted(acceptedFrom(prime), contents, /*strict=*/true, error);
+    cash_trust_proofs_ = false;
     if (!block) return std::nullopt;
     if (blockHash(block->header) != contents.header_hash) {  // checked before deciding; a mismatch here is a bug
         error = "decided prime value: header hash does not match the sealed block";
@@ -2076,6 +2154,9 @@ std::optional<Block> Engine::applyDecidedPrime(const PrimeSubmission& prime, con
         drops_.banks += stale ? 1 : 0;
         return stale;
     });
+    std::set<Hash256> included_cash;  // cash step 3: included (stale ones go in rebuildWaiting)
+    for (const auto& c : block->cash) included_cash.insert(sha3(encode(c)));
+    std::erase_if(pending_cash_, [&](const CashTx& c) { return included_cash.count(sha3(encode(c))) > 0; });
     std::set<Hash256> included_puzzles;  // puzzles part 1: included, stale commit nonces, reveals of settled puzzles
     for (const auto& z : block->puzzles) included_puzzles.insert(sha3(encode(z)));
     std::erase_if(pending_puzzles_, [&](const PuzzleTx& z) {

@@ -27,8 +27,11 @@ enum class Table : std::uint8_t {
     Accounts = 6,  // address -> leaf index, public key, nonce
     PoolsOpen = 7, // asset id -> (empty): the pools with a nonzero amount (paid out each epoch)
     Holdings = 8,  // address (length-prefixed) + asset id -> (empty): the assets an address has entries for
+    CashLeaves = 9,      // cash step 3: kind (series, denomination; 4 + 4 bytes) + index -> note commitment (32 bytes)
+    CashNullifiers = 10, // nullifier (32 bytes) -> kind + height
+    CashLots = 11,       // kind + sequence -> one lot of a vault (asset, amount), oldest first
 };
-constexpr std::size_t kTables = 9;
+constexpr std::size_t kTables = 12;
 
 // Calls f(key, value) for each key >= from that starts with prefix, in increasing byte order, until f
 // returns false.

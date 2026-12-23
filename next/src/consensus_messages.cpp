@@ -103,6 +103,11 @@ Bytes encode(const Value& v) {
             w.varint(v.contents.puzzles.size());
             for (const auto& z : v.contents.puzzles) w.bytes(primechain::next::encode(z));
         }
+        if (!v.contents.cash.empty()) {  // cash step 3: marker byte 6. The proofs are not hashed: each spend
+            w.u8(6);                     // names its proof's hash, and the wire carries the proofs after the value.
+            w.varint(v.contents.cash.size());
+            for (const auto& c : v.contents.cash) w.bytes(primechain::next::encode(c));
+        }
     }
     w.u8(v.previous ? 1 : 0);
     if (v.previous) w.bytes(encode(*v.previous));
@@ -120,6 +125,11 @@ std::vector<Hash256> attachedWorkHashes(const Value& v) {
 }
 
 Value withoutWorks(const Value& v) {
+    if (v.kind == Value::Kind::Prime && !v.contents.cash_proofs.empty()) {  // cash step 3: the log keeps no proofs
+        Value out = v;
+        out.contents.cash_proofs.clear();
+        return out;
+    }
     if (v.kind != Value::Kind::RingBatch || v.ring_works_dropped) return v;
     Value out = v;
     out.ring_work_hashes = attachedWorkHashes(v);
@@ -269,6 +279,13 @@ bool decode(const Bytes& data, Value& out, const Limits& limits, std::string& er
             r.u8(marker);
             if (!list(out.contents.puzzles, "puzzle transaction") || out.contents.puzzles.empty()) return fail("bad puzzle list");
         }
+        if (r.remaining() > 0 && data[data.size() - r.remaining()] == 6) {
+            std::uint8_t marker = 0;
+            r.u8(marker);
+            if (!list(out.contents.cash, "cash transaction") || out.contents.cash.empty() ||
+                out.contents.cash.size() > kMaxCashLeavesPerBlock + kCashSpendsPerBlock)
+                return fail("bad cash list");
+        }
     } else {
         return fail("unknown value kind");
     }
@@ -300,6 +317,7 @@ Value sealedValue(const Block& block, const Seal& seal) {
     v.contents.banks = block.banks;
     v.contents.refused = block.refused;
     v.contents.puzzles = block.puzzles;
+    v.contents.cash = block.cash;  // without the proofs: the value hash does not cover them
     v.contents.header_hash = blockHash(block.header);
     v.previous = seal.previous;
     return v;

@@ -56,6 +56,7 @@ enum class Type : std::uint8_t {
     Note = 40,  // M2: NOTE_ISSUE, NOTE_ENDORSE, NOTE_PAY (NoteTx)
     Bank = 41,  // M3: BANK_FOUND, redemptions, settlements, reserve moves (BankTx)
     Puzzle = 42,  // puzzles part 1: commits and reveals (PuzzleTx)
+    Cash = 43,    // cash step 3: a buy, or a spend with its proof (CashSubmission)
     // status and replies
     StatusRequest = 48,
     Status = 49,
@@ -86,6 +87,9 @@ enum class Type : std::uint8_t {
     // Light mode (docs/light-mode.md): one protocol puzzle per answer, on the public port.
     PuzzleRequest = 70,
     PuzzlePage = 71,
+    // Cash step 3: the cash state for wallets, on the public port.
+    CashRequest = 72,
+    CashPage = 73,
     // The bank protocol, phase 1 (bank_protocol.hpp; reference-bank.md): a bank's own service, side kBankService
     // only. Not wire::Message alternatives: bank_protocol.hpp encodes and decodes their bodies.
     BankHelloRequest = 80,
@@ -131,6 +135,11 @@ constexpr std::size_t kRevealOverhead = 512;  // a reveal's fields besides its c
 // the puzzle's state (1,024), and its open commits (kMaxPuzzleCommits, each at most
 // 10 + 10 + 258 + 32 + 74 + 19 + 1 bytes).
 constexpr std::size_t kPuzzlePageBytes = (64u << 10) + 1024 + kMaxPuzzleCommits * 404;
+// Cash step 3 (memory audit finding 5): a CASH_PAGE holds at most kCashPageKinds kinds (each with its
+// 100 roots) or kCashPageLeaves leaves. The limit is twice the largest page: decoding holds the frame and
+// the decoded digests at once (the decode-peak rule of the wire tests).
+constexpr std::size_t kCashPageKinds = 16, kCashPageLeaves = 2048;  // under the reveal, the largest public frame
+constexpr std::size_t kCashPageBytes = 2 * (kCashPageKinds * (kCashRecentRoots * 32 + 128) + kCashPageLeaves * 32) + 1024;
 
 struct TypeInfo {
     Type type;
@@ -282,6 +291,39 @@ struct PuzzlePage {
     bool operator==(const PuzzlePage&) const = default;
 };
 
+// Cash step 3: the cash state for wallets, from the validator's state at its tip, unproven (A4).
+//   Kinds     - the kinds after (series, denomination) (zero: from the first), with their recent roots;
+//   Leaves    - the leaves of one kind from index `from` (a wallet asks range after range; it never asks
+//               for the path of its own note);
+//   Nullifier - whether a nullifier is recorded.
+enum class CashQuery : std::uint8_t { Kinds = 1, Leaves = 2, Nullifier = 3 };
+struct CashRequest {
+    CashQuery what{CashQuery::Kinds};
+    std::uint32_t series{0}, denomination{0};
+    std::uint64_t from{0};
+    CashDigest nullifier{};
+    bool operator==(const CashRequest&) const = default;
+};
+struct CashKindInfo {
+    std::uint32_t series{0}, denomination{0};
+    CashRole role{CashRole::Value};
+    std::uint64_t leaves{0}, spent{0};
+    bool frozen{false};
+    Amount vault;                      // main-chain units in the kind's vault now
+    std::vector<CashDigest> roots;     // the recent roots, oldest first
+    bool operator==(const CashKindInfo&) const = default;
+};
+struct CashPage {
+    std::uint64_t height{0};
+    Hash256 tip{};
+    CashQuery what{CashQuery::Kinds};
+    std::vector<CashKindInfo> kinds;   // Kinds
+    std::vector<CashDigest> leaves;    // Leaves
+    bool spent{false};                 // Nullifier
+    bool more{false};                  // Kinds, Leaves: another page follows
+    bool operator==(const CashPage&) const = default;
+};
+
 // A3.2 N2: the validator-link handshake (docs/validator-program.md). Each side sends HELLO first,
 // then AUTH: its consensus-key signature over linkAuthPayload, which binds both sides' challenges
 // and keys, the network ID and the genesis hash. Validator links only.
@@ -307,7 +349,7 @@ using Message = std::variant<consensus::Proposal, consensus::Vote, consensus::De
                              BlocksRequest, BlocksChunk, RangeSubmission, PrimeSubmission, Transfer, GovernanceTx,
                              RingCommit, RingPayee, RingReveal, RingWork, StatusRequest, Status, SubmissionResult,
                              Hello, Auth, AccountRequest, Account, NoteTx, BankTx, AccountPageRequest, PuzzleTx,
-                             PuzzleRequest, PuzzlePage>;
+                             PuzzleRequest, PuzzlePage, CashSubmission, CashRequest, CashPage>;
 Type typeOf(const Message& message);
 
 // ---------------------------------------------------------------- frames

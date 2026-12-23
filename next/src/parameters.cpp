@@ -124,6 +124,9 @@ const std::vector<ParamSpec> kSpecs = {
     {Param::FxCapBtc, "open BTC position before any price (satoshi)", 0, u128(1) << 63, 100000000},
     {Param::FxCapUsdt, "open USDT position before any price (micro-USDT)", 0, u128(1) << 63, 100000000000ULL},
     {Param::FedMinInterest, "interest of a Fed loan, at least (blocks)", 0, 10000000, 11520},  // a day
+    {Param::CashRedeemWindow, "cash redemption window (blocks)", 1, 10000000, 1000},
+    {Param::CashRedeemShareBp, "cash redemptions per window, share of notes (bp)", 0, 10000, 500},
+    {Param::CashRedeemMin, "cash redemptions per window, at least", 0, 1000000, 4},
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }

@@ -2265,6 +2265,26 @@ three transactions.
     nullifier is spent.
 12. **Testnet 5:** this changes the block format and the state root, so it goes in at the next reset.
 
+**Cash step 3, built (2026-12-23; not on a testnet yet).** The state and the three transactions as
+decided above, in `next/src/engine_cash.cpp`, with the hashes and tree in `next/src/cash.cpp`.
+
+- **Tests:** `ctest -R next_cash`. The test opens the series by vote, then has a bank buy notes; the
+  buys left out are a buyer that is not an operations address and a buy over the kind limit. It then
+  makes a refresh and a redemption with real proofs about the test chain's own trees (vectors
+  `chain_refresh`, `chain_redeem`, made by the Rust prover from a witness file). It also checks the
+  refusals (another payee, a wrong mode, an unknown root, a note spent twice), a freeze by vote, and a
+  reopen from the store. Poseidon2 matches Plonky3's own known answer.
+- **The proofs beside the block:** the consensus value hashes the cash list, which holds each proof's
+  hash, but not the proofs. The wire carries the proofs after the value, as it carries ring works. A
+  proposal without them is refused. A decided value or a stored block is replayed without them. A
+  validator keeps proofs for 1,000 blocks.
+- **For wallets:** a CASH submission (a buy, or a spend with its proof) and CASH_REQUEST / CASH_PAGE
+  (the kinds with their roots, leaves 2,048 per page, whether a nullifier is spent).
+- **Not yet:** Plonky3's own verifier as the second check (step 4); the wallet's prover and commands
+  (step 5); the presentation window and pro-rata payout of a frozen kind (before cash opens).
+- **Payee (decided, founder, 2026-12-23):** a redemption's payee is read as a `pchy2_` address, since the 20 bytes do not
+  name the kind of address. A `pcpq1_` holder redeems to a `pchy2_` address of their own.
+
 ### Isogeny cash from block work (research idea, 2026-12-19; not a decision)
 
 **Update the same day: the block-work part does not hold.** PEGASIS (Dartois

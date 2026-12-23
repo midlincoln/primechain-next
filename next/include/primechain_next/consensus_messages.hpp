@@ -23,6 +23,8 @@ struct PrimeContents {
     std::vector<BankTx> banks;             // M3
     std::vector<RefusalMark> refused;          // bank drill fix 1: included as refused
     std::vector<PuzzleTx> puzzles;             // puzzles part 1
+    std::vector<CashTx> cash;                  // cash step 3
+    std::vector<Bytes> cash_proofs;            // the cash sidecar: the proof of each spend in `cash`, in order (not in the block)
     Hash256 header_hash{};
 };
 

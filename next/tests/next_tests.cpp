@@ -3978,6 +3978,223 @@ void certificateTests() {
     std::cout << "certificates: Miller-Rabin, Pratt steps and refusals, incremental Merkle tree ok\n";
 }
 
+// Cash step 3 (monetary-layer.md, "Cash step 3, the remaining details"): series opened by vote, notes
+// bought by a bank, a refresh and a redemption with real proofs about this chain's trees (the vectors
+// chain_refresh and chain_redeem, made from cash_tests' fixed notes by the Rust prover), the limits,
+// a freeze by vote, and a reopen from the store.
+void cashTests(const std::string& vectors) {
+    namespace fs = std::filesystem;
+    std::string tmpl = (fs::temp_directory_path() / "pcnext-cash-XXXXXX").string();
+    require(mkdtemp(tmpl.data()) != nullptr, "temp dir");
+    const std::string dir = (fs::path(tmpl) / "chain").string();
+    Policy policy;
+    policy.governance_notice = 3;
+    policy.epoch_length = 100000;
+    policy.snapshot_interval = 5;
+    policy.parameters[pid(Param::BankMinCapital)] = 3000;
+    policy.parameters[pid(Param::BankWaiting)] = 1;
+    policy.parameters[pid(Param::CashKindLimit)] = 3000;   // three notes of 1,000
+    policy.parameters[pid(Param::CashTotalLimit)] = 5000;
+    const Val val = newVal(policy.network_id);
+    Genesis genesis;
+    genesis.validators.push_back(val.record);
+    const std::vector<Miner> miners{newMiner(), newMiner()};
+    const Miner& F = miners[0];
+    const Miner D = newMiner(), O = newMiner();
+    const std::vector<const Miner*> everyone{&F, &D, &O};
+    const Address payee = "pchy2_00112233445566778899aabbccddeeff00112233";
+    std::string error;
+    auto e = Engine::open(dir, policy, genesis, error);
+    require(e.has_value(), "create store: " + error);
+    mineTo(*e, 3000, miners);
+    const Integer a = assetWith(*e, F, 7000);
+    std::uint64_t f_nonce = e->nonce(F.address);
+    require(e->submitTransfer(makeTransfer(*e, F, {{a, Amount(6201)}}, {{a, Amount(6200), O.address}}, a, 1, ++f_nonce), error),
+            "pay in: " + error);
+    mineDecided(*e, miners);
+    BankTx found = makeBank(*e, F, BankKind::Found, ++f_nonce, a);
+    found.name = "Cash Test Bank";
+    found.founders = {{F.address, Amount(3000)}};
+    found.roles = {{BankRole::Deposit, D.address}, {BankRole::Operations, O.address}};
+    signBank(*e, found, F, everyone);
+    require(e->submitBank(found, error), "found: " + error);
+    for (int i = 0; i < 3; ++i) mineDecided(*e, miners);
+    require(e->banks().banks.size() == 1 && bankActive(e->banks().banks.begin()->second), "the bank is active");
+    require(e->blocks().back().header.privacy_root == Hash256{}, "no cash series: privacy_root is zero");
+
+    std::uint64_t sequence = 0;
+    auto vote = [&](GovernanceProposal prop) {
+        prop.network_id = policy.network_id;
+        prop.validator_set_digest = e->validatorSetDigest();
+        prop.expiry_height = e->height() + 50;
+        prop.sequence = ++sequence;
+        GovernanceTx t;
+        t.kind = GovernanceTxKind::Vote;
+        t.proposal = prop;
+        t.signer_key = val.consensus.key.public_key;
+        t.signature = sign(val.consensus, governanceSigningPayload(t));
+        const bool ok = e->submitGovernance(t, error);
+        if (!ok) --sequence;
+        return ok;
+    };
+    auto series = [&](std::uint32_t n, CashRole role, std::vector<std::uint32_t> dens) {
+        GovernanceProposal p;
+        p.kind = GovernanceKind::CashSeriesOpen;
+        p.cash_series = {n, role, std::move(dens)};
+        return p;
+    };
+    require(!vote(series(0, CashRole::Value, {1000})) && error.find("count from 1") != std::string::npos, "series 0 refused: " + error);
+    require(!vote(series(1, CashRole::Value, {1000, 1000})) && error.find("increasing") != std::string::npos, "denominations increase: " + error);
+    require(!vote(series(1, CashRole::Value, {})) && error.find("1 to 8") != std::string::npos, "a series has a denomination: " + error);
+    require(vote(series(1, CashRole::Value, {1000, 10000})), "open value series 1: " + error);
+    for (int i = 0; i < 6 && e->cashSeries().empty(); ++i) mineDecided(*e, miners);
+    require(vote(series(2, CashRole::Stamp, {10})), "open stamp series 2: " + error);
+    for (int i = 0; i < 6 && e->cashSeries().size() < 2; ++i) mineDecided(*e, miners);
+    require(e->cashSeries().size() == 2 && e->cashKinds().size() == 3, "two series, three kinds");
+    mineDecided(*e, miners);  // a vote takes effect after its block is sealed: the next header commits it
+    require(e->blocks().back().header.privacy_root == e->cashRoot() && e->cashRoot() != Hash256{}, "privacy_root commits to the cash state");
+
+    // The fixed notes (cash_tests.cpp, writeChainWitnesses).
+    const cash::Felt net = cash::networkNumber(policy.network_id);
+    std::vector<cash::Digest> values, stamps;
+    for (std::uint32_t i = 0; i < 3; ++i) values.push_back(cash::noteCommitment({i + 1, 21, 22, 23}, {i + 101, 31, 32, 33}, 1000, 1, net));
+    for (std::uint32_t j = 0; j < 2; ++j) stamps.push_back(cash::noteCommitment({j + 51, 41, 42, 43}, {j + 151, 61, 62, 63}, 10, 2, net));
+    std::uint64_t o_nonce = e->nonce(O.address);
+    auto buy = [&](const Miner& who, std::uint64_t nonce, std::uint32_t s, std::uint32_t d, std::vector<cash::Digest> leaves) {
+        CashTx t;
+        t.network_id = policy.network_id;
+        t.kind = CashTxKind::Buy;
+        t.buyer = who.address;
+        t.series = s;
+        t.denomination = d;
+        t.money = {{a, Amount(static_cast<std::uint64_t>(d) * leaves.size())}};
+        t.leaves = std::move(leaves);
+        t.fee_asset = a;
+        t.fee = Amount(1);
+        t.nonce = nonce;
+        if (!e->hasKey(who.address)) t.public_key = who.key.public_key;
+        t.signature = sign(who, cashSigningPayload(t));
+        return t;
+    };
+    {
+        CashTx nine = buy(O, o_nonce + 1, 1, 1000, std::vector<cash::Digest>(9, values[0]));
+        require(!e->submitCash(nine, {}, error), "nine notes in one buy are refused");
+        CashTx stranger = buy(D, e->nonce(D.address) + 1, 1, 1000, {values[0]});  // the deposit address, not operations
+        require(e->submitCash(stranger, {}, error), "form ok: " + error);
+        CashTx four = buy(O, o_nonce + 3, 1, 1000, {values[0], values[1], values[2], values[0]});  // 4,000 > the kind limit (waits; never fits)
+        require(e->submitCash(four, {}, error), "form ok: " + error);
+        mineDecided(*e, miners);
+        require(e->blocks().back().cash.empty() && e->cashKinds().at({1, 1000}).tree.size == 0, "a non-operations buyer and a buy over the limit are left out");
+    }
+    require(e->submitCash(buy(O, ++o_nonce, 1, 1000, values), {}, error), "buy three notes: " + error);
+    require(e->submitCash(buy(O, ++o_nonce, 2, 10, stamps), {}, error), "buy two stamps: " + error);
+    mineDecided(*e, miners);
+    {
+        const auto& v = e->cashKinds().at({1, 1000});
+        const auto& s = e->cashKinds().at({2, 10});
+        cash::Tree tv, ts;
+        for (const auto& x : values) tv.append(x);
+        for (const auto& x : stamps) ts.append(x);
+        require(e->blocks().back().cash.size() == 2 && v.tree == tv && s.tree == ts && v.roots == std::vector<cash::Digest>{tv.root()} &&
+                    s.roots == std::vector<cash::Digest>{ts.root()},
+                "the notes are in the trees and the roots recorded");
+        require(e->mainBalance(cashVaultAddress(1, 1000)) == Amount(3000) && e->mainBalance(cashVaultAddress(2, 10)) == Amount(20),
+                "the vaults hold the notes' value");
+        require(e->cashLeaves({1, 1000}, 0, 100) == values && e->cashLeaves({1, 1000}, 2, 100) == std::vector<cash::Digest>{values[2]},
+                "leaves are served in ranges");
+        require(e->blocks().back().header.privacy_root == e->cashRoot(), "privacy_root follows the cash state");
+    }
+
+    auto readBytes = [](const std::string& path) {
+        std::ifstream f(path, std::ios::binary);
+        return Bytes(std::istreambuf_iterator<char>(f), {});
+    };
+    auto spend = [&](const std::string& name, CashTxKind kind, Bytes& proof) {
+        proof = readBytes(vectors + "/" + name + ".proof");
+        require(!proof.empty(), "vector " + name + " is missing");
+        std::ifstream f(vectors + "/" + name + ".public");
+        CashTx t;
+        t.network_id = policy.network_id;
+        t.kind = kind;
+        for (auto& x : t.public_values) f >> x;
+        t.proof_hash = sha3(proof);
+        return t;
+    };
+    Bytes refresh_proof, redeem_proof;
+    const CashTx refresh = spend("chain_refresh", CashTxKind::Refresh, refresh_proof);
+    const CashTx redeem = spend("chain_redeem", CashTxKind::Redeem, redeem_proof);
+    require(cash::Digest{refresh.public_values[0], refresh.public_values[1], refresh.public_values[2], refresh.public_values[3],
+                         refresh.public_values[4], refresh.public_values[5], refresh.public_values[6], refresh.public_values[7]} ==
+                e->cashKinds().at({1, 1000}).roots.back(),
+            "the vector's root is this chain's root (rerun chain-witness and the prover if the notes changed)");
+    {
+        CashTx wrong = refresh;
+        wrong.proof_hash[0] ^= 1;
+        require(!e->submitCash(wrong, refresh_proof, error) && error == "the proof does not match its hash", "proof hash checked: " + error);
+        wrong = refresh;
+        wrong.kind = CashTxKind::Redeem;
+        require(!e->submitCash(wrong, refresh_proof, error) && error.find("mode") != std::string::npos, "mode checked: " + error);
+        wrong = redeem;
+        wrong.public_values[32] ^= 1;  // another payee
+        require(!e->submitCash(wrong, redeem_proof, error) && error.find("refused") != std::string::npos, "another payee refused: " + error);
+        wrong = refresh;
+        wrong.public_values[0] ^= 1;  // a root never recorded
+        require(!e->submitCash(wrong, refresh_proof, error) && error.find("last 100") != std::string::npos, "unknown root refused: " + error);
+    }
+    const Amount fed0 = e->mainBalance(fedFundAddress());
+    require(e->submitCash(refresh, refresh_proof, error), "refresh: " + error);
+    require(!e->submitCash(refresh, refresh_proof, error), "the same spend twice is refused");
+    mineDecided(*e, miners);
+    {
+        const auto& v = e->cashKinds().at({1, 1000});
+        const auto& s = e->cashKinds().at({2, 10});
+        const cash::Digest out{refresh.public_values[32], refresh.public_values[33], refresh.public_values[34], refresh.public_values[35],
+                               refresh.public_values[36], refresh.public_values[37], refresh.public_values[38], refresh.public_values[39]};
+        require(e->blocks().back().cash.size() == 1 && v.tree.size == 4 && v.spent == 1 && s.spent == 1 && v.roots.size() == 2 &&
+                    e->cashLeaves({1, 1000}, 3, 1) == std::vector<cash::Digest>{out},
+                "the refresh spends a note and a stamp and adds the new note");
+        require(e->mainBalance(cashVaultAddress(1, 1000)) == Amount(3000) && e->mainBalance(cashVaultAddress(2, 10)) == Amount(10) &&
+                    e->mainBalance(fedFundAddress()) == *fed0.add(Amount(10)),
+                "the stamp's value goes to the Fed fund");
+        require(e->cashNullifierSpent({refresh.public_values[16], refresh.public_values[17], refresh.public_values[18], refresh.public_values[19],
+                                       refresh.public_values[20], refresh.public_values[21], refresh.public_values[22], refresh.public_values[23]}),
+                "the nullifier is recorded");
+        require(!e->submitCash(refresh, refresh_proof, error) && error == "a note already spent", "a spent note is refused: " + error);
+    }
+    require(e->submitCash(redeem, redeem_proof, error), "redeem: " + error);
+    mineDecided(*e, miners);
+    require(e->blocks().back().cash.size() == 1 && e->balance(payee, a) == Amount(1000) &&
+                e->mainBalance(cashVaultAddress(1, 1000)) == Amount(2000) && e->mainBalance(cashVaultAddress(2, 10)) == Amount(0) &&
+                e->cashKinds().at({1, 1000}).window_redeemed == 1 && e->cashKinds().at({1, 1000}).tree.size == 4,
+            "the redemption pays the payee from the vault, oldest primes first, and adds no note");
+
+    // A freeze by vote takes effect at once; the kind then takes no buy.
+    GovernanceProposal freeze;
+    freeze.kind = GovernanceKind::CashFreeze;
+    freeze.cash_kind_series = 1;
+    freeze.cash_kind_denomination = 1000;
+    require(!vote(freeze) && error.find("report") != std::string::npos, "a freeze names its report: " + error);
+    freeze.evidence = sha3(Bytes{'r'});
+    require(vote(freeze), "freeze vote: " + error);
+    mineDecided(*e, miners);
+    mineDecided(*e, miners);
+    require(e->cashKinds().at({1, 1000}).frozen && !e->cashKinds().at({2, 10}).frozen, "the kind is frozen, the others not");
+    require(!e->submitCash(buy(O, e->nonce(O.address) + 1, 1, 1000, {values[0]}), {}, error) && error == "the kind is frozen",
+            "a frozen kind takes no buy: " + error);
+
+    // Reopen from the store: the same cash state, with no proof needed for the replay.
+    const auto kinds = e->cashKinds();
+    const Hash256 root = e->cashRoot();
+    const std::uint64_t height = e->height();
+    e.reset();
+    auto again = Engine::open(dir, policy, genesis, error);
+    require(again.has_value(), "reopen: " + error);
+    require(again->height() == height && again->cashKinds() == kinds && again->cashRoot() == root &&
+                again->cashLeaves({1, 1000}, 0, 100).size() == 4,
+            "the cash state survives a reopen");
+    std::cout << "cash: series by vote, bank buys, a refresh and a redemption with real proofs, limits, freeze, reopen ok\n";
+}
+
 int main(int argc, char** argv) {
     try {
         const std::string mode = argc > 1 ? argv[1] : "engine";
@@ -4000,6 +4217,7 @@ int main(int argc, char** argv) {
         else if (mode == "banks_real") banksRealTests();
         else if (mode == "certificates") certificateTests();
         else if (mode == "puzzles") puzzleTests();
+        else if (mode == "cash") cashTests(argc > 2 ? argv[2] : "experiments/stark_cash/vectors");
         else throw std::runtime_error("usage: primechain-next-tests codec|engine|transfers|persistence|parameters|chain|caps|memo [limit]");
         return 0;
     } catch (const std::exception& e) {

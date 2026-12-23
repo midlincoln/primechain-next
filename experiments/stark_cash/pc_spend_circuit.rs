@@ -207,6 +207,56 @@ fn witness(rows: usize, rng: &mut StdRng) -> (Vec<[F; 16]>, Vec<F>, Vec<F>) {
     (inputs, bits, pubv)
 }
 
+/// A witness from a file (whitespace-separated numbers), for proofs about real trees (the validator's
+/// tests, and the wallet later): mode, network; then for the value note and the stamp: denomination,
+/// series, key[4], randomness[4], leaf index, 32 siblings of 8 values (bottom up); then for mode 0 the
+/// new note's key[4] and randomness[4], for mode 1 the payee's 8 values of 20 bits.
+fn witness_from_file(rows: usize, path: &str, rng: &mut StdRng) -> (Vec<[F; 16]>, Vec<F>, Vec<F>) {
+    let perm = default_babybear_poseidon2_16();
+    let h = |x: [F; 16]| -> [F; 8] { let o = perm.permute(x); core::array::from_fn(|i| o[i]) };
+    let text = std::fs::read_to_string(path).expect("witness file");
+    let mut it = text.split_whitespace().map(|w| w.parse::<u64>().expect("a number"));
+    let mut next = || it.next().expect("witness too short");
+    let mut felt = || { let v = next(); assert!(v < 2013265921, "not a field element"); F::new(v as u32) };
+    let mode = felt(); let net = felt();
+    let mut inputs: Vec<[F; 16]> = (0..rows).map(|_| rng.random()).collect();
+    let mut bits = vec![F::ZERO; rows];
+    let mut pubv = vec![F::ZERO; NPUB];
+    let mut note = |r_nf: usize, pub_root: usize, pub_nf: usize, p_den: usize, p_ser: usize, felt: &mut dyn FnMut() -> F| {
+        let den = felt(); let series = felt();
+        let key: [F; 4] = core::array::from_fn(|_| felt()); let rnd: [F; 4] = core::array::from_fn(|_| felt());
+        let index = { use p3_field::PrimeField32; felt().as_canonical_u32() as u64 };
+        let mut nf_in = [F::ZERO; 16]; nf_in[..4].copy_from_slice(&key);
+        nf_in[4] = F::new(TAG_NF); nf_in[5] = den; nf_in[6] = series; nf_in[7] = net;
+        let mut cm_in = [F::ZERO; 16]; cm_in[..4].copy_from_slice(&key); cm_in[4..8].copy_from_slice(&rnd);
+        cm_in[8] = den; cm_in[9] = series; cm_in[10] = net; cm_in[11] = F::new(TAG_CM);
+        inputs[r_nf] = nf_in; inputs[r_nf + 1] = cm_in;
+        pubv[pub_nf..pub_nf + 8].copy_from_slice(&h(nf_in));
+        let mut cur = h(cm_in);
+        for lvl in 0..DEPTH {
+            let sib: [F; 8] = core::array::from_fn(|_| felt()); let bit = (index >> lvl) & 1 == 1;
+            let mut x = [F::ZERO; 16];
+            if bit { x[..8].copy_from_slice(&sib); x[8..].copy_from_slice(&cur); } else { x[..8].copy_from_slice(&cur); x[8..].copy_from_slice(&sib); }
+            let r = r_nf + 2 + lvl; inputs[r] = x; bits[r] = if bit { F::ONE } else { F::ZERO };
+            cur = h(x);
+        }
+        pubv[pub_root..pub_root + 8].copy_from_slice(&cur);
+        pubv[p_den] = den; pubv[p_ser] = series;
+    };
+    note(R_NFV, 0, 16, P_DV, P_SV, &mut felt);
+    note(R_NFS, 8, 24, P_DS, P_SS, &mut felt);
+    if mode == F::ONE {
+        for k in 0..8 { let v = felt(); use p3_field::PrimeField32; assert!(v.as_canonical_u32() < (1 << 20)); pubv[32 + k] = v; }
+    } else {
+        let mut o = [F::ZERO; 16];
+        for k in 0..8 { o[k] = felt(); }
+        o[8] = pubv[P_DV]; o[9] = pubv[P_SV]; o[10] = net; o[11] = F::new(TAG_CM);
+        inputs[R_OUT] = o; pubv[32..40].copy_from_slice(&h(o));
+    }
+    pubv[P_NET] = net; pubv[P_MODE] = mode;
+    (inputs, bits, pubv)
+}
+
 fn main() {
     let rows = env("ROWS", 128);
     let log_blowup = env("BLOWUP", 2);
@@ -248,7 +298,8 @@ fn main() {
 
     let mut rng = seeded();
     let t = Instant::now();
-    let (inputs, bits, pubv) = witness(rows, &mut rng);
+    let from_file = std::env::var("WITNESS").ok();
+    let (inputs, bits, pubv) = match &from_file { Some(p) => witness_from_file(rows, p, &mut rng), None => witness(rows, &mut rng) };
     let rc = RoundConstants::<F, 16, 4, 13>::new(RC_I, RC_P, RC_F);
     let pt = generate_trace_rows::<F, LL, 16, 7, 1, 4, 13>(inputs, &rc, 0);
     let mut v = Vec::with_capacity(rows * WIDTH);
@@ -274,6 +325,16 @@ fn main() {
         println!("golden transcript: {} Keccak calls written to {path}", calls.len());
     }
     ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    if from_file.is_some() {
+        // A proof about a real tree: write it and its public values (ordinary numbers), and stop.
+        use p3_field::PrimeField32;
+        let out = std::env::var("OUT").expect("OUT: the path stem for .proof and .public");
+        std::fs::write(format!("{out}.proof"), &bytes).unwrap();
+        let pv: Vec<String> = pubv.iter().map(|x| x.as_canonical_u32().to_string()).collect();
+        std::fs::write(format!("{out}.public"), pv.join(" ") + "\n").unwrap();
+        println!("proof {} bytes in {:.2} s, verified; written to {out}.proof and {out}.public", bytes.len(), t_prove);
+        return;
+    }
 
     // Attacks: each must be refused.
     let mut refused = Vec::new();

@@ -8,6 +8,7 @@
 #include "primechain_next/model.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/banks.hpp"
+#include "primechain_next/cash.hpp"
 #include "primechain_next/notes.hpp"
 #include "primechain_next/parameters.hpp"
 #include "primechain_next/registry.hpp"
@@ -26,6 +27,23 @@ namespace primechain::next {
 
 // Testnet 2: snapshots without the divisor map (D2 revised) and with the asset tree's order (D21).
 constexpr std::uint64_t kSnapshotVersion = 2;
+
+// Cash step 3: one kind of note (series, denomination) as validators keep it (light state).
+using CashKindId = std::pair<std::uint32_t, std::uint32_t>;
+struct CashKindState {
+    CashRole role{CashRole::Value};
+    cash::Tree tree;
+    std::vector<cash::Digest> roots;          // the last kCashRecentRoots, oldest first: one per block that changed the tree
+    std::uint64_t spent{0};                   // nullifiers recorded (two per spend: one in each kind)
+    Hash256 nullifier_chain{};                // h = sha3(h || nullifier), over every nullifier in order
+    bool frozen{false};
+    std::uint64_t window{0}, window_outstanding{0}, window_redeemed{0};  // the redemption speed limit
+    std::uint64_t lots_head{0}, lots_tail{0};  // the vault's lots in the state store, oldest first
+    Amount head_used;                         // already paid out of the lot at lots_head
+    Hash256 lots_chain{};                     // h = sha3(h || lot), over every lot added
+    bool changed{false};                      // the tree changed in the open block (not state)
+    bool operator==(const CashKindState&) const = default;
+};
 
 struct Policy {
     std::string network_id{"primechain-next-dev"};
@@ -150,7 +168,10 @@ public:
     bool submitPrime(const PrimeSubmission& prime, std::string& error);  // form and signature only
     std::optional<PrimeSubmission> bestPendingPrime() const;           // first one valid now
     std::optional<PrimeContents> buildPrimeContents(const PrimeSubmission& prime, std::string& error) const;
-    bool checkPrimeValue(const PrimeSubmission& prime, const PrimeContents& contents, std::string& error) const;
+    // trust_cash_proofs: a decided value received with its certificate (catch-up) need not carry the
+    // proofs of its cash spends (memory audit finding 3).
+    bool checkPrimeValue(const PrimeSubmission& prime, const PrimeContents& contents, std::string& error,
+                         bool trust_cash_proofs = false) const;
     std::optional<Block> applyDecidedPrime(const PrimeSubmission& prime, const PrimeContents& contents,
                                            std::string& error);
 
@@ -262,10 +283,10 @@ public:
     // counted here; included ones are not counted. Statistics of this process, not state.
     struct MempoolDrops {
         std::uint64_t ranges{0}, primes{0}, transfers{0}, governance{0}, ring_commits{0}, ring_payees{0},
-            ring_reveals{0}, ring_works{0}, notes{0}, banks{0}, puzzles{0};
+            ring_reveals{0}, ring_works{0}, notes{0}, banks{0}, puzzles{0}, cash{0};
         std::uint64_t total() const {
             return ranges + primes + transfers + governance + ring_commits + ring_payees + ring_reveals + ring_works + notes +
-                   banks + puzzles;
+                   banks + puzzles + cash;
         }
     };
     const MempoolDrops& mempoolDrops() const { return drops_; }
@@ -274,7 +295,7 @@ public:
     std::size_t mempoolCount() const {
         return pending_.size() + pending_primes_.size() + pending_transfers_.size() + pending_governance_.size() +
                pendingRingCount() + pending_works_.size() + pending_notes_.size() +
-               pending_banks_.size() + pending_puzzles_.size();
+               pending_banks_.size() + pending_puzzles_.size() + pending_cash_.size();
     }
 
     // M2 Notes, part 1 (engine_notes.cpp). Submission checks form, signatures, fee minimum and that the
@@ -295,6 +316,20 @@ public:
     bool submitPuzzle(const PuzzleTx& tx, std::string& error);
     const PuzzleTable& puzzles() const { return puzzles_; }
     std::size_t pendingPuzzleCount() const { return pending_puzzles_.size(); }
+
+    // Cash step 3 (engine_cash.cpp). A buy: form, signature and nonce ahead at submission (at most [8]
+    // waiting). A spend: its proof (kept by hash), the cheap checks first, then our verifier within a
+    // budget of 4 a second for all clients together; at most 64 waiting, one per nullifier.
+    bool submitCash(const CashTx& tx, const Bytes& proof, std::string& error);
+    const std::map<std::uint32_t, CashRole>& cashSeries() const { return cash_series_; }
+    const std::map<CashKindId, CashKindState>& cashKinds() const { return cash_kinds_; }
+    bool cashNullifierSpent(const cash::Digest& nullifier) const;
+    std::vector<cash::Digest> cashLeaves(const CashKindId& kind, std::uint64_t from, std::size_t max) const;
+    std::size_t pendingCashCount() const { return pending_cash_.size(); }
+    // The proofs travel beside the block (the cash sidecar): kept here by hash, not state.
+    void addCashProof(const Bytes& proof);
+    std::optional<Bytes> cashProof(const Hash256& proof_hash) const;
+    Hash256 cashRoot() const;  // privacy_root: zero until a cash series is open
 
     // Key registry: each key is stored once (in the block where it is first accepted).
     bool hasKey(const Address& address) const;  // a registered key (state store: accounts)
@@ -536,7 +571,7 @@ private:
     // per sender at most kMaxWaitingPerSender items and nonces at most kMaxNonceAhead past the chain's; per
     // list at most kMaxWaitingBytes; an item still waiting after kMaxWaitingBlocks is dropped. Rebuilt after
     // every block from the lists themselves (rebuildWaiting).
-    enum WaitingList : std::size_t { kWaitTransfers, kWaitGovernance, kWaitCommits, kWaitPayees, kWaitNotes, kWaitBanks, kWaitPuzzles, kWaitLists };
+    enum WaitingList : std::size_t { kWaitTransfers, kWaitGovernance, kWaitCommits, kWaitPayees, kWaitNotes, kWaitBanks, kWaitPuzzles, kWaitCash, kWaitLists };
     std::map<Hash256, std::uint64_t> waiting_since_;      // item hash -> the height when it arrived
     std::map<std::string, std::size_t> waiting_by_;       // sender (or "key:" + a governance signer) -> items waiting
     std::array<std::size_t, kWaitLists> waiting_bytes_{}; // encoded bytes per list
@@ -581,6 +616,35 @@ private:
     std::set<std::uint64_t> auction_liens_;                   // rings pledged by a version 3 issue: part 2 rules (state; light)
     std::vector<PuzzleTx> pending_puzzles_, included_puzzles_; // puzzles part 1
     PuzzleTable puzzles_;                                     // puzzles part 1 (state; light, as notes_)
+    // Cash step 3 (engine_cash.cpp). The series and kinds are light state; leaves, nullifiers and vault
+    // lots are state store tables.
+    std::map<std::uint32_t, CashRole> cash_series_;
+    std::map<CashKindId, CashKindState> cash_kinds_;
+    std::vector<CashTx> pending_cash_, included_cash_;
+    struct CashCache {                                        // not state; shared by dry-run copies (a cache)
+        std::map<Hash256, Bytes> proofs;                      // by sha3 of the proof
+        std::set<Hash256> verified;                           // spends (cashTxId) whose proof our verifier accepted
+        std::map<Hash256, std::uint64_t> seen, included;      // proof hash -> height it arrived, height of its block
+        struct { double tokens{4.0}, at{0.0}; } bucket;       // the verification budget
+    };
+    std::shared_ptr<CashCache> cash_cache_ = std::make_shared<CashCache>();
+    struct { std::size_t leaves{0}, spends{0}, refreshes{0}; } cash_block_;  // the open block's use of the cash limits
+    bool cash_trust_proofs_{false};                           // replaying certified blocks: proofs not needed (audit finding 3)
+    bool checkCashForm(const CashTx& tx, std::string& error) const;
+    bool checkCashSpendState(const CashTx& tx, std::string& error) const;
+    bool cashProofAccepted(const CashTx& tx, std::string& error) const;
+    bool checkCashProposal(const GovernanceProposal& p, std::string& error) const;
+    void activateCashProposal(const GovernanceProposal& p);
+    bool applyCash(const CashTx& tx, std::string& error);
+    void cashBegin();
+    void cashStep();
+    void addCashLot(CashKindState& k, const CashKindId& id, const NoteMoney& m);
+    void addCashLeaf(CashKindState& k, const CashKindId& id, const cash::Digest& leaf);
+    void payFromVault(CashKindState& k, const CashKindId& id, const Address& to, const Amount& amount, const Hash256& item);
+    std::optional<Amount> cashOutstanding(const CashKindId* only) const;
+    void pruneCashProofs(const Block& sealed);              // after each sealed block (not in dry runs)
+    void encodeCash(Writer& w) const;
+    bool decodeCash(Reader& r, std::string& error);
     bool checkPuzzleForm(const PuzzleTx& tx, std::string& error) const;
     bool checkPuzzleProposal(const GovernanceProposal& p, std::string& error) const;
     bool applyPuzzle(const PuzzleTx& tx, std::uint64_t index, std::string& error);

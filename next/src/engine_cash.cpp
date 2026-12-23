@@ -1,0 +1,566 @@
+// Cash, step 3 (docs/monetary-layer.md, "Wiring cash into the protocol" and "Cash step 3, the remaining
+// details"; decided 2026-12-23).
+//
+// A kind (series, denomination) is opened by a CashSeriesOpen vote. Each kind has a keyless vault, a
+// depth-32 Poseidon2 tree of note commitments, its last 100 roots, a count and running hash of its
+// nullifiers, and a frozen flag. A bank buys notes into a kind's tree by paying their value into the
+// vault. A spend (refresh or redemption) carries the public values of a STARK proof; the proof travels
+// beside the block. A spend uses up a value note and a stamp (two nullifiers): the stamp's value goes
+// to the Fed fund; a refresh adds the new note, a redemption pays the payee from the vault, oldest
+// primes first. Cash transactions are never included as refused: an invalid one is left out (live) or
+// makes the block invalid (strict).
+//
+// In the state store: the leaves of every kind (wallets fetch them in ranges), the nullifiers (looked
+// up, never loaded whole) and each vault's lots in the order they came in. The per-kind records are in
+// the light state and committed by privacy_root.
+#include "primechain_next/engine.hpp"
+#include "primechain_next/stark_spend.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <stdexcept>
+
+namespace primechain::next {
+
+namespace stark = primechain_next::stark;
+
+namespace {
+using state::Table;
+using Kid = CashKindId;
+
+Bytes kindKey(const Kid& k) {
+    Bytes out;
+    for (std::uint32_t v : {k.first, k.second})
+        for (int b = 3; b >= 0; --b) out.push_back(static_cast<std::uint8_t>(v >> (8 * b)));
+    return out;
+}
+Bytes indexedKey(const Kid& k, std::uint64_t i) {
+    Bytes out = kindKey(k);
+    state::appendU64(out, i);
+    return out;
+}
+Bytes digestBytes(const cash::Digest& d) {
+    Bytes out;
+    cash::appendDigest(out, d);
+    return out;
+}
+cash::Digest slice(const std::array<std::uint32_t, kCashPublicValues>& pv, std::size_t at) {
+    cash::Digest d;
+    for (std::size_t i = 0; i < 8; ++i) d[i] = pv[at + i];
+    return d;
+}
+void writeDigest(Writer& w, const cash::Digest& d) {
+    for (auto v : d) w.varint(v);
+}
+bool readDigest(Reader& r, cash::Digest& d) {
+    for (auto& v : d) {
+        std::uint64_t x = 0;
+        if (!r.varint(x) || x >= cash::kFieldP) return false;
+        v = static_cast<std::uint32_t>(x);
+    }
+    return true;
+}
+Hash256 chain(const Hash256& h, const Bytes& item) {
+    Writer w;
+    w.hash(h);
+    w.bytes(item);
+    return sha3(w.data());
+}
+constexpr std::size_t kMaxWaitingSpends = 64;      // memory audit, finding 2
+constexpr double kVerificationsPerSecond = 4.0;    // memory audit, finding 1 (all clients together)
+Kid cashValueKind(const CashTx& t) {
+    return {t.public_values[stark::kPubValueSeries], t.public_values[stark::kPubValueDenom]};
+}
+Kid cashStampKind(const CashTx& t) {
+    return {t.public_values[stark::kPubStampSeries], t.public_values[stark::kPubStampDenom]};
+}
+}  // namespace
+
+// ---------------------------------------------------------------- the votes
+
+bool Engine::checkCashProposal(const GovernanceProposal& p, std::string& error) const {
+    if (p.kind == GovernanceKind::CashSeriesOpen) {
+        const auto& s = p.cash_series;
+        if (s.series == 0) { error = "governance: cash series count from 1"; return false; }
+        if (cash_series_.count(s.series)) { error = "governance: that cash series is already open"; return false; }
+        if (s.role != CashRole::Value && s.role != CashRole::Stamp) { error = "governance: unknown cash role"; return false; }
+        if (s.denominations.empty() || s.denominations.size() > kMaxCashDenominations) {
+            error = "governance: a cash series has 1 to 8 denominations";
+            return false;
+        }
+        for (std::size_t i = 0; i < s.denominations.size(); ++i) {
+            const auto d = s.denominations[i];
+            if (d == 0 || d >= cash::kFieldP || (i > 0 && d <= s.denominations[i - 1])) {
+                error = "governance: cash denominations are increasing, each from 1 to p - 1";
+                return false;
+            }
+        }
+        return true;
+    }
+    if (p.kind == GovernanceKind::CashFreeze) {
+        if (!cash_kinds_.count({p.cash_kind_series, p.cash_kind_denomination})) { error = "governance: no such cash kind"; return false; }
+        if (p.cash_freeze && p.evidence == Hash256{}) {
+            error = "governance: a cash freeze needs the hash of its report";
+            return false;
+        }
+    }
+    return true;
+}
+
+void Engine::activateCashProposal(const GovernanceProposal& p) {
+    if (p.kind == GovernanceKind::CashSeriesOpen) {
+        const auto& s = p.cash_series;
+        if (s.series != cash_series_.size() + 1 || cash_series_.count(s.series)) return;  // series count from 1, in order
+        cash_series_[s.series] = s.role;
+        for (auto d : s.denominations) {
+            CashKindState k;
+            k.role = s.role;
+            cash_kinds_.emplace(Kid{s.series, d}, std::move(k));
+        }
+    } else if (p.kind == GovernanceKind::CashFreeze) {
+        const auto it = cash_kinds_.find({p.cash_kind_series, p.cash_kind_denomination});
+        if (it != cash_kinds_.end()) it->second.frozen = p.cash_freeze;
+    }
+}
+
+// ---------------------------------------------------------------- form
+
+bool Engine::checkCashForm(const CashTx& t, std::string& error) const {
+    if (t.version != kVersion1) { error = "unsupported cash transaction version"; return false; }
+    if (t.network_id != policy_.network_id) { error = "wrong network"; return false; }
+    if (t.kind == CashTxKind::Buy) {
+        if (t.buyer.empty()) { error = "missing buyer"; return false; }
+        if (t.nonce == 0) { error = "nonces start at 1"; return false; }
+        if (t.leaves.empty() || t.leaves.size() > kMaxCashLeavesPerBlock) { error = "a buy adds 1 to 8 notes"; return false; }
+        for (const auto& leaf : t.leaves)
+            if (!cash::validDigest(leaf)) { error = "a note commitment is not in the field"; return false; }
+        if (t.money.empty() || t.money.size() > kMaxNoteMoney) { error = "a buy pays in 1 to 64 primes"; return false; }
+        for (std::size_t i = 0; i < t.money.size(); ++i) {
+            if (!ledger_.isMainPrime(t.money[i].asset)) { error = "unknown asset in the payment"; return false; }
+            if (t.money[i].amount == Amount{}) { error = "a zero amount in the payment"; return false; }
+            for (std::size_t j = 0; j < i; ++j)
+                if (t.money[j].asset == t.money[i].asset) { error = "an asset twice in the payment"; return false; }
+        }
+        if (!ledger_.isMainPrime(t.fee_asset)) { error = "unknown fee asset"; return false; }
+        if (t.fee < Amount::fromRaw(parameter(Param::MinFee))) { error = "fee below the minimum"; return false; }
+        return checkSigned(cashSigningPayload(t), t.buyer, t.public_key, t.signature, error);
+    }
+    if (t.kind != CashTxKind::Refresh && t.kind != CashTxKind::Redeem) { error = "unknown cash transaction kind"; return false; }
+    const std::uint32_t mode = t.public_values[stark::kPubMode];
+    if (mode != (t.kind == CashTxKind::Redeem ? 1u : 0u)) { error = "the proof's mode does not match the transaction"; return false; }
+    if (t.kind == CashTxKind::Redeem && !cashPayee(t.public_values)) { error = "the payee is not an address"; return false; }
+    if (t.proof_hash == Hash256{}) { error = "missing proof hash"; return false; }
+    return true;
+}
+
+// The checks of a spend that need no proof (cheap, done first; memory audit finding 1).
+bool Engine::checkCashSpendState(const CashTx& t, std::string& error) const {
+    const auto v = cash_kinds_.find(cashValueKind(t));
+    const auto s = cash_kinds_.find(cashStampKind(t));
+    if (v == cash_kinds_.end() || s == cash_kinds_.end()) { error = "no such cash kind"; return false; }
+    if (v->second.role != CashRole::Value) { error = "the note is not of a value kind"; return false; }
+    if (s->second.role != CashRole::Stamp) { error = "the stamp is not of a stamp kind"; return false; }
+    if (v->second.frozen || s->second.frozen) { error = "the kind is frozen"; return false; }
+    if (t.public_values[stark::kPubNetwork] != cash::networkNumber(policy_.network_id)) { error = "the proof is for another network"; return false; }
+    const cash::Digest vroot = slice(t.public_values, 0), sroot = slice(t.public_values, 8);
+    auto recent = [](const CashKindState& k, const cash::Digest& r) { return std::find(k.roots.begin(), k.roots.end(), r) != k.roots.end(); };
+    if (!recent(v->second, vroot) || !recent(s->second, sroot)) { error = "the proof names a root that is not among the last 100"; return false; }
+    const cash::Digest nv = slice(t.public_values, 16), ns = slice(t.public_values, 24);
+    if (nv == ns) { error = "the two nullifiers are equal"; return false; }
+    if (cashNullifierSpent(nv) || cashNullifierSpent(ns)) { error = "a note already spent"; return false; }
+    return true;
+}
+
+bool Engine::cashNullifierSpent(const cash::Digest& n) const {
+    return ledger_.state().get(Table::CashNullifiers, digestBytes(n)).has_value();
+}
+
+// Our verifier on the proof the spend names (kept by hash), once per spend: the result is kept.
+// Step 4 adds Plonky3's own verifier here.
+bool Engine::cashProofAccepted(const CashTx& t, std::string& error) const {
+    const Hash256 id = cashTxId(t);
+    if (cash_cache_->verified.count(id)) return true;
+    const auto it = cash_cache_->proofs.find(t.proof_hash);
+    if (it == cash_cache_->proofs.end()) { error = "the spend's proof is not here"; return false; }
+    std::array<std::uint32_t, stark::kSpendPublicValues> pv{};
+    std::copy(t.public_values.begin(), t.public_values.end(), pv.begin());
+    const auto r = stark::verifySpend(it->second, pv);
+    if (!r.accepted) { error = "the spend proof is refused: " + r.reason; return false; }
+    cash_cache_->verified.insert(id);
+    return true;
+}
+
+void Engine::addCashProof(const Bytes& proof) {
+    if (proof.empty() || proof.size() > kMaxCashProofBytes) return;
+    const Hash256 h = sha3(proof);
+    if (cash_cache_->proofs.emplace(h, proof).second) cash_cache_->seen[h] = height_;
+}
+
+// Proofs are kept for 1,000 blocks after their block (one checkpoint; memory audit finding 3). A proof
+// that came with a proposal not decided, and is not waiting here, goes after 16 blocks.
+void Engine::pruneCashProofs(const Block& sealed) {
+    auto& c = *cash_cache_;
+    for (const auto& t : sealed.cash)
+        if (t.kind != CashTxKind::Buy) c.included[t.proof_hash] = sealed.header.height;
+    std::set<Hash256> waiting;
+    for (const auto& t : pending_cash_)
+        if (t.kind != CashTxKind::Buy) waiting.insert(t.proof_hash);
+    const std::uint64_t h = sealed.header.height;
+    for (auto it = c.proofs.begin(); it != c.proofs.end();) {
+        const auto inc = c.included.find(it->first);
+        const std::uint64_t seen = c.seen.count(it->first) ? c.seen.at(it->first) : h;
+        const bool old = inc != c.included.end() ? inc->second + 1000 < h : !waiting.count(it->first) && seen + 16 < h;
+        if (!old) { ++it; continue; }
+        c.seen.erase(it->first);
+        if (inc != c.included.end()) c.included.erase(inc);
+        it = c.proofs.erase(it);
+    }
+    if (c.verified.size() > 4096) c.verified.clear();  // only a cache of results; a spend is checked again if needed
+}
+
+std::optional<Bytes> Engine::cashProof(const Hash256& proof_hash) const {
+    const auto it = cash_cache_->proofs.find(proof_hash);
+    if (it == cash_cache_->proofs.end()) return std::nullopt;
+    return it->second;
+}
+
+// ---------------------------------------------------------------- submission
+
+bool Engine::submitCash(const CashTx& t, const Bytes& proof, std::string& error) {
+    if (!checkCashForm(t, error)) return false;
+    if (t.kind == CashTxKind::Buy) {
+        const std::size_t buys = static_cast<std::size_t>(std::count_if(pending_cash_.begin(), pending_cash_.end(),
+                                                                        [](const CashTx& x) { return x.kind == CashTxKind::Buy; }));
+        if (buys >= parameter(Param::TransfersPerBlock)) { error = "busy: the mempool holds the most cash buys parameter 8 allows"; return false; }
+        const auto k = cash_kinds_.find({t.series, t.denomination});
+        if (k == cash_kinds_.end()) { error = "no such cash kind"; return false; }
+        if (k->second.frozen) { error = "the kind is frozen"; return false; }
+        if (t.nonce <= nonce(t.buyer)) { error = "nonce already used"; return false; }
+        if (arrested(t.buyer)) { error = arrestText(t.buyer); return false; }
+        if (!admitWaiting(kWaitCash, t.buyer, t.nonce, encode(t), error)) return false;
+        pending_cash_.push_back(t);
+        return true;
+    }
+    std::size_t spends = 0;
+    const cash::Digest nv = slice(t.public_values, 16), ns = slice(t.public_values, 24);
+    for (const auto& x : pending_cash_) {
+        if (x.kind == CashTxKind::Buy) continue;
+        ++spends;
+        const cash::Digest a = slice(x.public_values, 16), b = slice(x.public_values, 24);
+        if (a == nv || a == ns || b == nv || b == ns) { error = "a spend of that note is already waiting"; return false; }
+    }
+    if (spends >= kMaxWaitingSpends) { error = "busy: 64 cash spends are waiting"; return false; }
+    if (proof.empty() || proof.size() > kMaxCashProofBytes) { error = "the proof is empty or too large"; return false; }
+    if (sha3(proof) != t.proof_hash) { error = "the proof does not match its hash"; return false; }
+    if (!checkCashSpendState(t, error)) return false;
+    // A fixed budget of verifications for all clients together (memory audit finding 1): a token bucket.
+    if (!cash_cache_->verified.count(cashTxId(t))) {
+        using clock = std::chrono::steady_clock;
+        const double now = std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+        auto& b = cash_cache_->bucket;
+        b.tokens = std::min(kVerificationsPerSecond, b.tokens + (now - b.at) * kVerificationsPerSecond);
+        b.at = now;
+        if (b.tokens < 1.0) { error = "busy: cash proofs are being checked at the most allowed; try again in a second"; return false; }
+        b.tokens -= 1.0;
+    }
+    addCashProof(proof);
+    if (!cashProofAccepted(t, error)) {
+        cash_cache_->proofs.erase(t.proof_hash);
+        return false;
+    }
+    pending_cash_.push_back(t);
+    return true;
+}
+
+// ---------------------------------------------------------------- the vaults
+
+void Engine::addCashLot(CashKindState& k, const Kid& id, const NoteMoney& m) {
+    Writer w;
+    w.integer(m.asset);
+    w.amount(m.amount);
+    ledger_.state().put(Table::CashLots, indexedKey(id, k.lots_tail++), w.data());
+    k.lots_chain = chain(k.lots_chain, w.data());
+}
+
+// Pays `amount` from the kind's vault, oldest lots first.
+void Engine::payFromVault(CashKindState& k, const Kid& id, const Address& to, const Amount& amount, const Hash256& item) {
+    std::vector<std::pair<AssetId, Amount>> debits;
+    Amount left = amount;
+    while (left != Amount{}) {
+        if (k.lots_head >= k.lots_tail) throw std::logic_error("a cash vault holds less than its notes");
+        const Bytes key = indexedKey(id, k.lots_head);
+        const auto raw = ledger_.state().get(Table::CashLots, key);
+        if (!raw) throw std::logic_error("a cash vault lot is missing");
+        Reader r(*raw, policy_.limits.max_integer_bytes);
+        NoteMoney m;
+        if (!r.integer(m.asset) || !r.amount(m.amount) || !r.done()) throw std::logic_error("a cash vault lot is malformed");
+        const Amount have = *m.amount.sub(k.head_used);
+        const Amount take = have < left ? have : left;
+        const AssetId asset = AssetId::main(m.asset);
+        const auto it = std::find_if(debits.begin(), debits.end(), [&](const auto& d) { return d.first == asset; });
+        if (it == debits.end()) debits.emplace_back(asset, take);
+        else it->second = *it->second.add(take);
+        left = *left.sub(take);
+        if (take == have) {
+            ledger_.state().erase(Table::CashLots, key);
+            ++k.lots_head;
+            k.head_used = Amount{};
+        } else {
+            k.head_used = *k.head_used.add(take);
+        }
+    }
+    std::sort(debits.begin(), debits.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<AssetLedger::Credit> credits;
+    for (const auto& [asset, a] : debits) credits.push_back({asset, to, a});
+    const Address vault = cashVaultAddress(id.first, id.second);
+    if (policy_.report_changes)
+        for (const auto& c : credits) {
+            noteChange(BalanceChange::Kind::Sent, vault, c.asset, true, c.amount, item);
+            noteChange(BalanceChange::Kind::Received, to, c.asset, false, c.amount, item);
+        }
+    const SpendRefusal refused = ledger_.spend(vault, debits, credits, debits.front().first, Amount{}, height_ + 1);
+    if (refused != SpendRefusal::None) throw std::logic_error(std::string("ledger refused a cash vault payment: ") + refusalText(refused));
+}
+
+void Engine::addCashLeaf(CashKindState& k, const Kid& id, const cash::Digest& leaf) {
+    const std::uint64_t i = k.tree.size;
+    if (!k.tree.append(leaf)) throw std::logic_error("a cash tree is full");
+    ledger_.state().put(Table::CashLeaves, indexedKey(id, i), digestBytes(leaf));
+    k.changed = true;
+}
+
+// Notes outstanding of every kind, at their value (the cash limits).
+std::optional<Amount> Engine::cashOutstanding(const Kid* only) const {
+    Amount total;
+    for (const auto& [id, k] : cash_kinds_) {
+        if (only && id != *only) continue;
+        const auto v = Amount(k.tree.size - k.spent).mul(id.second);
+        if (!v) return std::nullopt;
+        const auto t = total.add(*v);
+        if (!t) return std::nullopt;
+        total = *t;
+    }
+    return total;
+}
+
+// ---------------------------------------------------------------- inclusion
+
+void Engine::cashBegin() {
+    const std::uint64_t h = height_ + 1;
+    const std::uint64_t window = h / static_cast<std::uint64_t>(parameter(Param::CashRedeemWindow));
+    for (auto& [id, k] : cash_kinds_) {
+        k.changed = false;
+        if (k.window != window) {
+            k.window = window;
+            k.window_outstanding = k.tree.size - k.spent;
+            k.window_redeemed = 0;
+        }
+    }
+    cash_block_ = {};
+}
+
+bool Engine::applyCash(const CashTx& t, std::string& error) {
+    const std::uint64_t h = height_ + 1;
+    const Hash256 item = cashTxId(t);
+    if (t.kind == CashTxKind::Buy) {
+        const Kid id{t.series, t.denomination};
+        const auto it = cash_kinds_.find(id);
+        if (it == cash_kinds_.end()) { error = "no such cash kind"; return false; }
+        CashKindState& k = it->second;
+        if (k.frozen) { error = "the kind is frozen"; return false; }
+        if (cash_block_.leaves + t.leaves.size() > kMaxCashLeavesPerBlock) { error = "the block holds the most bought notes (8)"; return false; }
+        const auto role = bankRoleOf(banks_, t.buyer);
+        if (!role || role->second != BankRole::Operations) { error = "a buyer is a bank's operations address"; return false; }
+        if (!bankActive(banks_.banks.at(role->first))) { error = "the bank is not active"; return false; }
+        if (arrested(t.buyer)) { error = arrestText(t.buyer); return false; }
+        if (t.nonce != nonce(t.buyer) + 1) { error = "nonce out of order"; return false; }
+        if (k.tree.size + t.leaves.size() > cash::kTreeCapacity) { error = "the kind's tree is full"; return false; }
+        Amount paid;
+        for (const auto& m : t.money) paid = *paid.add(m.amount);
+        const auto due = Amount(t.leaves.size()).mul(t.denomination);
+        if (!due || paid != *due) { error = "the payment is not the notes' value"; return false; }
+        const auto kind_after = cashOutstanding(&id), all_after = cashOutstanding(nullptr);
+        if (!kind_after || !all_after || !kind_after->add(*due) || !all_after->add(*due) ||
+            Amount::fromRaw(parameter(Param::CashKindLimit)) < *kind_after->add(*due) ||
+            Amount::fromRaw(parameter(Param::CashTotalLimit)) < *all_after->add(*due)) {
+            error = "over the cash limits (parameters 32 and 33)";
+            return false;
+        }
+        std::vector<std::pair<AssetId, Amount>> debits;
+        std::vector<AssetLedger::Credit> credits;
+        const Address vault = cashVaultAddress(id.first, id.second);
+        bool fee_counted = false;
+        for (const auto& m : t.money) {
+            Amount d = m.amount;
+            if (m.asset == t.fee_asset) {
+                const auto with_fee = d.add(t.fee);
+                if (!with_fee) { error = "payment and fee overflow"; return false; }
+                d = *with_fee;
+                fee_counted = true;
+            }
+            debits.emplace_back(AssetId::main(m.asset), d);
+            credits.push_back({AssetId::main(m.asset), vault, m.amount});
+        }
+        if (!fee_counted) debits.emplace_back(AssetId::main(t.fee_asset), t.fee);
+        std::sort(debits.begin(), debits.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& [asset, a] : debits)
+            if (ledger_.owned(asset, t.buyer) < a) { error = "insufficient balance for the notes and fee"; return false; }
+        if (!t.public_key.empty() && !registerKey(t.buyer, t.public_key, error)) return false;
+        if (policy_.report_changes) {
+            for (const auto& c : credits) {
+                noteChange(BalanceChange::Kind::Sent, t.buyer, c.asset, true, c.amount, item);
+                noteChange(BalanceChange::Kind::Received, vault, c.asset, false, c.amount, item);
+            }
+            noteChange(BalanceChange::Kind::Fee, t.buyer, AssetId::main(t.fee_asset), true, t.fee, item);
+        }
+        const SpendRefusal refused = ledger_.spend(t.buyer, debits, credits, AssetId::main(t.fee_asset), t.fee, h);
+        if (refused != SpendRefusal::None) { error = std::string("the ledger refused the payment: ") + refusalText(refused); return false; }
+        setNonce(t.buyer, t.nonce);
+        for (const auto& m : t.money) addCashLot(k, id, m);
+        for (const auto& leaf : t.leaves) addCashLeaf(k, id, leaf);
+        cash_block_.leaves += t.leaves.size();
+        return true;
+    }
+    // A spend.
+    const bool redeem = t.kind == CashTxKind::Redeem;
+    if (cash_block_.spends >= kCashSpendsPerBlock) { error = "the block holds the most cash spends (2)"; return false; }
+    if (!redeem && cash_block_.refreshes >= 1) { error = "the block's second cash slot is for redemptions"; return false; }
+    if (!checkCashSpendState(t, error)) return false;
+    const Kid vid = cashValueKind(t), sid = cashStampKind(t);
+    CashKindState& v = cash_kinds_.at(vid);
+    CashKindState& s = cash_kinds_.at(sid);
+    if (redeem) {
+        const u128 share = static_cast<u128>(v.window_outstanding) * parameter(Param::CashRedeemShareBp) / 10000;
+        const u128 limit = std::max<u128>(share, parameter(Param::CashRedeemMin));
+        if (v.window_redeemed >= limit) { error = "the kind's redemptions in this window are at the speed limit"; return false; }
+    }
+    if (!cash_trust_proofs_ && !cashProofAccepted(t, error)) return false;
+    ++cash_block_.spends;
+    if (!redeem) ++cash_block_.refreshes;
+    // Proof of forgery: more notes spent than ever made. The kind freezes in this block; the spend does nothing else.
+    if (v.spent + 1 > v.tree.size || s.spent + 1 > s.tree.size) {
+        if (v.spent + 1 > v.tree.size) v.frozen = true;
+        if (s.spent + 1 > s.tree.size) s.frozen = true;
+        return true;
+    }
+    for (auto [k, at] : {std::pair<CashKindState*, std::size_t>{&v, 16}, std::pair<CashKindState*, std::size_t>{&s, 24}}) {
+        const cash::Digest n = slice(t.public_values, at);
+        Bytes where = kindKey(k == &v ? vid : sid);
+        state::appendU64(where, h);
+        ledger_.state().put(Table::CashNullifiers, digestBytes(n), where);
+        ++k->spent;
+        k->nullifier_chain = chain(k->nullifier_chain, digestBytes(n));
+    }
+    payFromVault(s, sid, fedFundAddress(), Amount(sid.second), item);  // the fee: the stamp's value
+    if (redeem) {
+        payFromVault(v, vid, *cashPayee(t.public_values), Amount(vid.second), item);
+        ++v.window_redeemed;
+    } else {
+        if (v.tree.size >= cash::kTreeCapacity) { error = "the kind's tree is full"; return false; }
+        addCashLeaf(v, vid, slice(t.public_values, stark::kPubOut));
+    }
+    return true;
+}
+
+// End of the cash section: a kind whose tree changed records its new root (the last 100 are kept).
+void Engine::cashStep() {
+    for (auto& [id, k] : cash_kinds_) {
+        if (!k.changed) continue;
+        k.roots.push_back(k.tree.root());
+        if (k.roots.size() > kCashRecentRoots) k.roots.erase(k.roots.begin());
+        k.changed = false;
+    }
+}
+
+// ---------------------------------------------------------------- queries
+
+std::vector<cash::Digest> Engine::cashLeaves(const CashKindId& id, std::uint64_t from, std::size_t max) const {
+    std::vector<cash::Digest> out;
+    const Bytes prefix = kindKey(id);
+    ledger_.state().scan(Table::CashLeaves, indexedKey(id, from), prefix, [&](const Bytes&, const Bytes& value) {
+        cash::Digest d;
+        if (value.size() != 32 || !cash::readDigest(value.data(), d)) throw std::logic_error("a stored cash leaf is malformed");
+        out.push_back(d);
+        return out.size() < max;
+    });
+    return out;
+}
+
+// ---------------------------------------------------------------- state
+
+void Engine::encodeCash(Writer& w) const {
+    w.varint(cash_series_.size());
+    for (const auto& [series, role] : cash_series_) {
+        w.varint(series);
+        w.u8(static_cast<std::uint8_t>(role));
+    }
+    w.varint(cash_kinds_.size());
+    for (const auto& [id, k] : cash_kinds_) {
+        w.varint(id.first);
+        w.varint(id.second);
+        w.u8(static_cast<std::uint8_t>(k.role));
+        w.varint(k.tree.size);
+        for (const auto& f : k.tree.frontier) writeDigest(w, f);
+        w.varint(k.roots.size());
+        for (const auto& r : k.roots) writeDigest(w, r);
+        w.varint(k.spent);
+        w.hash(k.nullifier_chain);
+        w.u8(k.frozen ? 1 : 0);
+        w.varint(k.window);
+        w.varint(k.window_outstanding);
+        w.varint(k.window_redeemed);
+        w.varint(k.lots_head);
+        w.varint(k.lots_tail);
+        w.amount(k.head_used);
+        w.hash(k.lots_chain);
+    }
+}
+
+bool Engine::decodeCash(Reader& r, std::string& error) {
+    auto fail = [&](const char* why) { error = why; return false; };
+    cash_series_.clear();
+    cash_kinds_.clear();
+    std::uint64_t n = 0;
+    if (!r.varint(n) || n == 0 || n > r.remaining()) return fail("bad cash series count");
+    for (std::uint64_t i = 0; i < n; ++i) {
+        std::uint64_t series = 0;
+        std::uint8_t role = 0;
+        if (!r.varint(series) || series != i + 1 || !r.u8(role) || role < 1 || role > 2) return fail("bad cash series");
+        cash_series_[static_cast<std::uint32_t>(series)] = static_cast<CashRole>(role);
+    }
+    if (!r.varint(n) || n > r.remaining()) return fail("bad cash kind count");
+    for (std::uint64_t i = 0; i < n; ++i) {
+        std::uint64_t series = 0, den = 0, roots = 0;
+        std::uint8_t role = 0, frozen = 0;
+        CashKindState k;
+        if (!r.varint(series) || !cash_series_.count(static_cast<std::uint32_t>(series)) || !r.varint(den) || den == 0 ||
+            den >= cash::kFieldP || !r.u8(role) || role != static_cast<std::uint8_t>(cash_series_.at(static_cast<std::uint32_t>(series))) ||
+            !r.varint(k.tree.size) || k.tree.size > cash::kTreeCapacity)
+            return fail("bad cash kind");
+        k.role = static_cast<CashRole>(role);
+        for (auto& f : k.tree.frontier)
+            if (!readDigest(r, f)) return fail("bad cash frontier");
+        if (!r.varint(roots) || roots > kCashRecentRoots) return fail("bad cash roots");
+        k.roots.resize(roots);
+        for (auto& x : k.roots)
+            if (!readDigest(r, x)) return fail("bad cash root");
+        if (!r.varint(k.spent) || k.spent > k.tree.size || !r.hash(k.nullifier_chain) || !r.u8(frozen) || frozen > 1 ||
+            !r.varint(k.window) || !r.varint(k.window_outstanding) || !r.varint(k.window_redeemed) || !r.varint(k.lots_head) ||
+            !r.varint(k.lots_tail) || k.lots_head > k.lots_tail || !r.amount(k.head_used) || !r.hash(k.lots_chain))
+            return fail("bad cash kind record");
+        k.frozen = frozen == 1;
+        if (!cash_kinds_.emplace(Kid{static_cast<std::uint32_t>(series), static_cast<std::uint32_t>(den)}, std::move(k)).second)
+            return fail("duplicate cash kind");
+    }
+    return true;
+}
+
+Hash256 Engine::cashRoot() const {
+    if (cash_series_.empty()) return Hash256{};
+    Writer w;
+    w.text("primechain-next/cash-state");
+    encodeCash(w);
+    return sha3(w.data());
+}
+
+}  // namespace primechain::next

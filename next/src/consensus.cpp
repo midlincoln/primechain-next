@@ -393,6 +393,13 @@ bool Node::valid(const Value& value) {
     // logged); it is accepted only with its certificate (validCertified). Not cached: the same hash
     // belongs to the value with the works.
     if (value.kind == Value::Kind::RingBatch && value.ring_works_dropped) return false;
+    // Cash step 3: a proposal carries every spend's proof; one without them is refused, not cached (the
+    // same hash belongs to the value with its proofs).
+    if (value.kind == Value::Kind::Prime) {
+        std::size_t spends = 0;
+        for (const auto& c : value.contents.cash) spends += c.kind != CashTxKind::Buy ? 1 : 0;
+        if (spends != value.contents.cash_proofs.size()) return false;
+    }
     const Hash256 h = valueHash(value);
     if (const auto it = valid_cache_.find(h); it != valid_cache_.end()) return it->second;
     bool ok = false;
@@ -420,6 +427,13 @@ bool Node::valid(const Value& value) {
 // B3.8: a decided value received with its certificate (catch-up). A ring batch whose works were
 // dropped is checked as a certified batch; everything else as a proposal.
 bool Node::validCertified(const Value& value) {
+    if (value.kind == Value::Kind::Prime && !value.contents.cash.empty()) {  // cash step 3: proofs not needed
+        bool ok = previous_id_ ? value.previous && value.previous->id == *previous_id_ && value.previous->value == previous_value_ &&
+                                     verifyCertificate(*value.previous, previous_keys_, previous_digest_)
+                               : !value.previous;
+        std::string error;
+        return ok && engine_.checkPrimeValue(value.prime, value.contents, error, /*trust_cash_proofs=*/true);
+    }
     if (value.kind != Value::Kind::RingBatch || !value.ring_works_dropped) return valid(value);
     bool ok = previous_id_ ? value.previous && value.previous->id == *previous_id_ && value.previous->value == previous_value_ &&
                                  verifyCertificate(*value.previous, previous_keys_, previous_digest_)
@@ -667,9 +681,9 @@ Node::Submitted Node::submit(const Message& message, std::uint64_t now, std::vec
                            kCommit = std::is_same_v<T, RingCommit>, kPayee = std::is_same_v<T, RingPayee>,
                            kReveal = std::is_same_v<T, RingReveal>, kWork = std::is_same_v<T, RingWork>,
                            kNote = std::is_same_v<T, NoteTx>, kBank = std::is_same_v<T, BankTx>,
-                           kPuzzle = std::is_same_v<T, PuzzleTx>;
+                           kPuzzle = std::is_same_v<T, PuzzleTx>, kCash = std::is_same_v<T, CashSubmission>;
             if constexpr (kRange || kPrime || kTransfer || kGovernance || kCommit || kPayee || kReveal || kWork || kNote ||
-                          kBank || kPuzzle) {
+                          kBank || kPuzzle || kCash) {
                 const Hash256 h = sha3(primechain::next::encode(m));
                 if (submitted_.count(h)) {
                     result = Submitted::Duplicate;
@@ -686,6 +700,7 @@ Node::Submitted Node::submit(const Message& message, std::uint64_t now, std::vec
                 else if constexpr (kNote) ok = engine_.submitNote(m, error);
                 else if constexpr (kBank) ok = engine_.submitBank(m, error);
                 else if constexpr (kPuzzle) ok = engine_.submitPuzzle(m, error);
+                else if constexpr (kCash) ok = engine_.submitCash(m.tx, m.proof, error);
                 else ok = engine_.submitRingWork(m, error);
                 if (!ok) return;
                 submitted_.insert(h);

@@ -64,18 +64,20 @@ add_library(primechain_next_shared
     next/src/mining.cpp
     next/src/pratt.cpp
     next/src/ec.cpp
+    next/src/cash.cpp
 )
 # T1b: hybrid keys call ML-DSA-65 key generation from a seed directly.
 set_source_files_properties(next/src/keys.cpp next/src/crypto.cpp PROPERTIES COMPILE_DEFINITIONS MLD_CONFIG_PARAMETER_SET=65)
 set_target_properties(primechain_next_shared PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(primechain_next_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/include ${PRIMECHAIN_GMPXX_INCLUDE})
-target_link_libraries(primechain_next_shared PUBLIC primechain_mldsa65 OpenSSL::Crypto ${PRIMECHAIN_GMPXX_LIBRARY} ${PRIMECHAIN_GMP_LIBRARY})
+target_link_libraries(primechain_next_shared PUBLIC primechain_stark primechain_mldsa65 OpenSSL::Crypto ${PRIMECHAIN_GMPXX_LIBRARY} ${PRIMECHAIN_GMP_LIBRARY})
 target_compile_options(primechain_next_shared PRIVATE -Wall -Wextra -Wpedantic)
 add_library(primechain_next
     next/src/assets.cpp
     next/src/engine.cpp
     next/src/engine_rings.cpp
     next/src/engine_puzzles.cpp
+    next/src/engine_cash.cpp
     next/src/engine_notes.cpp
     next/src/engine_banks.cpp
     next/src/engine_mining.cpp
@@ -127,6 +129,12 @@ add_test(NAME next_stark_unit COMMAND primechain-stark-tests unit)
 add_test(NAME next_stark_vectors COMMAND primechain-stark-tests vectors ${PRIMECHAIN_STARK_VECTORS})
 add_test(NAME next_stark_tamper COMMAND primechain-stark-tests tamper ${PRIMECHAIN_STARK_VECTORS} 200)
 set_tests_properties(next_stark_vectors next_stark_tamper PROPERTIES TIMEOUT 600)
+# Cash step 3, part 1: the circuit's hashes and a kind's tree (next/include/primechain_next/cash.hpp).
+add_executable(primechain-cash-tests next/tests/cash_tests.cpp)
+set_target_properties(primechain-cash-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(primechain-cash-tests PRIVATE primechain_next_shared)
+target_compile_options(primechain-cash-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME next_cash_tree COMMAND primechain-cash-tests)
 add_executable(primechain-next-tests next/tests/next_tests.cpp)
 set_target_properties(primechain-next-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(primechain-next-tests PRIVATE primechain_next)
@@ -136,6 +144,7 @@ add_test(NAME next_engine_rules COMMAND primechain-next-tests engine)
 add_test(NAME next_transfers COMMAND primechain-next-tests transfers)
 add_test(NAME next_keys COMMAND primechain-next-tests keys)
 add_test(NAME next_notes COMMAND primechain-next-tests notes)
+add_test(NAME next_cash COMMAND primechain-next-tests cash ${CMAKE_CURRENT_SOURCE_DIR}/experiments/stark_cash/vectors)
 add_test(NAME next_account_liens COMMAND primechain-next-tests account_liens)
 add_test(NAME next_banks COMMAND primechain-next-tests banks)
 add_test(NAME next_banks_real COMMAND primechain-next-tests banks_real)

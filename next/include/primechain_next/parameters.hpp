@@ -99,6 +99,10 @@ enum class Param : std::uint32_t {
     FxCapBtc = 75,                 // a bank's open BTC position before any priced BTC trade, at most, in satoshi
     FxCapUsdt = 76,                // a bank's open USDT position before any priced USDT trade, at most, in micro-USDT
     FedMinInterest = 77,           // blocks of interest a Fed loan costs, at least (or its term if shorter)
+    // Cash step 3 (monetary-layer.md, "Cash step 3, the remaining details", item 7).
+    CashRedeemWindow = 78,         // blocks in one window of the redemption speed limit
+    CashRedeemShareBp = 79,        // redemptions per kind in one window, at most, basis points of its notes outstanding
+    CashRedeemMin = 80,            // redemptions per kind in one window allowed whatever the share gives
 };
 
 // A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around

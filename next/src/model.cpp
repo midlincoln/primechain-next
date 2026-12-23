@@ -11,12 +11,12 @@ namespace {
 enum Tag : std::uint64_t {
     kRangeTag = 1, kPrimeTag = 2, kAcceptedTag = 3, kHeaderTag = 4, kBlockTag = 5, kAcceptedPrimeTag = 6, kKeyTag = 7,
     kTransferTag = 8, kValidatorTag = 9, kProposalTag = 10, kGovernanceTag = 11, kRingCommitTag = 12,
-    kRingRevealTag = 13, kRingPayeeTag = 14, kNoteTag = 15, kBankTag = 16, kPuzzleTag = 17
+    kRingRevealTag = 13, kRingPayeeTag = 14, kNoteTag = 15, kBankTag = 16, kPuzzleTag = 17, kCashTag = 18, kCashSubmissionTag = 19
 };
 
 // Optional sections after a block's ring payees (and after a consensus value's header hash, and in a
 // snapshot): a tag byte, then a non-empty list; present only when non-empty, in increasing tag order.
-constexpr std::uint8_t kSectionNotes = 1, kSectionBanks = 2, kSectionRefused = 3, kSectionPuzzles = 4;
+constexpr std::uint8_t kSectionNotes = 1, kSectionBanks = 2, kSectionRefused = 3, kSectionPuzzles = 4, kSectionCash = 5;
 
 void writeRangeFields(Writer& w, const RangeSubmission& r) {
     w.varint(kRangeTag);
@@ -345,7 +345,7 @@ bool readHeader(Reader& r, BlockHeader& h, const Limits& l) {
 
 bool readProposal(Reader& r, GovernanceProposal& p, const Limits& l) {
     std::uint8_t kind = 0;
-    if (!expectTag(r, kProposalTag, p.version) || !r.text(p.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 7)
+    if (!expectTag(r, kProposalTag, p.version) || !r.text(p.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 9)
         return false;
     p.kind = static_cast<GovernanceKind>(kind);
     if (p.kind == GovernanceKind::ParamChange) {
@@ -378,6 +378,29 @@ bool readProposal(Reader& r, GovernanceProposal& p, const Limits& l) {
             return false;
     }
     if (p.kind == GovernanceKind::PuzzleClose && !r.hash(p.puzzle_id)) return false;
+    auto u32 = [&](std::uint32_t& v) {
+        std::uint64_t x = 0;
+        if (!r.varint(x) || x > UINT32_MAX) return false;
+        v = static_cast<std::uint32_t>(x);
+        return true;
+    };
+    if (p.kind == GovernanceKind::CashSeriesOpen) {  // cash step 3
+        std::uint8_t role = 0;
+        std::uint64_t count = 0;
+        if (!u32(p.cash_series.series) || !r.u8(role) || role < 1 || role > 2 || !r.varint(count) ||
+            count > kMaxCashDenominations)
+            return false;
+        p.cash_series.role = static_cast<CashRole>(role);
+        p.cash_series.denominations.resize(count);
+        for (auto& d : p.cash_series.denominations)
+            if (!u32(d)) return false;
+    }
+    if (p.kind == GovernanceKind::CashFreeze) {
+        std::uint8_t freeze = 0;
+        if (!u32(p.cash_kind_series) || !u32(p.cash_kind_denomination) || !r.u8(freeze) || freeze > 1 || !r.hash(p.evidence))
+            return false;
+        p.cash_freeze = freeze == 1;
+    }
     return r.varint(p.effective_height) && r.varint(p.expiry_height) && r.varint(p.sequence) &&
            r.hash(p.validator_set_digest);
 }
@@ -419,6 +442,59 @@ bool readPuzzle(Reader& r, PuzzleTx& t, const Limits& l) {
         return r.hash(t.commitment) && r.integer(t.deposit_asset) && r.amount(t.deposit) && r.varint(t.nonce) &&
                r.bytes(t.public_key, l.max_key_bytes) && r.bytes(t.signature, l.max_signature_bytes);
     return r.bytes(t.salt, kPuzzleSaltBytes) && r.integer(t.answer);
+}
+
+constexpr std::uint32_t kCashFieldP = 2013265921u;
+
+void writeCashFields(Writer& w, const CashTx& t) {
+    w.varint(kCashTag);
+    w.varint(t.version);
+    w.text(t.network_id);
+    w.u8(static_cast<std::uint8_t>(t.kind));
+    if (t.kind == CashTxKind::Buy) {
+        w.text(t.buyer);
+        w.varint(t.series);
+        w.varint(t.denomination);
+        w.varint(t.leaves.size());
+        for (const auto& leaf : t.leaves)
+            for (auto v : leaf) w.varint(v);
+        writeMoney(w, t.money);
+        w.integer(t.fee_asset);
+        w.amount(t.fee);
+        w.varint(t.nonce);
+        w.bytes(t.public_key);
+    } else {
+        for (auto v : t.public_values) w.varint(v);
+        w.hash(t.proof_hash);
+    }
+}
+
+bool readCash(Reader& r, CashTx& t, const Limits& l) {
+    std::uint8_t kind = 0;
+    if (!expectTag(r, kCashTag, t.version) || !r.text(t.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 3)
+        return false;
+    t.kind = static_cast<CashTxKind>(kind);
+    auto felt = [&](std::uint32_t& v) {  // a field element: below p
+        std::uint64_t x = 0;
+        if (!r.varint(x) || x >= kCashFieldP) return false;
+        v = static_cast<std::uint32_t>(x);
+        return true;
+    };
+    if (t.kind == CashTxKind::Buy) {
+        std::uint64_t count = 0;
+        if (!r.text(t.buyer, l.max_text) || !felt(t.series) || !felt(t.denomination) || !r.varint(count) ||
+            count == 0 || count > kMaxCashLeavesPerBlock)
+            return false;
+        t.leaves.resize(count);
+        for (auto& leaf : t.leaves)
+            for (auto& v : leaf)
+                if (!felt(v)) return false;
+        return readMoney(r, t.money) && r.integer(t.fee_asset) && r.amount(t.fee) && r.varint(t.nonce) &&
+               r.bytes(t.public_key, l.max_key_bytes) && r.bytes(t.signature, l.max_signature_bytes);
+    }
+    for (auto& v : t.public_values)
+        if (!felt(v)) return false;
+    return r.hash(t.proof_hash);
 }
 
 bool readRingCommit(Reader& r, RingCommit& c, const Limits& l) {
@@ -672,6 +748,18 @@ Bytes encode(const GovernanceProposal& p) {
         }
     }
     if (p.kind == GovernanceKind::PuzzleClose) w.hash(p.puzzle_id);
+    if (p.kind == GovernanceKind::CashSeriesOpen) {  // cash step 3
+        w.varint(p.cash_series.series);
+        w.u8(static_cast<std::uint8_t>(p.cash_series.role));
+        w.varint(p.cash_series.denominations.size());
+        for (auto d : p.cash_series.denominations) w.varint(d);
+    }
+    if (p.kind == GovernanceKind::CashFreeze) {
+        w.varint(p.cash_kind_series);
+        w.varint(p.cash_kind_denomination);
+        w.u8(p.cash_freeze ? 1 : 0);
+        w.hash(p.evidence);
+    }
     w.varint(p.effective_height);
     w.varint(p.expiry_height);
     w.varint(p.sequence);
@@ -756,6 +844,11 @@ Bytes encode(const Block& block) {
         w.u8(kSectionPuzzles);
         w.varint(block.puzzles.size());
         for (const auto& z : block.puzzles) w.bytes(encode(z));
+    }
+    if (!block.cash.empty()) {  // cash step 3 (never marked refused)
+        w.u8(kSectionCash);
+        w.varint(block.cash.size());
+        for (const auto& c : block.cash) w.bytes(encode(c));
     }
     return w.data();
 }
@@ -842,6 +935,7 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
         b.banks.clear();
         b.refused.clear();
         b.puzzles.clear();
+        b.cash.clear();
         // M2/M3: optional sections, each present only when non-empty, in tag order (one encoding per block).
         const std::size_t note_bytes = 2 * limits.max_text + 2 * limits.max_key_bytes + 2 * limits.max_signature_bytes +
                                        kMaxNoteSchedule * 24 + kMaxNoteMoney * (limits.max_integer_bytes + 24) + 512;
@@ -870,6 +964,9 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
                 }
             } else if (tag == kSectionPuzzles) {
                 if (!readList(b.puzzles, tx_bytes, limits.max_block_items) || b.puzzles.empty()) return false;
+            } else if (tag == kSectionCash) {
+                const std::size_t cash_bytes = kMaxCashLeavesPerBlock * 40 + kMaxNoteMoney * (limits.max_integer_bytes + 24) + tx_bytes;
+                if (!readList(b.cash, cash_bytes, kMaxCashLeavesPerBlock + kCashSpendsPerBlock) || b.cash.empty()) return false;
             } else {
                 return false;
             }
@@ -1171,6 +1268,84 @@ Address puzzleVaultAddress(const Hash256& puzzle) {
     w.text("primechain-next/puzzle-vault");
     w.hash(puzzle);
     return keylessAddress("pcpz1_", sha3(w.data()));
+}
+
+Bytes cashSigningPayload(const CashTx& tx) {
+    Writer w;
+    w.text("primechain-next/cash");
+    writeCashFields(w, tx);
+    return w.data();
+}
+
+Bytes encode(const CashTx& tx) {
+    Writer w;
+    writeCashFields(w, tx);
+    if (tx.kind == CashTxKind::Buy) w.bytes(tx.signature);
+    return w.data();
+}
+
+bool decode(const Bytes& data, CashTx& out, const Limits& limits, std::string& error) {
+    return decodeStrict(data, out, limits, error, [&](Reader& r, CashTx& o) { return readCash(r, o, limits); });
+}
+
+Hash256 cashTxId(const CashTx& tx) { return sha3(encode(tx)); }
+
+Bytes encode(const CashSubmission& s) {
+    Writer w;
+    w.varint(kCashSubmissionTag);
+    w.varint(kVersion1);
+    w.bytes(encode(s.tx));
+    w.bytes(s.proof);
+    return w.data();
+}
+
+bool decode(const Bytes& data, CashSubmission& out, const Limits& limits, std::string& error) {
+    return decodeStrict(data, out, limits, error, [&](Reader& r, CashSubmission& o) {
+        std::uint64_t version = 0;
+        Bytes raw;
+        std::string inner;
+        return expectTag(r, kCashSubmissionTag, version) && version == kVersion1 && r.bytes(raw, 64u << 10) &&
+               decode(raw, o.tx, limits, inner) &&
+               r.bytes(o.proof, kMaxCashProofBytes) && (o.tx.kind == CashTxKind::Buy) == o.proof.empty();
+    });
+}
+
+Address cashVaultAddress(std::uint32_t series, std::uint32_t denomination) {
+    Writer w;
+    w.text("primechain-next/cash-vault");
+    w.varint(series);
+    w.varint(denomination);
+    return keylessAddress("pccv1_", sha3(w.data()));
+}
+
+std::optional<Address> cashPayee(const std::array<std::uint32_t, kCashPublicValues>& pv) {
+    std::array<std::uint8_t, 20> bytes{};
+    for (std::size_t i = 0; i < 8; ++i) {
+        const std::uint32_t v = pv[32 + i];
+        if (v >= (1u << 20)) return std::nullopt;
+        for (unsigned b = 0; b < 20; ++b) {  // bit 19 of piece i is bit 20 * i of the address, first byte first
+            const unsigned at = 20 * i + b;
+            if (v >> (19 - b) & 1) bytes[at / 8] |= static_cast<std::uint8_t>(0x80 >> (at % 8));
+        }
+    }
+    Hash256 d{};
+    std::copy(bytes.begin(), bytes.end(), d.begin());
+    return keylessAddress("pchy2_", d);
+}
+
+std::array<std::uint32_t, 8> cashPayeeValues(const Address& a) {
+    std::array<std::uint32_t, 8> out{};
+    if (a.size() != 46 || a.rfind("pchy2_", 0) != 0) return out;
+    std::array<std::uint8_t, 20> bytes{};
+    for (std::size_t i = 0; i < 20; ++i) {
+        auto nib = [&](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+        const int hi = nib(a[6 + 2 * i]), lo = nib(a[7 + 2 * i]);
+        if (hi < 0 || lo < 0) return {};
+        bytes[i] = static_cast<std::uint8_t>(hi << 4 | lo);
+    }
+    for (unsigned at = 0; at < 160; ++at)
+        if (bytes[at / 8] & (0x80 >> (at % 8))) out[at / 20] |= 1u << (19 - at % 20);
+    return out;
 }
 
 Integer puzzleTarget(const Integer& p, const Hash256& previous_block, const Hash256& puzzle) {

@@ -432,6 +432,42 @@ Value primeValue(const World& w) {
     return v;
 }
 
+// Cash step 3: a buy and a refresh as wallets submit them, and a prime value with a spend whose proof
+// rides beside it (not hashed).
+CashTx makeCashBuy(const World& w) {
+    CashTx t;
+    t.network_id = kNetwork;
+    t.kind = CashTxKind::Buy;
+    t.buyer = w.miner.address;
+    t.series = 1;
+    t.denomination = 1000;
+    t.leaves = {CashDigest{1, 2, 3, 4, 5, 6, 7, 8}, CashDigest{2013265920u, 0, 0, 0, 0, 0, 0, 9}};
+    t.money = {{Integer(181), Amount(2000)}};
+    t.fee_asset = Integer(181);
+    t.fee = Amount(1);
+    t.nonce = 7;
+    t.public_key = w.miner.pair.public_key;
+    t.signature = sign(w.miner, cashSigningPayload(t));
+    return t;
+}
+CashTx makeCashRefresh(const Bytes& proof) {
+    CashTx t;
+    t.network_id = kNetwork;
+    t.kind = CashTxKind::Refresh;
+    for (std::size_t i = 0; i < t.public_values.size(); ++i) t.public_values[i] = static_cast<std::uint32_t>(i * 40000000u % 2013265921u);
+    t.public_values[45] = 0;
+    t.proof_hash = sha3(proof);
+    return t;
+}
+Bytes cashProof() { return Bytes(1500, 0x5c); }
+
+Value cashValue(const World& w) {
+    Value v = primeValue(w);
+    v.contents.cash = {makeCashBuy(w), makeCashRefresh(cashProof())};
+    v.contents.cash_proofs = {cashProof()};
+    return v;
+}
+
 Value ringValue(const World& w, bool dropped) {
     Value v;
     v.kind = Value::Kind::RingBatch;
@@ -522,6 +558,7 @@ std::vector<Sample> samples(const World& w) {
     s.push_back({"proposal range", makeProposal(w, rangeValue(w, true), 1)});
     s.push_back({"proposal prime", makeProposal(w, primeValue(w), -1)});
     s.push_back({"proposal ring batch", makeProposal(w, ringValue(w, false), 0)});
+    s.push_back({"proposal prime with cash and its proofs", makeProposal(w, cashValue(w), -1)});
     s.push_back({"vote nil", makeVote(w, true)});
     s.push_back({"vote", makeVote(w, false)});
     s.push_back({"decision range", makeDecision(w, rangeValue(w, true))});
@@ -546,6 +583,21 @@ std::vector<Sample> samples(const World& w) {
     s.push_back({"note", makeNoteTx(w)});
     s.push_back({"bank", makeBankTx(w)});
     s.push_back({"puzzle", makePuzzleTx(w)});
+    s.push_back({"cash buy", CashSubmission{makeCashBuy(w), {}}});
+    s.push_back({"cash refresh with its proof", CashSubmission{makeCashRefresh(cashProof()), cashProof()}});
+    s.push_back({"cash request, kinds", CashRequest{CashQuery::Kinds, 0, 0, 0, {}}});
+    s.push_back({"cash request, leaves", CashRequest{CashQuery::Leaves, 1, 1000, 4096, {}}});
+    s.push_back({"cash request, nullifier", CashRequest{CashQuery::Nullifier, 0, 0, 0, CashDigest{9, 8, 7, 6, 5, 4, 3, 2}}});
+    {
+        CashPage kinds{41, hashOf(35), CashQuery::Kinds, {}, {}, false, true};
+        for (std::size_t i = 0; i < kCashPageKinds; ++i)
+            kinds.kinds.push_back({static_cast<std::uint32_t>(i + 1), 1000, CashRole::Value, 5, 2, i == 3, Amount(3000),
+                                   std::vector<CashDigest>(kCashRecentRoots, CashDigest{2013265920u, 1, 2, 3, 4, 5, 6, 7})});
+        s.push_back({"cash page, kinds (largest)", kinds});
+        CashPage leaves{41, hashOf(36), CashQuery::Leaves, {}, std::vector<CashDigest>(kCashPageLeaves, CashDigest{1, 1, 1, 1, 1, 1, 1, 1}), false, false};
+        s.push_back({"cash page, leaves (largest)", leaves});
+        s.push_back({"cash page, nullifier", CashPage{41, hashOf(37), CashQuery::Nullifier, {}, {}, true, false}});
+    }
     s.push_back({"ring reveal", makeReveal()});
     s.push_back({"ring work", makeWork(w)});
     s.push_back({"status request", StatusRequest{}});
@@ -640,6 +692,8 @@ bool verifySignatures(const World& w, const Message& m) {
                 return key(x.public_key, bankSigningPayload(x), x.signature);
             } else if constexpr (std::is_same_v<T, PuzzleTx>) {
                 return x.kind != PuzzleKind::Commit || key(x.public_key, puzzleSigningPayload(x), x.signature);
+            } else if constexpr (std::is_same_v<T, CashSubmission>) {  // a spend is bound by its proof, not a signature
+                return x.tx.kind != CashTxKind::Buy || key(x.tx.public_key, cashSigningPayload(x.tx), x.tx.signature);
             } else {
                 return true;  // unsigned: requests, status, results, reveals (matched to their commit)
             }
@@ -647,11 +701,18 @@ bool verifySignatures(const World& w, const Message& m) {
         m);
 }
 
+bool isSigned(Type t);
+// A cash spend carries no signature (its proof binds it); a cash buy does.
+bool isSignedMessage(const Message& m) {
+    if (const auto* c = std::get_if<CashSubmission>(&m)) return c->tx.kind == CashTxKind::Buy;
+    return isSigned(typeOf(m));
+}
+
 bool isSigned(Type t) {
     switch (t) {
     case Type::SyncRequest: case Type::BlocksRequest: case Type::BlocksChunk: case Type::RingReveal:
     case Type::StatusRequest: case Type::Status: case Type::SubmissionResult: case Type::AccountRequest: case Type::Account: case Type::AccountPageRequest:
-    case Type::PuzzleRequest: case Type::PuzzlePage:
+    case Type::PuzzleRequest: case Type::PuzzlePage: case Type::CashRequest: case Type::CashPage:
     case Type::Hello: case Type::Auth: return false;  // AUTH is checked against both HELLOs of its link (N2)
     default: return true;
     }
@@ -746,7 +807,7 @@ void unitTest() {
         require(typeOf(o.message) == type, "same type back: " + s.name);
         require(frameOf(o.message, c) == frame, "same bytes back: " + s.name);
         require(o.signatures_ok, "signatures still verify after transport: " + s.name);
-        require(!isSigned(type) || o.signature_checks > 0 || type == Type::BlocksChunk, "signatures were checked: " + s.name);
+        require(!isSignedMessage(s.message) || o.signature_checks > 0 || type == Type::BlocksChunk, "signatures were checked: " + s.name);
         // The objects the signatures and hashes are made of come back unchanged.
         std::visit(
             [&](const auto& got) {
@@ -910,7 +971,7 @@ void refusalTest() {
                 }
                 ++corrupted_decoded;
                 require(frameOf(o.message, c) == f, "a decoded corrupted frame is canonical: " + s.name + " at byte " + std::to_string(i) + " flip " + std::to_string(flip) + " of " + std::to_string(frame.size()));
-                if (isSigned(typeOf(o.message))) {
+                if (isSignedMessage(o.message)) {
                     require(!o.signatures_ok, "a corrupted signed message fails its signature: " + s.name + " byte " + std::to_string(i));
                     ++corrupted_signed_refused;
                 }
@@ -1412,7 +1473,7 @@ void fuzzTest(std::uint64_t seconds) {
             Bytes again;
             require(encodeFrame(m, c, again, error) && again == f, "fuzz: an accepted frame re-encodes to itself");
             const std::size_t sb = g_signature_checks;
-            if (verifySignatures(w, m) && isSigned(typeOf(m))) {
+            if (verifySignatures(w, m) && isSignedMessage(m)) {
                 // Only an unchanged message (or one changed only where no signature reaches) verifies.
                 bool known = false;
                 for (const auto& [base, bc] : corpus) known |= base == f;

@@ -2,6 +2,7 @@
 // Data model for the PrimeChain Next main chain (design decisions D2, D4, D9, D10, D12).
 #include "primechain_next/codec.hpp"
 
+#include <array>
 #include <map>
 #include <optional>
 #include <string>
@@ -167,7 +168,26 @@ enum class GovernanceKind : std::uint8_t {
     RingPause = 4,
     EmergencyPause = 5,
     PuzzleOpen = 6,   // puzzles, part 1 (monetary-layer.md, "Puzzles and prizes")
-    PuzzleClose = 7
+    PuzzleClose = 7,
+    CashSeriesOpen = 8,  // cash step 3: a new series of value or stamp notes, with its denominations
+    CashFreeze = 9       // cash step 3: freeze a kind at once, or unfreeze it after the notice
+};
+
+// Cash step 3 (monetary-layer.md, "Wiring cash into the protocol" and "Cash step 3, the remaining
+// details"; decided 2026-12-23). A kind is (series, denomination); the denomination is the note's value
+// in micro-units, below the field prime p.
+enum class CashRole : std::uint8_t { Value = 1, Stamp = 2 };
+constexpr std::size_t kMaxCashDenominations = 8;    // in one series
+constexpr std::size_t kCashRecentRoots = 100;       // roots kept per kind; a spend names one of them
+constexpr std::size_t kMaxCashLeavesPerBlock = 8;   // notes bought in one block, all buys together
+constexpr std::size_t kCashSpendsPerBlock = 2;      // one for any spend, one for redemptions only
+constexpr std::size_t kCashPublicValues = 46;       // the spend circuit's (stark_spend.hpp)
+constexpr std::size_t kMaxCashProofBytes = 256 * 1024;
+struct CashSeriesSpec {
+    std::uint32_t series{0};                    // the next series number (series count from 1)
+    CashRole role{CashRole::Value};
+    std::vector<std::uint32_t> denominations;   // increasing, each in 1 .. p - 1
+    bool operator==(const CashSeriesSpec&) const = default;
 };
 
 // D20: one parameter changed from `old_value` (must be the value in force) to `new_value`.
@@ -222,6 +242,10 @@ struct GovernanceProposal {
     Hash256 evidence{};                  // EmergencyPause: hash of the fault report (nonzero), on chain
     PuzzleSpec puzzle;                   // PuzzleOpen
     Hash256 puzzle_id{};                 // PuzzleClose: the puzzle (the ID of its opening proposal)
+    CashSeriesSpec cash_series;          // CashSeriesOpen
+    std::uint32_t cash_kind_series{0};   // CashFreeze: the kind
+    std::uint32_t cash_kind_denomination{0};
+    bool cash_freeze{true};              // CashFreeze: freeze (at once) or unfreeze (after the notice); evidence above
     std::uint64_t effective_height{0};
     std::uint64_t expiry_height{0};      // votes are accepted only in blocks up to this height
     std::uint64_t sequence{0};
@@ -467,6 +491,55 @@ Hash256 puzzleCommitment(const std::string& network_id, const Hash256& puzzle, c
 Address puzzleVaultAddress(const Hash256& puzzle);  // the keyless vault holding a puzzle's prize: "pcpz1_" + 40 hex
 // h for a discrete-log puzzle: from the hash of the block before the opening and the puzzle ID, in [2, p - 2].
 Integer puzzleTarget(const Integer& p, const Hash256& previous_block, const Hash256& puzzle);
+// CASH (main-block transaction, cash step 3).
+//   Buy     - signed by an active bank's operations address: `leaves` new notes of one value or stamp kind,
+//             paid with `money` (main-chain primes, exactly leaves x denomination together) into the
+//             kind's vault, plus the fee. At most kMaxCashLeavesPerBlock leaves in a block.
+//   Refresh - no signature, no account: the spend proof's 46 public values (mode 0) and the SHA3 hash of
+//             the proof, which travels beside the block in its cash sidecar. Spends the value note and
+//             the stamp (two nullifiers), adds the new note; the stamp's value goes to the Fed fund.
+//   Redeem  - the same with mode 1: the value vault pays the payee (public values 32..39, see cashPayee)
+//             the denomination, oldest primes first.
+// Cash transactions are never included as refused (a spend has no account to charge).
+enum class CashTxKind : std::uint8_t { Buy = 1, Refresh = 2, Redeem = 3 };
+using CashDigest = std::array<std::uint32_t, 8>;
+struct CashTx {
+    std::uint64_t version{kVersion1};
+    std::string network_id;
+    CashTxKind kind{CashTxKind::Buy};
+    Address buyer;                                     // buy
+    std::uint32_t series{0}, denomination{0};          // buy: the kind
+    std::vector<CashDigest> leaves;                    // buy: the new notes' commitments
+    std::vector<NoteMoney> money;                      // buy
+    Integer fee_asset;                                 // buy
+    Amount fee;                                        // buy
+    std::uint64_t nonce{0};                            // buy: the buyer's
+    Bytes public_key;                                  // buy: optional once registered
+    Bytes signature;                                   // buy
+    std::array<std::uint32_t, kCashPublicValues> public_values{};  // spends
+    Hash256 proof_hash{};                              // spends: sha3 of the proof bytes
+    bool operator==(const CashTx&) const = default;
+};
+Bytes cashSigningPayload(const CashTx& tx);
+Bytes encode(const CashTx& tx);
+bool decode(const Bytes& data, CashTx& out, const Limits& limits, std::string& error);
+Hash256 cashTxId(const CashTx& tx);  // sha3 of the encoding
+// A cash transaction as a wallet submits it: a spend with its proof (empty for a buy). The proof is
+// not part of the transaction (it travels beside the block).
+struct CashSubmission {
+    CashTx tx;
+    Bytes proof;
+    bool operator==(const CashSubmission&) const = default;
+};
+Bytes encode(const CashSubmission& s);
+bool decode(const Bytes& data, CashSubmission& out, const Limits& limits, std::string& error);
+// The keyless vault of a kind: "pccv1_" + 40 hex.
+Address cashVaultAddress(std::uint32_t series, std::uint32_t denomination);
+// A redemption's payee: public values 32..39 are 20 bits each, the 20 address bytes first byte first;
+// the address is a pchy2_ address. Empty if a value is 2^20 or more.
+std::optional<Address> cashPayee(const std::array<std::uint32_t, kCashPublicValues>& public_values);
+std::array<std::uint32_t, 8> cashPayeeValues(const Address& pchy2_address);  // for wallets; zeros if not pchy2_
+
 // Kind 2: the point P, from hashes of the block and the puzzle (x tried in turn until x^3 + ax + b is a
 // square; y = its root with the parity of a hash bit). The spec must have passed the opening checks.
 void puzzlePoint(const PuzzleSpec& spec, const Hash256& previous_block, const Hash256& puzzle, Integer& x, Integer& y);
@@ -564,6 +637,8 @@ struct Block {
     std::vector<NoteTx> notes;
     std::vector<BankTx> banks;  // M3: after the notes; encoded only when there are any
     std::vector<PuzzleTx> puzzles;  // puzzles part 1: after the banks; encoded only when there are any
+    std::vector<CashTx> cash;       // cash step 3: after the puzzles; encoded only when there are any. The
+                                    // spends' proofs are not part of the block (they travel beside it).
     std::vector<RefusalMark> refused;  // fix 1: in increasing order; encoded only when there are any
 };
 

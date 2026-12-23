@@ -33,6 +33,12 @@ made for a note that is not in the tree is refused (only the spend rules catch i
 circuit program (`GOLDEN`, `GOLDEN_FORGED`) when the circuit changes; the verifier key is the
 same on every run, as the setup uses a published seed.
 
+`vectors/chain_refresh` and `vectors/chain_redeem` are proofs about real trees: the fixed notes of
+the validator's cash test (`ctest -R next_cash`). The witnesses come from
+`primechain-cash-tests chain-witness <dir> primechain-next-dev pchy2_00112233445566778899aabbccddeeff00112233`;
+the circuit program proves a witness file with `WITNESS=<file> OUT=<stem>` (format at
+`witness_from_file`) and writes `<stem>.proof` and `<stem>.public`. Remake both if the notes, the
+tree or the circuit change.
+
 Results and decisions: docs/monetary-layer.md, "The STARK note pool".
-This is a measurement, not the production circuit: the tree, nullifier and commitment layouts,
-the tags and the parameters are placeholders until they are designed.
+The circuit's layout is final (docs/stark-verifier-spec.md, part 1, "The spend statement").

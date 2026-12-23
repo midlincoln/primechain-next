@@ -168,7 +168,8 @@ std::optional<consensus::Message> toConsensus(const wire::Message& m) {
             if constexpr (std::is_constructible_v<consensus::Message, T> && !std::is_same_v<T, wire::Hello> &&
                           !std::is_same_v<T, wire::Auth> && !std::is_same_v<T, wire::AccountRequest> && !std::is_same_v<T, wire::AccountPageRequest> &&
                           !std::is_same_v<T, wire::Account> && !std::is_same_v<T, wire::PuzzleRequest> &&
-                          !std::is_same_v<T, wire::PuzzlePage>)
+                          !std::is_same_v<T, wire::PuzzlePage> && !std::is_same_v<T, wire::CashRequest> &&
+                          !std::is_same_v<T, wire::CashPage>)
                 return consensus::Message(x);
             else
                 return std::nullopt;
@@ -372,6 +373,7 @@ private:
     wire::Status statusMessage() const;
     wire::Account accountOf(const Address& address, const std::optional<wire::AccountCursor>& after_cursor) const;
     wire::PuzzlePage puzzleOf(const Hash256& after) const;
+    wire::CashPage cashOf(const wire::CashRequest& q) const;
     std::string statusText() const;
     std::optional<std::uint32_t> validatorIndex(const Bytes& key) const;
     Link* readyLink(std::uint32_t index);
@@ -1980,6 +1982,39 @@ wire::PuzzlePage Daemon::puzzleOf(const Hash256& after) const {
     return p;
 }
 
+// Cash step 3: the cash state for wallets (wire.hpp, CashRequest).
+wire::CashPage Daemon::cashOf(const wire::CashRequest& q) const {
+    const Engine& e = engine();
+    wire::CashPage p;
+    p.height = e.height();
+    p.tip = e.tip();
+    p.what = q.what;
+    if (q.what == wire::CashQuery::Kinds) {
+        const auto& kinds = e.cashKinds();
+        auto it = q.series == 0 && q.denomination == 0 ? kinds.begin() : kinds.upper_bound({q.series, q.denomination});
+        for (; it != kinds.end() && p.kinds.size() < wire::kCashPageKinds; ++it) {
+            wire::CashKindInfo k;
+            k.series = it->first.first;
+            k.denomination = it->first.second;
+            k.role = it->second.role;
+            k.leaves = it->second.tree.size;
+            k.spent = it->second.spent;
+            k.frozen = it->second.frozen;
+            k.vault = e.mainBalance(cashVaultAddress(k.series, k.denomination));
+            k.roots = it->second.roots;
+            p.kinds.push_back(std::move(k));
+        }
+        p.more = it != kinds.end();
+    } else if (q.what == wire::CashQuery::Leaves) {
+        p.leaves = e.cashLeaves({q.series, q.denomination}, q.from, wire::kCashPageLeaves);
+        const auto k = e.cashKinds().find({q.series, q.denomination});
+        p.more = k != e.cashKinds().end() && q.from + p.leaves.size() < k->second.tree.size;
+    } else {
+        p.spent = e.cashNullifierSpent(q.nullifier);
+    }
+    return p;
+}
+
 // Token buckets: [74] frames and [75] bytes per second, holding 2 s of each (and at least one frame of
 // the largest size the port accepts, so every legal frame can be sent).
 void Daemon::refill(Client& c, std::uint64_t now) {
@@ -2238,7 +2273,7 @@ void Daemon::onPublicFrame(PublicConn& pc, Client& c, std::uint64_t now) {
     }
     // Queries answered from state (ACCOUNT, and PUZZLE_PAGE for light mode): through the same queue and budget.
     const bool account = type == wire::Type::AccountRequest || type == wire::Type::AccountPageRequest ||
-                         type == wire::Type::PuzzleRequest;
+                         type == wire::Type::PuzzleRequest || type == wire::Type::CashRequest;
     if (!account && !toConsensus(m)) {  // STATUS, SUBMISSION_RESULT, ACCOUNT: replies, not requests
         ++ps_.refused_frames;
         result(pc, h, wire::ResultCode::Refused, std::string(wire::typeInfo(pc.header.type)->name) + " is a reply, not a request");
@@ -2282,6 +2317,8 @@ bool Daemon::stale(const consensus::Message& m, const std::string& error) const 
                 return x.nonce <= e.nonce(x.signer);
             else if constexpr (std::is_same_v<T, PuzzleTx>)
                 return x.kind == PuzzleKind::Commit && x.nonce <= e.nonce(x.solver);
+            else if constexpr (std::is_same_v<T, CashSubmission>)
+                return x.tx.kind == CashTxKind::Buy && x.tx.nonce <= e.nonce(x.tx.buyer);
             else
                 return false;
         },
@@ -2367,6 +2404,8 @@ void Daemon::processPublic() {
             ++ps_.accounts;  // account and puzzle queries
             if (const auto* pq = std::get_if<wire::PuzzleRequest>(&m))
                 replyPublic(pc, puzzleOf(pq->after));
+            else if (const auto* cq = std::get_if<wire::CashRequest>(&m))
+                replyPublic(pc, cashOf(*cq));
             else if (const auto* page = std::get_if<wire::AccountPageRequest>(&m))
                 replyPublic(pc, accountOf(page->address, page->after));
             else
