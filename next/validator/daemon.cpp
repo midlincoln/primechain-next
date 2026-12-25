@@ -34,6 +34,7 @@
 #include "primechain_next/durable_file.hpp"
 #include "primechain_next/merkle.hpp"
 #include "primechain_next/mining.hpp"
+#include "primechain_next/stark_plonky3.hpp"
 #include "primechain_next/wire.hpp"
 
 #include <arpa/inet.h>
@@ -2474,6 +2475,8 @@ std::string Daemon::statusText() const {
       << "tip: " << hex(e.tip()) << "\n"
       << "state_root: " << hex(e.stateRoot()) << "\n"  // live: with the open block's decided ranges
       << "tip_state_root: " << (e.blocks().empty() ? std::string("?") : hex(e.blocks().back().header.state_root)) << "\n"
+      << "cash_verifiers: " << (primechain_next::stark::havePlonky3() ? 2 : 1)
+      << " disagreements=" << e.cashVerifierDisagreements() << "\n"
       << "accepted_frontier: " << e.acceptedFrontier().get_str() << "\n"
       << "validators: " << e.validators().size() << "\n"
       << "instance: " << instance.h << " " << instance.k << "\n"

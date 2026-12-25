@@ -88,7 +88,7 @@ add_library(primechain_next
     next/src/state_store.cpp
 )
 set_target_properties(primechain_next PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-target_link_libraries(primechain_next PUBLIC primechain_next_shared primechain_lmdb)
+target_link_libraries(primechain_next PUBLIC primechain_next_shared primechain_lmdb primechain_stark_both)
 target_compile_options(primechain_next PRIVATE -Wall -Wextra -Wpedantic)
 # A3.2 N1: the wire format. The test links the shared library only, which shows that it stands
 # without the validator's code.
@@ -115,20 +115,51 @@ if(PRIMECHAIN_FUZZ)
     target_link_options(primechain-next-decode-fuzz PRIVATE -fsanitize=fuzzer)
 endif()
 # Cash: our own verifier for the spend proof (docs/stark-verifier-spec.md). A library of its own
-# with no dependencies; the validator does not link it yet.
+# with no dependencies.
 add_library(primechain_stark STATIC next/src/stark_spend.cpp)
 set_target_properties(primechain_stark PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(primechain_stark PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/include)
 target_compile_options(primechain_stark PRIVATE -Wall -Wextra -Wpedantic -O2)
+# Cash step 4: Plonky3's own verifier as the second check, a Rust static library built offline from
+# third_party/plonky3 and third_party/rust-vendor. A validator needs it, so Rust (cargo) is required
+# unless this is a build for mining, wallets or development only.
+option(PRIMECHAIN_WITHOUT_PLONKY3 "build without Rust and the second cash verifier (not for a validator)" OFF)
+add_library(primechain_stark_both STATIC next/src/stark_plonky3.cpp)
+set_target_properties(primechain_stark_both PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(primechain_stark_both PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(primechain_stark_both PUBLIC primechain_stark)
+if(PRIMECHAIN_WITHOUT_PLONKY3)
+    target_compile_definitions(primechain_stark_both PRIVATE PRIMECHAIN_WITHOUT_PLONKY3)
+else()
+    find_program(PRIMECHAIN_CARGO cargo HINTS $ENV{HOME}/.cargo/bin)
+    if(NOT PRIMECHAIN_CARGO)
+        message(FATAL_ERROR "Rust (cargo 1.85 or later) is needed for the second cash verifier; install it, or "
+                            "configure with -DPRIMECHAIN_WITHOUT_PLONKY3=ON for a build that is not a validator")
+    endif()
+    set(PRIMECHAIN_RUST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/next/rust/cash-verifier)
+    set(PRIMECHAIN_RUST_LIB ${CMAKE_CURRENT_BINARY_DIR}/rust/release/libprimechain_cash_verifier.a)
+    file(GLOB_RECURSE PRIMECHAIN_PLONKY3_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/plonky3/*.rs)
+    add_custom_command(OUTPUT ${PRIMECHAIN_RUST_LIB}
+        COMMAND ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/rust CARGO_TERM_QUIET=true
+                ${PRIMECHAIN_CARGO} build --release --offline --locked
+        WORKING_DIRECTORY ${PRIMECHAIN_RUST_DIR}
+        DEPENDS ${PRIMECHAIN_RUST_DIR}/src/lib.rs ${PRIMECHAIN_RUST_DIR}/src/air.rs ${PRIMECHAIN_RUST_DIR}/Cargo.toml
+                ${PRIMECHAIN_RUST_DIR}/Cargo.lock ${PRIMECHAIN_PLONKY3_SOURCES}
+        COMMENT "Building Plonky3's verifier (Rust, a few minutes the first time)" VERBATIM)
+    add_custom_target(primechain_plonky3_build DEPENDS ${PRIMECHAIN_RUST_LIB})
+    add_dependencies(primechain_stark_both primechain_plonky3_build)
+    target_link_libraries(primechain_stark_both PUBLIC ${PRIMECHAIN_RUST_LIB})
+endif()
 add_executable(primechain-stark-tests next/tests/stark_spend_tests.cpp)
 set_target_properties(primechain-stark-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-target_link_libraries(primechain-stark-tests PRIVATE primechain_stark)
+target_link_libraries(primechain-stark-tests PRIVATE primechain_stark_both)
 target_compile_options(primechain-stark-tests PRIVATE -Wall -Wextra -Wpedantic)
 set(PRIMECHAIN_STARK_VECTORS ${CMAKE_CURRENT_SOURCE_DIR}/experiments/stark_cash/vectors)
 add_test(NAME next_stark_unit COMMAND primechain-stark-tests unit)
 add_test(NAME next_stark_vectors COMMAND primechain-stark-tests vectors ${PRIMECHAIN_STARK_VECTORS})
 add_test(NAME next_stark_tamper COMMAND primechain-stark-tests tamper ${PRIMECHAIN_STARK_VECTORS} 200)
-set_tests_properties(next_stark_vectors next_stark_tamper PROPERTIES TIMEOUT 600)
+add_test(NAME next_stark_both COMMAND primechain-stark-tests both ${PRIMECHAIN_STARK_VECTORS} 400)
+set_tests_properties(next_stark_vectors next_stark_tamper next_stark_both PROPERTIES TIMEOUT 600)
 # Cash step 3, part 1: the circuit's hashes and a kind's tree (next/include/primechain_next/cash.hpp).
 add_executable(primechain-cash-tests next/tests/cash_tests.cpp)
 set_target_properties(primechain-cash-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

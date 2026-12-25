@@ -1,5 +1,6 @@
 // A3.2 N2: primechain-next-validator, the validator program (rule 3: one program, subcommands).
 // See docs/validator-program.md.
+#include "primechain_next/stark_plonky3.hpp"
 #include "config.hpp"
 #include "daemon.hpp"
 #include "index.hpp"
@@ -248,6 +249,11 @@ int main(int argc, char** argv) {
         if (!readConfig(options["config"], config, error, command == "follow") &&
             (command == "run" || command == "follow" || !readConfig(options["config"], config, error, true))) {
             std::cerr << "config: " << error << "\n";
+            return 1;
+        }
+        if (command == "run" && !primechain_next::stark::havePlonky3()) {
+            std::cerr << "this program was built without the second cash verifier (PRIMECHAIN_WITHOUT_PLONKY3): it can follow, "
+                         "but not validate\n";
             return 1;
         }
         if (command == "run" || command == "follow") return runValidator(config);

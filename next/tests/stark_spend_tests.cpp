@@ -1,6 +1,6 @@
 // Tests of our own spend proof verifier (docs/stark-verifier-spec.md, "Tests the C++ verifier
 // must pass"). The vectors come from the Rust prover (experiments/stark_cash/vectors).
-#include "primechain_next/stark_spend.hpp"
+#include "primechain_next/stark_plonky3.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -112,6 +112,59 @@ void tampering(const std::string& dir, unsigned flips) {
     huge_count.push_back(0x01);
     check(!verifySpend(huge_count, pub).accepted, "an absurd count refused without allocating");
 }
+
+// Our verifier and Plonky3's must give the same answer on everything here.
+void both(const std::string& dir, unsigned flips) {
+    if (!havePlonky3()) { std::printf("  this build has no Plonky3 verifier: nothing to compare\n"); return; }
+    struct Sample { std::string name; bool good; };
+    for (const Sample& s : {Sample{"honest", true}, {"redeem", true}, {"chain_refresh", true}, {"chain_redeem", true}, {"forged", false}}) {
+        const auto proof = readFile(dir + "/" + s.name + ".proof");
+        const auto pub = readPublic(dir + "/" + s.name + ".public");
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ours = verifySpend(proof, pub).accepted;
+        const auto t1 = std::chrono::steady_clock::now();
+        const bool theirs = verifySpendPlonky3(proof, pub).accepted;
+        const auto t2 = std::chrono::steady_clock::now();
+        auto ms = [](auto a, auto b) { return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count()); };
+        check(!proof.empty() && ours == s.good && theirs == s.good,
+              s.name + (s.good ? ": both accept (" : ": both refuse (") + ms(t0, t1) + " and " + ms(t1, t2) + " ms)");
+    }
+    const auto honest = readFile(dir + "/honest.proof");
+    const auto pub = readPublic(dir + "/honest.public");
+    unsigned accepted = 0;
+    for (std::size_t k = 0; k < kSpendPublicValues; ++k)
+        for (std::uint32_t v : {(pub[k] + 1) % detail::kP, detail::kP, pub[k] + detail::kP, 0xffffffffu}) {
+            auto p = pub;
+            p[k] = v;
+            accepted += verifySpend(honest, p).accepted + verifySpendPlonky3(honest, p).accepted;
+        }
+    check(accepted == 0, "every public value, 4 changes each: both refuse");
+    std::mt19937_64 rng(4);
+    unsigned ours = 0, theirs = 0;
+    for (unsigned n = 0; n < flips; ++n) {
+        auto b = honest;
+        const std::size_t at = n < flips / 4 ? n * 4 : rng() % b.size();  // the start (lengths, options) densely
+        b[at] ^= static_cast<std::uint8_t>(1u << (rng() % 8));
+        ours += !verifySpend(b, pub).accepted;
+        theirs += !verifySpendPlonky3(b, pub).accepted;
+    }
+    check(ours == flips && theirs == flips, std::to_string(flips) + " flipped bits: refused by ours " + std::to_string(ours) +
+                                                ", by Plonky3's " + std::to_string(theirs));
+    unsigned cut = 0, cuts = 0;
+    for (std::size_t len = 0; len < honest.size(); len += 4999, ++cuts) {
+        const std::vector<std::uint8_t> b(honest.begin(), honest.begin() + static_cast<std::ptrdiff_t>(len));
+        cut += !verifySpend(b, pub).accepted && !verifySpendPlonky3(b, pub).accepted;
+    }
+    check(cut == cuts, "truncated proofs: both refuse");
+    auto extra = honest;
+    extra.push_back(0);
+    check(!verifySpend(extra, pub).accepted && !verifySpendPlonky3(extra, pub).accepted, "one byte more: both refuse");
+    std::vector<std::uint8_t> junk(150000);
+    for (auto& x : junk) x = static_cast<std::uint8_t>(rng());
+    check(!verifySpend(junk, pub).accepted && !verifySpendPlonky3(junk, pub).accepted, "random bytes: both refuse");
+    bool disagreed = true;
+    check(verifySpendBoth(honest, pub, disagreed).accepted && !disagreed, "the check a validator makes accepts the honest proof");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -120,7 +173,8 @@ int main(int argc, char** argv) {
     if (mode == "unit") primitives();
     else if (mode == "vectors") vectors(dir);
     else if (mode == "tamper") tampering(dir, argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 200);
-    else { std::fprintf(stderr, "usage: %s unit|vectors|tamper [vector dir] [flips]\n", argv[0]); return 2; }
+    else if (mode == "both") both(dir, argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 400);
+    else { std::fprintf(stderr, "usage: %s unit|vectors|tamper|both [vector dir] [flips]\n", argv[0]); return 2; }
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

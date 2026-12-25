@@ -399,3 +399,16 @@ columns against it.
    25 ms each, about an hour, run off the validators).
 4. Malformed files: truncated, extra bytes, a field value ≥ p, a wrong count anywhere. The
    reader must refuse each without reading past the end.
+
+## The second verifier (cash step 4, 2026-12-25)
+
+`next/rust/cash-verifier` runs Plonky3's own verifier (`verify_with_preprocessed`) with the one
+configuration of part 1: 128 rows, blow-up 4, 50 queries, 16 bits of grinding, hiding FRI, Keccak-256
+transcript with our label. The verifier key is made once per process from the published setup seed.
+
+- It refuses public values of p or more, any byte after the proof, and any proof that does not encode
+  back to the same bytes. A panic inside it is a refusal.
+- `air.rs` is the circuit as Plonky3 sees it. It is a copy of the one in
+  `experiments/stark_cash/pc_spend_circuit.rs`; the vectors made by that prover check the copy.
+- The Plonky3 source is an unchanged copy (`third_party/plonky3/README-PRIMECHAIN.md`). The two verifiers
+  share the design of the proof system, not code: a flaw in the proof system itself would pass both.

@@ -4,8 +4,7 @@
 // constant of the spend circuit is fixed here, and a proof of any other shape is refused while
 // it is read. It has no dependencies beyond the C++ standard library.
 //
-// Status: experimental. Nothing in the validator calls it yet; the circuit's layout is still
-// the measured placeholder (experiments/stark_cash/pc_spend_circuit.rs).
+// The validator accepts a spend only if this and Plonky3's own verifier (stark_plonky3.hpp) accept it.
 #pragma once
 
 #include <array>

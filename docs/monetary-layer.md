@@ -2295,7 +2295,14 @@ decided above, in `next/src/engine_cash.cpp`, with the hashes and tree in `next/
   overflow (`next_cash`); three validators with real proofs, where a proposal without its proof is
   refused, one validator gets the proof only from the proposal, and one catches up without it
   (`next_consensus_cash`). The two client-accounting fixes in the daemon have no test of their own.
-- **Not yet:** Plonky3's own verifier as the second check (step 4); the wallet's prover and commands
+- **Second verifier, step 4 (2026-12-25):** every spend is checked by our verifier and then by Plonky3's
+  own; it counts only if both accept. Plonky3's is a Rust library behind one C function
+  (`next/rust/cash-verifier`), built offline from the copies in `third_party/`. About 0.1 s a spend for
+  the two on a validator. `next_stark_both` compares them on the vectors and on some 600 damaged proofs
+  and public values. The status line `cash_verifiers: 2 disagreements=0` counts proofs that ours accepted
+  and Plonky3's refused: any such proof is a fault to report. A build without Rust
+  (`-DPRIMECHAIN_WITHOUT_PLONKY3=ON`) can mine, follow and use a wallet, but refuses to validate.
+- **Not yet:** the wallet's prover and commands
   (step 5); the presentation window and pro-rata payout of a frozen kind (before cash opens).
 - **Payee (decided, founder, 2026-12-23):** a redemption's payee is read as a `pchy2_` address, since the 20 bytes do not
   name the kind of address. A `pcpq1_` holder redeems to a `pchy2_` address of their own.

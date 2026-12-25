@@ -51,7 +51,8 @@ economy: ring bonds, banks with reserves held by the validators, and a rule-base
 CMake from the repository root and run `ctest -R '^next_'`. `next/README.md` lists the
 modules and what each test covers. This repository holds only Next code: the v1 code it
 was started from was removed on 2026-12-10 and lives on only in the v1 repository and in
-git history. Outside code: mldsa-native (`third_party/`, ML-DSA-65), OpenSSL and GMP.
+git history. Outside code: mldsa-native (`third_party/`, ML-DSA-65), LMDB, Plonky3 (Rust, the second
+cash verifier; needs `cargo` to build, nothing is downloaded), OpenSSL and GMP.
 
 **Experiments** (`experiments/`, Python and PARI/GP, not engine code):
 

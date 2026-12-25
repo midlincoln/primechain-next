@@ -1,0 +1,6 @@
+# The outside crates come from the repository, never from the network.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "../../../third_party/rust-vendor"

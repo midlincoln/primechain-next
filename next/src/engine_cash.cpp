@@ -14,7 +14,7 @@
 // up, never loaded whole) and each vault's lots in the order they came in. The per-kind records are in
 // the light state and committed by privacy_root.
 #include "primechain_next/engine.hpp"
-#include "primechain_next/stark_spend.hpp"
+#include "primechain_next/stark_plonky3.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -182,8 +182,8 @@ bool Engine::cashNullifierSpent(const cash::Digest& n) const {
     return ledger_.state().get(Table::CashNullifiers, digestBytes(n)).has_value();
 }
 
-// Our verifier on the proof the spend names (kept by hash), once per spend: the result is kept.
-// Step 4 adds Plonky3's own verifier here.
+// Our verifier and Plonky3's own, both, on the proof the spend names (kept by hash), once per spend: the
+// result is kept.
 bool Engine::cashProofAccepted(const CashTx& t, std::string& error) const {
     const Hash256 id = cashTxId(t);
     if (cash_cache_->verified.count(id)) return true;
@@ -191,7 +191,9 @@ bool Engine::cashProofAccepted(const CashTx& t, std::string& error) const {
     if (it == cash_cache_->proofs.end()) { error = "the spend's proof is not here"; return false; }
     std::array<std::uint32_t, stark::kSpendPublicValues> pv{};
     std::copy(t.public_values.begin(), t.public_values.end(), pv.begin());
-    const auto r = stark::verifySpend(it->second, pv);
+    bool disagreed = false;
+    const auto r = stark::verifySpendBoth(it->second, pv, disagreed);
+    if (disagreed) ++cash_cache_->disagreements;
     if (!r.accepted) { error = "the spend proof is refused: " + r.reason; return false; }
     cash_cache_->verified.insert(id);
     return true;

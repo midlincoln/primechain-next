@@ -325,6 +325,7 @@ public:
     const std::map<CashKindId, CashKindState>& cashKinds() const { return cash_kinds_; }
     bool cashNullifierSpent(const cash::Digest& nullifier) const;
     std::vector<cash::Digest> cashLeaves(const CashKindId& kind, std::uint64_t from, std::size_t max) const;
+    std::uint64_t cashVerifierDisagreements() const { return cash_cache_->disagreements; }  // since start; expected 0
     std::size_t pendingCashCount() const { return pending_cash_.size(); }
     // The proofs travel beside the block (the cash sidecar): kept here by hash, not state.
     void addCashProof(const Bytes& proof);
@@ -624,6 +625,7 @@ private:
     struct CashCache {                                        // not state; shared by dry-run copies (a cache)
         std::map<Hash256, Bytes> proofs;                      // by sha3 of the proof
         std::set<Hash256> verified;                           // spends (cashTxId) whose proof our verifier accepted
+        std::uint64_t disagreements{0};                       // proofs our verifier accepted and Plonky3's refused
         std::map<Hash256, std::uint64_t> seen, included;      // proof hash -> height it arrived, height of its block
         struct { double tokens{4.0}, at{0.0}; } bucket;       // the verification budget
     };
