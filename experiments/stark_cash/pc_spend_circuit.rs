@@ -32,7 +32,7 @@ const NP: usize = num_cols::<16, 7, 1, 4, 13>();
 const WIDTH: usize = NP + 1; // the last column is the path bit
 const DEPTH: usize = 32;
 const NFV: usize = 0; const CMV: usize = 1; const LINK: usize = 2; const ROOTV: usize = 3;
-const NFS: usize = 4; const CMS: usize = 5; const ROOTS: usize = 6; const OUT: usize = 7; const NSEL: usize = 8;
+const NFS: usize = 4; const CMS: usize = 5; const ROOTS: usize = 6; const NSEL: usize = 7;
 // public values (final layout, 2026-12-23): value root 0..8, stamp root 8..16, value nullifier 16..24,
 // stamp nullifier 24..32, out 32..40 (the new note's commitment, or the payee when redeeming),
 // value denomination 40, value series 41, stamp denomination 42, stamp series 43, network 44, mode 45
@@ -41,7 +41,7 @@ const P_DV: usize = 40; const P_SV: usize = 41; const P_DS: usize = 42; const P_
 const TAG_NF: u32 = 1; const TAG_CM: u32 = 2;
 // row layout
 const R_NFV: usize = 0; const R_CMV: usize = 1; const R_NFS: usize = R_CMV + DEPTH + 1; const R_CMS: usize = R_NFS + 1;
-const R_OUT: usize = R_CMS + DEPTH + 1;
+const R_END: usize = R_CMS + DEPTH + 1; // the first unused row
 
 struct SpendAir { rows: usize }
 
@@ -51,7 +51,7 @@ impl BaseAir<F> for SpendAir {
     fn preprocessed_trace(&self) -> Option<RowMajorMatrix<F>> {
         let mut v = F::zero_vec(self.rows * NSEL);
         let mut set = |r: usize, s: usize| v[r * NSEL + s] = F::ONE;
-        set(R_NFV, NFV); set(R_CMV, CMV); set(R_NFS, NFS); set(R_CMS, CMS); set(R_OUT, OUT);
+        set(R_NFV, NFV); set(R_CMV, CMV); set(R_NFS, NFS); set(R_CMS, CMS);
         set(R_CMV + DEPTH, ROOTV); set(R_CMS + DEPTH, ROOTS);
         for r in R_CMV..R_CMV + DEPTH { set(r, LINK); }
         for r in R_CMS..R_CMS + DEPTH { set(r, LINK); }
@@ -101,10 +101,11 @@ impl<AB: AirBuilder<F = F>> Air<AB> for SpendAir {
 
         let one = AB::Expr::ONE;
         b.assert_zero(bit.clone() * (one.clone() - bit.clone()));
-        // the mode is 0 (refresh) or 1 (redeem); the new note is checked only when refreshing
+        // the mode is 0 (refresh) or 1 (redeem). The out values (the new note's commitment, or the payee) are
+        // bound by the transcript only: the spender need not know what a new note opens to, so a payer can pay
+        // straight into a receiver's note (founder, 2026-12-25).
         let mode = p[P_MODE].clone();
-        b.assert_zero(mode.clone() * (one.clone() - mode.clone()));
-        let refresh = one.clone() - mode;
+        b.assert_zero(mode.clone() * (one.clone() - mode));
         // nullifier rows: hash of (key, TAG_NF, denomination, series, network, 0...); the key is
         // the same as in the note's commitment row below
         for (sel, off, den, ser) in [(NFV, 16, P_DV, P_SV), (NFS, 24, P_DS, P_SS)] {
@@ -116,17 +117,15 @@ impl<AB: AirBuilder<F = F>> Air<AB> for SpendAir {
             for k in 8..16 { b.when(s[sel].clone()).assert_zero(inp[k].clone()); }
             for k in 0..4 { b.when(s[sel].clone()).assert_eq(ninp[k].clone(), inp[k].clone()); }
         }
-        // commitment rows: (key, randomness, denomination, series, network, TAG_CM, 0...); the new
-        // note is of the value note's kind
-        for (sel, den, ser, gate) in [(CMV, P_DV, P_SV, one.clone()), (CMS, P_DS, P_SS, one.clone()), (OUT, P_DV, P_SV, refresh.clone())] {
-            let c = s[sel].clone() * gate;
+        // commitment rows: (key, randomness, denomination, series, network, TAG_CM, 0...)
+        for (sel, den, ser) in [(CMV, P_DV, P_SV), (CMS, P_DS, P_SS)] {
+            let c = s[sel].clone();
             b.when(c.clone()).assert_eq(inp[8].clone(), p[den].clone());
             b.when(c.clone()).assert_eq(inp[9].clone(), p[ser].clone());
             b.when(c.clone()).assert_eq(inp[10].clone(), p[P_NET].clone());
             b.when(c.clone()).assert_eq(inp[11].clone(), AB::Expr::from(F::new(TAG_CM)));
             for k in 12..16 { b.when(c.clone()).assert_zero(inp[k].clone()); }
         }
-        for k in 0..8 { b.when(s[OUT].clone() * refresh.clone()).assert_eq(out[k].clone(), p[32 + k].clone()); }
         // tree: this row's hash goes left (bit 0) or right (bit 1) of the next row's input
         for k in 0..8 {
             let left = ninp[k].clone() - out[k].clone();
@@ -200,7 +199,7 @@ fn witness(rows: usize, rng: &mut StdRng) -> (Vec<[F; 16]>, Vec<F>, Vec<F>) {
             pubv[32 + k] = F::new(v);
         }
     } else {
-        inputs[R_OUT] = o; pubv[32..40].copy_from_slice(&h(o));
+        pubv[32..40].copy_from_slice(&h(o));
     }
     pubv[P_DV] = denom; pubv[P_SV] = series; pubv[P_DS] = stamp; pubv[P_SS] = stamp_series; pubv[P_NET] = net;
     pubv[P_MODE] = if redeem { F::ONE } else { F::ZERO };
@@ -210,7 +209,7 @@ fn witness(rows: usize, rng: &mut StdRng) -> (Vec<[F; 16]>, Vec<F>, Vec<F>) {
 /// A witness from a file (whitespace-separated numbers), for proofs about real trees (the validator's
 /// tests, and the wallet later): mode, network; then for the value note and the stamp: denomination,
 /// series, key[4], randomness[4], leaf index, 32 siblings of 8 values (bottom up); then for mode 0 the
-/// new note's key[4] and randomness[4], for mode 1 the payee's 8 values of 20 bits.
+/// new note's commitment (8 values), for mode 1 the payee's 8 values of 20 bits.
 fn witness_from_file(rows: usize, path: &str, rng: &mut StdRng) -> (Vec<[F; 16]>, Vec<F>, Vec<F>) {
     let perm = default_babybear_poseidon2_16();
     let h = |x: [F; 16]| -> [F; 8] { let o = perm.permute(x); core::array::from_fn(|i| o[i]) };
@@ -248,10 +247,7 @@ fn witness_from_file(rows: usize, path: &str, rng: &mut StdRng) -> (Vec<[F; 16]>
     if mode == F::ONE {
         for k in 0..8 { let v = felt(); use p3_field::PrimeField32; assert!(v.as_canonical_u32() < (1 << 20)); pubv[32 + k] = v; }
     } else {
-        let mut o = [F::ZERO; 16];
-        for k in 0..8 { o[k] = felt(); }
-        o[8] = pubv[P_DV]; o[9] = pubv[P_SV]; o[10] = net; o[11] = F::new(TAG_CM);
-        inputs[R_OUT] = o; pubv[32..40].copy_from_slice(&h(o));
+        for k in 0..8 { pubv[32 + k] = felt(); }
     }
     pubv[P_NET] = net; pubv[P_MODE] = mode;
     (inputs, bits, pubv)
@@ -262,7 +258,7 @@ fn main() {
     let log_blowup = env("BLOWUP", 2);
     let queries = env("QUERIES", 50);
     let pow = env("POW", 16);
-    assert!(rows.is_power_of_two() && rows > R_OUT);
+    assert!(rows.is_power_of_two() && rows >= R_END);
 
     type U64Hash = PaddingFreeSponge<KeccakF, 25, 17, 4>;
     let u64_hash = U64Hash::new(KeccakF {});

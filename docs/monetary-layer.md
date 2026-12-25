@@ -2302,8 +2302,30 @@ decided above, in `next/src/engine_cash.cpp`, with the hashes and tree in `next/
   and public values. The status line `cash_verifiers: 2 disagreements=0` counts proofs that ours accepted
   and Plonky3's refused: any such proof is a fault to report. A build without Rust
   (`-DPRIMECHAIN_WITHOUT_PLONKY3=ON`) can mine, follow and use a wallet, but refuses to validate.
-- **Not yet:** the wallet's prover and commands
-  (step 5); the presentation window and pro-rata payout of a frozen kind (before cash opens).
+- **Cash in the wallet, step 5 (decided, founder, 2026-12-25; built, not on a testnet yet):**
+  1. **Notes come from the wallet's key.** Note number i of a kind is made from the secret key, the network,
+     the kind and i. The key file, or its 24 words, finds the notes again (`cash --recover`); whoever has
+     the key has the cash.
+  2. **Getting cash:** `cash-request` prints a text with the new notes' commitments, nothing secret; the
+     bank pays it with `cash-buy`. Stamps are asked for the same way (`--stamp`).
+  3. **Paying online:** the receiver makes the request and the payer pays into it with `cash-pay`; no secret
+     changes hands. The circuit was changed for this ("The spend statement" in stark-verifier-spec.md).
+  4. **Paying offline:** `cash-give` prints the note itself, `cash-take` refreshes it into the receiver's own.
+     Until that is in a block the giver could still spend it.
+  5. **No change:** exact notes, one stamp for each. `cash-give --with-stamp` serves a receiver without one.
+  6. **Cashing in:** `cash-redeem`, to the wallet's own address or any `pchy2_` address.
+  7. **The prover is a separate program** (`primechain-cash-prover`, Rust). The wallet starts it with no open
+     files but its input and output, no environment, and the network system calls blocked (seccomp; on a
+     system without it no proof is made). The wallet checks what comes back.
+  8. **Privacy:** the wallet fetches every leaf and finds its own; it warns below 50 notes of a kind. It asks
+     about a nullifier only once it has tried to spend that note, or with `--recover`, and says so.
+  - **A request is paid once.** Two notes with one commitment have one nullifier, so the second would be
+    lost: the payer's and the bank's wallets refuse a request whose note is already in the tree.
+  - **A repeated command never pays twice:** the wallet records, before sending, which note goes to which
+    target, and uses the same note again.
+  - **Test:** `ctest -R next_net_public_cash`: three validators, a bank, a customer and a shop, all of the
+    above with real proofs, the refusals, and a recovery from the key.
+- **Not yet:** the presentation window and pro-rata payout of a frozen kind (before cash opens).
 - **Payee (decided, founder, 2026-12-23):** a redemption's payee is read as a `pchy2_` address, since the 20 bytes do not
   name the kind of address. A `pcpq1_` holder redeems to a `pchy2_` address of their own.
 

@@ -264,3 +264,22 @@ See `validator-program.md` (Tests): `next_net_three`, `next_net_restart`, `next_
 `next_net_public_flood` mine with the reference miner over the public port; `next_net_public_wallet`
 sends a transfer end to end; the dev miner is now used only by `next_net_handshake` and
 `next_net_corrupt` (test networks). `next_net_follow` (N4) mines through a follower.
+
+## Cash
+
+Private notes of fixed values (docs/monetary-layer.md, "Cash in the wallet, step 5"). All commands take
+`--network`, `--connect` and `--key`. The wallet needs the prover program `primechain-cash-prover` in the
+same folder; a build with Rust makes it.
+
+    cash                                      your notes and stamps
+    cash-request --amount 0.01 --count 2      a text asking for two new notes; give it to one payer or your bank
+    cash-request --stamp --count 5            a text asking your bank for stamps (every spend uses up one)
+    cash-pay --request TEXT                   pay someone's request
+    cash-give --amount 0.01 [--with-stamp]    hand over a note as a text, offline
+    cash-take --note TEXT [--stamp-note TEXT] make a note you were handed your own; do it at once
+    cash-redeem --amount 0.01 [--to ADDR]     turn a note back into primes
+    cash --recover                            after restoring a key: find its notes again
+    cash-buy --request TEXT                   for a bank, with its operations key
+
+If a command stops before its payment is in a block, run the same command again: it goes on with the same
+note and never pays twice. Whoever has your key file has your cash, and so has whoever reads a note's text.

@@ -204,23 +204,22 @@ def constraints(loc, nxt, s, pv):
         st[0] = loc[pos + 1]; pos += 2; st = int_layer(st)
     for r in range(4): st = full(st, RC_FIN[16*r:16*r+16])
     out = st; inp = loc[:16]; ninp = nxt[:16]; bit = loc[298]; nbit = nxt[298]
-    NFV, CMV, LINK, ROOTV, NFS, CMS, ROOTS, OUT = range(8)
+    NFV, CMV, LINK, ROOTV, NFS, CMS, ROOTS = range(7)
     DV, SV, DS, SS, NET, MODE = 40, 41, 42, 43, 44, 45
     when = lambda c, x: C.append(emul(c, x))
     C.append(emul(bit, esub(ONE, bit)))
-    mode = pub[MODE]; C.append(emul(mode, esub(ONE, mode))); refresh = esub(ONE, mode)
+    mode = pub[MODE]; C.append(emul(mode, esub(ONE, mode)))
     for sel, off, den, ser in ((NFV, 16, DV, SV), (NFS, 24, DS, SS)):  # nullifier = hash(key, tag 1, denomination, series, network)
         c = s[sel]
         for k in range(8): when(c, esub(out[k], pub[off + k]))
         when(c, esub(inp[4], eb(1))); when(c, esub(inp[5], pub[den])); when(c, esub(inp[6], pub[ser])); when(c, esub(inp[7], pub[NET]))
         for k in range(8, 16): when(c, inp[k])
         for k in range(4): when(c, esub(ninp[k], inp[k]))   # same key as the note in the next row
-    for sel, den, ser, gate in ((CMV, DV, SV, ONE), (CMS, DS, SS, ONE), (OUT, DV, SV, refresh)):  # commitment = hash(key, randomness, denomination, series, network, tag 2)
-        c = emul(s[sel], gate)
+    for sel, den, ser in ((CMV, DV, SV), (CMS, DS, SS)):  # commitment = hash(key, randomness, denomination, series, network, tag 2)
+        c = s[sel]
         when(c, esub(inp[8], pub[den])); when(c, esub(inp[9], pub[ser])); when(c, esub(inp[10], pub[NET]))
         when(c, esub(inp[11], eb(2)))
         for k in range(12, 16): when(c, inp[k])
-    for k in range(8): when(emul(s[OUT], refresh), esub(out[k], pub[32 + k]))
     for k in range(8):                        # the path: this hash is the next row's left or right input
         when(s[LINK], eadd(emul(esub(ONE, nbit), esub(ninp[k], out[k])), emul(nbit, esub(ninp[8 + k], out[k]))))
     for k in range(8): when(s[ROOTV], esub(out[k], pub[k]))
@@ -247,10 +246,10 @@ def verify(g, proof_bytes, public_values, label, consts):
     pr = parse(proof_bytes); ov = pr['ov']; fri = pr['fri']; Q = g['queries']; LB = g['log_blowup']
     res = {}
     res['shape'] = (pr['degree_bits'] == 8 and len(ov['trace_local']) == 299 and len(ov['trace_next']) == 299
-        and len(ov['pre_local']) == 8 and ov['pre_next'] is None and len(ov['quot']) == 8
+        and len(ov['pre_local']) == 7 and ov['pre_next'] is None and len(ov['quot']) == 8
         and all(len(q) == 4 for q in ov['quot']) and len(ov['random']) == 4 and pr['ood_pow'] == 0)
     t = Transcript(label)
-    seed(t, b'p3-uni-stark', consts['ph_stark'], [8, 7, 299, 8, 0, 8, 1, 0])
+    seed(t, b'p3-uni-stark', consts['ph_stark'], [8, 7, 299, 7, 0, 8, 1, 0])
     if len(public_values) != 46 or any(not 0 <= v < P for v in public_values): return {'public values': False}
     t.digest(pr['trace_c'][0]); t.digest(consts['pre_c'])
     t.felts([v * R % P for v in public_values])

@@ -50,6 +50,8 @@ public:
                                              double timeout_s, std::string& error);
     // Light mode: one protocol puzzle after `after` (zero: the first), from the validator's state.
     std::optional<wire::PuzzlePage> puzzlePage(const Hash256& after, double timeout_s, std::string& error);
+    // One page of the cash state (kinds, leaves of a kind, or whether a nullifier is spent).
+    std::optional<wire::CashPage> cashPage(const wire::CashRequest& request, double timeout_s, std::string& error);
 
 private:
     int fd_{-1};

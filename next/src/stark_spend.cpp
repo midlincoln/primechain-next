@@ -102,8 +102,8 @@ Digest compress(const Digest& a, const Digest& b) {
 }
 
 // ---------------------------------------------------------------- the circuit and its configuration
-constexpr unsigned kTraceWidth = 299, kPreWidth = 8, kChunks = 8, kQueries = 50, kRounds = 8;
-constexpr unsigned kLogHeight = 10, kQueryPowBits = 16, kNumConstraintsExpected = 388;
+constexpr unsigned kTraceWidth = 299, kPreWidth = 7, kChunks = 8, kQueries = 50, kRounds = 8;
+constexpr unsigned kLogHeight = 10, kQueryPowBits = 16, kNumConstraintsExpected = 372;
 const std::vector<std::uint8_t> kLabel = [] {
     const std::string s = "primechain-next/cash-spend/v1";
     return std::vector<std::uint8_t>(s.begin(), s.end());
@@ -112,15 +112,15 @@ const std::vector<std::uint8_t> kLabel = [] {
 constexpr std::uint8_t kPatternStark[32] = {0xa6, 0x4d, 0xe0, 0xbb, 0x94, 0x3f, 0xc9, 0x6b, 0xf9, 0x26, 0x39,
     0x37, 0xaf, 0x55, 0x05, 0xea, 0xce, 0x75, 0xb4, 0x2d, 0xc6, 0xa1, 0x64, 0x1f, 0xf9, 0x1b, 0xd0, 0xab, 0x89,
     0x9f, 0xfb, 0x1e};
-constexpr std::uint8_t kPatternPcs[32] = {0x66, 0x5e, 0xdf, 0x46, 0x6f, 0x49, 0xc7, 0xb0, 0x44, 0x61, 0x2a,
-    0x11, 0xf3, 0x5e, 0x6c, 0x78, 0xb1, 0x12, 0x1f, 0x2b, 0x63, 0x8e, 0x8e, 0xc6, 0x08, 0x99, 0xf9, 0x23, 0xe7,
-    0x3c, 0xc8, 0xc9};
+constexpr std::uint8_t kPatternPcs[32] = {0xf6, 0x3a, 0x6b, 0x56, 0xa4, 0x37, 0x77, 0x17, 0x34, 0xca, 0x86,
+    0xda, 0x3d, 0xbb, 0xd6, 0x1e, 0xc8, 0x17, 0x07, 0x37, 0x34, 0xab, 0x28, 0xe4, 0xd1, 0x1d, 0x3d, 0xaa, 0x5a,
+    0x89, 0xbc, 0xc6};
 constexpr std::uint8_t kPatternFri[32] = {0xd1, 0x02, 0xa2, 0x85, 0xeb, 0xcb, 0x68, 0x15, 0x4d, 0x14, 0x96,
     0x63, 0xed, 0xb5, 0x0d, 0x96, 0x74, 0x89, 0x18, 0xbc, 0x65, 0x59, 0x96, 0xe2, 0xe8, 0xf1, 0x50, 0xc1, 0x85,
     0xe4, 0x47, 0xfe};
 // The verifier key: the selector commitment, made from the published setup seed.
 constexpr Digest kPreprocessedCommitment = {
-    0xe70309f6b0957021ULL, 0x8e7121bed39d9e3bULL, 0x03289cc91e7d89f2ULL, 0xdb0a4eec8185138fULL};
+    0xd6d7886047c85f03ULL, 0x58f1a23e54c1e84eULL, 0x7c7b5b00d1890cfcULL, 0x00ce9569897ee05bULL};
 
 // ---------------------------------------------------------------- reading the proof file
 // Postcard: integers as varints, vectors with a varint length, options as a 0/1 byte, field
@@ -490,12 +490,12 @@ void spendConstraints(Folder& f, const std::vector<E>& loc, const std::vector<E>
     for (int r = 0; r < 4; ++r) full(kRcFinal + 16 * r);
     const std::array<E, 16>& out = st;
     const E bit = loc[298], nbit = nxt[298];
-    enum { NFV, CMV, LINK, ROOTV, NFS, CMS, ROOTS, OUT };
+    enum { NFV, CMV, LINK, ROOTV, NFS, CMS, ROOTS };
     auto pub = [&](unsigned k) { return base(pv[k]); };
     auto when = [&](const E& c, const E& x) { f.add(c * x); };
     f.add(bit * (kOne - bit));
-    const E mode = pub(kPubMode), refresh = kOne - mode;  // 0 refresh, 1 redeem
-    f.add(mode * refresh);
+    const E mode = pub(kPubMode);  // 0 refresh, 1 redeem
+    f.add(mode * (kOne - mode));
     struct NoteRows { int nf, cm; unsigned nf_pub, den, ser; };
     for (const NoteRows& n : {NoteRows{NFV, CMV, 16, kPubValueDenom, kPubValueSeries},
                               NoteRows{NFS, CMS, 24, kPubStampDenom, kPubStampSeries}}) {
@@ -508,17 +508,16 @@ void spendConstraints(Folder& f, const std::vector<E>& loc, const std::vector<E>
         for (unsigned k = 8; k < 16; ++k) when(c, loc[k]);
         for (unsigned k = 0; k < 4; ++k) when(c, nxt[k] - loc[k]);  // same key as the note in the next row
     }
-    struct CmRow { int s; unsigned den, ser; bool gated; };
-    for (const CmRow& r : {CmRow{CMV, kPubValueDenom, kPubValueSeries, false}, CmRow{CMS, kPubStampDenom, kPubStampSeries, false},
-                           CmRow{OUT, kPubValueDenom, kPubValueSeries, true}}) {
-        const E c = r.gated ? sel[r.s] * refresh : sel[r.s];  // commitment = hash(key, randomness, kind, network, tag 2)
+    struct CmRow { int s; unsigned den, ser; };
+    for (const CmRow& r : {CmRow{CMV, kPubValueDenom, kPubValueSeries}, CmRow{CMS, kPubStampDenom, kPubStampSeries}}) {
+        const E& c = sel[r.s];  // commitment = hash(key, randomness, kind, network, tag 2)
         when(c, loc[8] - pub(r.den));
         when(c, loc[9] - pub(r.ser));
         when(c, loc[10] - pub(kPubNetwork));
         when(c, loc[11] - base(2));
         for (unsigned k = 12; k < 16; ++k) when(c, loc[k]);
     }
-    for (unsigned k = 0; k < 8; ++k) when(sel[OUT] * refresh, out[k] - pub(32 + k));  // the new note, when refreshing
+    // The out values (the new note or the payee) are bound by the transcript alone (spec, part 1).
     for (unsigned k = 0; k < 8; ++k)  // the path: this hash is the next row's left or right input
         when(sel[LINK], (kOne - nbit) * (nxt[k] - out[k]) + nbit * (nxt[8 + k] - out[k]));
     for (unsigned k = 0; k < 8; ++k) when(sel[ROOTV], out[k] - pub(k));

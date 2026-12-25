@@ -59,7 +59,8 @@ int writeChainWitnesses(const std::string& dir, const std::string& network_id, c
     a << "0 " << net << '\n';
     note(a, 1000, 1, vkey(0), vrnd(0), values, 0);
     note(a, 10, 2, skey(0), srnd(0), stamps, 0);
-    a << "7 7 7 7 8 8 8 8\n";
+    for (auto v : noteCommitment({7, 7, 7, 7}, {8, 8, 8, 8}, 1000, 1, net)) a << v << ' ';
+    a << '\n';
     std::ofstream b(dir + "/chain_redeem.witness");
     b << "1 " << net << '\n';
     note(b, 1000, 1, vkey(1), vrnd(1), values, 1);

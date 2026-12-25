@@ -2,7 +2,7 @@
 //! behind one C function. The first check is our own verifier (next/src/stark_spend.cpp); a spend counts
 //! only if both accept (docs/monetary-layer.md, cash step 4).
 #![allow(deprecated)]
-mod air;
+pub mod air;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
@@ -20,13 +20,13 @@ use rand::SeedableRng;
 use rand::rngs::StdRng;
 
 /// Absorbed before Plonky3's own domain separator, and the seed of the published setup.
-const LABEL: &[u8] = b"primechain-next/cash-spend/v1";
-const ROWS: usize = 128;
+pub const LABEL: &[u8] = b"primechain-next/cash-spend/v1";
+pub const ROWS: usize = 128;
 const LOG_BLOWUP: usize = 2;
 const QUERIES: usize = 50;
 const POW_BITS: usize = 16;
 /// BabyBear's modulus: public values are ordinary numbers below it.
-const P: u32 = 2013265921;
+pub const P: u32 = 2013265921;
 
 type Challenge = BinomialExtensionField<F, 4>;
 type U64Hash = PaddingFreeSponge<KeccakF, 25, 17, 4>;
@@ -38,20 +38,20 @@ type ChallengeMmcs = ExtensionMmcs<F, Challenge, ValMmcs>;
 type Challenger = SerializingChallenger32<F, HashChallenger<u8, Keccak256Hash, 32>>;
 type Dft = p3_dft::Radix2DitParallel<F>;
 type Pcs = HidingFriPcs<F, Dft, ValMmcs, ChallengeMmcs, StdRng>;
-type Config = StarkConfig<Pcs, Challenge, Challenger>;
+pub type Config = StarkConfig<Pcs, Challenge, Challenger>;
 
-fn setup_seed(tag: u8) -> StdRng {
+pub fn setup_seed(tag: u8) -> StdRng {
     let mut s = [0u8; 32];
     s[..LABEL.len()].copy_from_slice(LABEL);
     s[31] = tag;
     StdRng::from_seed(s)
 }
 
-/// The prover's configuration. Its randomness only salts commitments, which a verifier never makes,
-/// so the published setup seed serves here too.
-fn config() -> Config {
+/// The one configuration. The two generators salt commitments and mask the trace: a prover must give
+/// fresh secret randomness, or its proofs do not hide the notes.
+pub fn config_with(salts: StdRng, masks: StdRng) -> Config {
     let hash = U64Hash::new(KeccakF {});
-    let mmcs = ValMmcs::new(FieldHash::new(hash), Compress::new(hash), 0, setup_seed(1));
+    let mmcs = ValMmcs::new(FieldHash::new(hash), Compress::new(hash), 0, salts);
     let fri = FriParameters {
         log_blowup: LOG_BLOWUP,
         log_final_poly_len: 0,
@@ -62,8 +62,14 @@ fn config() -> Config {
         query_proof_of_work_bits: POW_BITS,
         mmcs: ChallengeMmcs::new(mmcs.clone()),
     };
-    let pcs = Pcs::new(Dft::default(), mmcs, fri, 4, setup_seed(2));
+    let pcs = Pcs::new(Dft::default(), mmcs, fri, 4, masks);
     Config::new(pcs, Challenger::from_hasher(LABEL.to_vec(), Keccak256Hash {}))
+}
+
+/// The configuration from the published seed: for the setup, and for verifying (a verifier makes no
+/// commitments, so it uses no randomness).
+pub fn config() -> Config {
+    config_with(setup_seed(1), setup_seed(2))
 }
 
 /// The verifier key (the commitment to the fixed selector columns), made once from the published seed.
@@ -76,7 +82,7 @@ fn verifier_key() -> &'static PreprocessedVerifierKey<Config> {
     })
 }
 
-fn verify(proof: &[u8], public: &[u32]) -> bool {
+pub fn verify(proof: &[u8], public: &[u32]) -> bool {
     if public.len() != NPUB || public.iter().any(|&v| v >= P) {
         return false;
     }

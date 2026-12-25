@@ -14,20 +14,19 @@ use p3_poseidon2::GenericPoseidon2LinearLayers;
 use p3_poseidon2_air::{FullRound, PartialRound, Poseidon2Cols, SBox, num_cols};
 
 pub type F = BabyBear;
-const NP: usize = num_cols::<16, 7, 1, 4, 13>();
-const WIDTH: usize = NP + 1; // the last column is the path bit
-const DEPTH: usize = 32;
+pub const NP: usize = num_cols::<16, 7, 1, 4, 13>();
+pub const WIDTH: usize = NP + 1; // the last column is the path bit
+pub const DEPTH: usize = 32;
 const NFV: usize = 0; const CMV: usize = 1; const LINK: usize = 2; const ROOTV: usize = 3;
-const NFS: usize = 4; const CMS: usize = 5; const ROOTS: usize = 6; const OUT: usize = 7; const NSEL: usize = 8;
+const NFS: usize = 4; const CMS: usize = 5; const ROOTS: usize = 6; const NSEL: usize = 7;
 // public values (final layout, 2026-12-23): value root 0..8, stamp root 8..16, value nullifier 16..24,
 // stamp nullifier 24..32, out 32..40 (the new note's commitment, or the payee when redeeming),
 // value denomination 40, value series 41, stamp denomination 42, stamp series 43, network 44, mode 45
 pub const NPUB: usize = 46;
-const P_DV: usize = 40; const P_SV: usize = 41; const P_DS: usize = 42; const P_SS: usize = 43; const P_NET: usize = 44; const P_MODE: usize = 45;
-const TAG_NF: u32 = 1; const TAG_CM: u32 = 2;
+pub const P_DV: usize = 40; pub const P_SV: usize = 41; pub const P_DS: usize = 42; pub const P_SS: usize = 43; pub const P_NET: usize = 44; pub const P_MODE: usize = 45;
+pub const TAG_NF: u32 = 1; pub const TAG_CM: u32 = 2;
 // row layout
-const R_NFV: usize = 0; const R_CMV: usize = 1; const R_NFS: usize = R_CMV + DEPTH + 1; const R_CMS: usize = R_NFS + 1;
-const R_OUT: usize = R_CMS + DEPTH + 1;
+pub const R_NFV: usize = 0; const R_CMV: usize = 1; pub const R_NFS: usize = R_CMV + DEPTH + 1; const R_CMS: usize = R_NFS + 1;
 
 pub struct SpendAir {
     pub rows: usize,
@@ -39,7 +38,7 @@ impl BaseAir<F> for SpendAir {
     fn preprocessed_trace(&self) -> Option<RowMajorMatrix<F>> {
         let mut v = F::zero_vec(self.rows * NSEL);
         let mut set = |r: usize, s: usize| v[r * NSEL + s] = F::ONE;
-        set(R_NFV, NFV); set(R_CMV, CMV); set(R_NFS, NFS); set(R_CMS, CMS); set(R_OUT, OUT);
+        set(R_NFV, NFV); set(R_CMV, CMV); set(R_NFS, NFS); set(R_CMS, CMS);
         set(R_CMV + DEPTH, ROOTV); set(R_CMS + DEPTH, ROOTS);
         for r in R_CMV..R_CMV + DEPTH { set(r, LINK); }
         for r in R_CMS..R_CMS + DEPTH { set(r, LINK); }
@@ -89,10 +88,11 @@ impl<AB: AirBuilder<F = F>> Air<AB> for SpendAir {
 
         let one = AB::Expr::ONE;
         b.assert_zero(bit.clone() * (one.clone() - bit.clone()));
-        // the mode is 0 (refresh) or 1 (redeem); the new note is checked only when refreshing
+        // the mode is 0 (refresh) or 1 (redeem). The out values (the new note's commitment, or the payee) are
+        // bound by the transcript only: the spender need not know what a new note opens to, so a payer can pay
+        // straight into a receiver's note (founder, 2026-12-25).
         let mode = p[P_MODE].clone();
-        b.assert_zero(mode.clone() * (one.clone() - mode.clone()));
-        let refresh = one.clone() - mode;
+        b.assert_zero(mode.clone() * (one.clone() - mode));
         // nullifier rows: hash of (key, TAG_NF, denomination, series, network, 0...); the key is
         // the same as in the note's commitment row below
         for (sel, off, den, ser) in [(NFV, 16, P_DV, P_SV), (NFS, 24, P_DS, P_SS)] {
@@ -104,17 +104,15 @@ impl<AB: AirBuilder<F = F>> Air<AB> for SpendAir {
             for k in 8..16 { b.when(s[sel].clone()).assert_zero(inp[k].clone()); }
             for k in 0..4 { b.when(s[sel].clone()).assert_eq(ninp[k].clone(), inp[k].clone()); }
         }
-        // commitment rows: (key, randomness, denomination, series, network, TAG_CM, 0...); the new
-        // note is of the value note's kind
-        for (sel, den, ser, gate) in [(CMV, P_DV, P_SV, one.clone()), (CMS, P_DS, P_SS, one.clone()), (OUT, P_DV, P_SV, refresh.clone())] {
-            let c = s[sel].clone() * gate;
+        // commitment rows: (key, randomness, denomination, series, network, TAG_CM, 0...)
+        for (sel, den, ser) in [(CMV, P_DV, P_SV), (CMS, P_DS, P_SS)] {
+            let c = s[sel].clone();
             b.when(c.clone()).assert_eq(inp[8].clone(), p[den].clone());
             b.when(c.clone()).assert_eq(inp[9].clone(), p[ser].clone());
             b.when(c.clone()).assert_eq(inp[10].clone(), p[P_NET].clone());
             b.when(c.clone()).assert_eq(inp[11].clone(), AB::Expr::from(F::new(TAG_CM)));
             for k in 12..16 { b.when(c.clone()).assert_zero(inp[k].clone()); }
         }
-        for k in 0..8 { b.when(s[OUT].clone() * refresh.clone()).assert_eq(out[k].clone(), p[32 + k].clone()); }
         // tree: this row's hash goes left (bit 0) or right (bit 1) of the next row's input
         for k in 0..8 {
             let left = ninp[k].clone() - out[k].clone();

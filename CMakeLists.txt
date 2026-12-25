@@ -139,11 +139,14 @@ else()
     set(PRIMECHAIN_RUST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/next/rust/cash-verifier)
     set(PRIMECHAIN_RUST_LIB ${CMAKE_CURRENT_BINARY_DIR}/rust/release/libprimechain_cash_verifier.a)
     file(GLOB_RECURSE PRIMECHAIN_PLONKY3_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/plonky3/*.rs)
-    add_custom_command(OUTPUT ${PRIMECHAIN_RUST_LIB}
+    set(PRIMECHAIN_CASH_PROVER ${CMAKE_CURRENT_BINARY_DIR}/primechain-cash-prover)  # the wallet's prover, beside it
+    add_custom_command(OUTPUT ${PRIMECHAIN_RUST_LIB} ${PRIMECHAIN_CASH_PROVER}
         COMMAND ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/rust CARGO_TERM_QUIET=true
                 ${PRIMECHAIN_CARGO} build --release --offline --locked
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_BINARY_DIR}/rust/release/primechain-cash-prover ${PRIMECHAIN_CASH_PROVER}
         WORKING_DIRECTORY ${PRIMECHAIN_RUST_DIR}
-        DEPENDS ${PRIMECHAIN_RUST_DIR}/src/lib.rs ${PRIMECHAIN_RUST_DIR}/src/air.rs ${PRIMECHAIN_RUST_DIR}/Cargo.toml
+        DEPENDS ${PRIMECHAIN_RUST_DIR}/src/lib.rs ${PRIMECHAIN_RUST_DIR}/src/air.rs
+                ${PRIMECHAIN_RUST_DIR}/src/bin/primechain-cash-prover.rs ${PRIMECHAIN_RUST_DIR}/Cargo.toml
                 ${PRIMECHAIN_RUST_DIR}/Cargo.lock ${PRIMECHAIN_PLONKY3_SOURCES}
         COMMENT "Building Plonky3's verifier (Rust, a few minutes the first time)" VERBATIM)
     add_custom_target(primechain_plonky3_build DEPENDS ${PRIMECHAIN_RUST_LIB})
@@ -252,7 +255,7 @@ target_link_libraries(primechain-next-validator PRIVATE primechain_next)
 target_compile_definitions(primechain-next-validator PRIVATE PRIMECHAIN_NEXT_BUILD="${PRIMECHAIN_NEXT_BUILD}")
 target_compile_options(primechain-next-validator PRIVATE -Wall -Wextra -Wpedantic)
 # A3.2 N3: the reference miner and wallet (rule 3): the shared library and the public-port client only.
-add_library(primechain_next_client STATIC next/clients/client.cpp)
+add_library(primechain_next_client STATIC next/clients/client.cpp next/clients/cash_wallet.cpp)
 set_target_properties(primechain_next_client PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(primechain_next_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/clients)
 target_link_libraries(primechain_next_client PUBLIC primechain_next_shared)
@@ -299,6 +302,8 @@ add_test(NAME next_net_public_limits COMMAND primechain-next-net-tests limits ${
 add_test(NAME next_net_public_caps COMMAND primechain-next-net-tests conncaps ${PCNEXT_PUBLIC_ARGS} 19470)
 add_test(NAME next_net_public_backoff COMMAND primechain-next-net-tests backoff ${PCNEXT_PUBLIC_ARGS} 19480)
 add_test(NAME next_net_public_wallet COMMAND primechain-next-net-tests wallet ${PCNEXT_PUBLIC_ARGS} 19490)
+add_test(NAME next_net_public_cash COMMAND primechain-next-net-tests cash ${PCNEXT_PUBLIC_ARGS} 19500)  # cash step 5
+set_tests_properties(next_net_public_cash PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
 add_test(NAME next_net_public_mempool COMMAND primechain-next-net-tests mempool)
 # A3.2 N4: catch-up from block files and follower mode. Links 19700 and up, public ports 100 above,
 # block-file ports 100 below (19600 and up).

@@ -10,6 +10,7 @@
 // 8339-8341, never 9339-9341). Each process runs in its own systemd scope with MemoryMax=150M (when
 // `systemd-run --user` works; PCNEXT_NET_NO_SCOPE=1 turns that off). Processes are stopped by the PID
 // this program started, never by name.
+#include "cash_wallet.hpp"
 #include "client.hpp"
 #include "config.hpp"
 
@@ -1744,6 +1745,236 @@ void walletTest(const std::string& binary, std::uint16_t base) {
     std::cout << "net wallet: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
 }
 
+// ---------------------------------------------------------------- cash step 5: cash in the wallet, end to end
+
+// A bank buys notes a customer asked for; the customer pays a shop's request, hands the shop a note offline,
+// and the shop redeems; then the refusals that keep people from losing money, and recovery from the key.
+void cashWalletTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    std::string error;
+    {   // The texts: a round trip, and any one changed character refused. The notes come from the key alone.
+        namespace cw = cashwallet;
+        const cw::Kind kind{1, 1000};
+        const auto seed = cw::noteSeed(Bytes(64, 7), "test-a");
+        const auto s0 = cw::noteSecret(seed, kind, 0), s1 = cw::noteSecret(seed, kind, 1);
+        require(s0 == cw::noteSecret(cw::noteSeed(Bytes(64, 7), "test-a"), kind, 0), "the same key gives the same note");
+        require(!(s0 == s1) && !(s0 == cw::noteSecret(seed, {1, 10000}, 0)) && !(s0 == cw::noteSecret(cw::noteSeed(Bytes(64, 7), "test-b"), kind, 0)),
+                "another index, kind or network gives another note");
+        const cw::Request r{5, kind, {cw::commitmentOf(s0, kind, 5), cw::commitmentOf(s1, kind, 5)}};
+        const cw::NoteText n{5, kind, s0};
+        cw::Request r2;
+        cw::NoteText n2;
+        require(cw::decodeRequest(cw::encodeRequest(r), r2, error) && r2 == r, "request round trip: " + error);
+        require(cw::decodeNote(cw::encodeNote(n), n2, error) && n2 == n, "note round trip: " + error);
+        for (const std::string& t : {cw::encodeRequest(r), cw::encodeNote(n)})
+            for (std::size_t i = 0; i < t.size(); ++i) {
+                std::string bad = t;
+                bad[i] = bad[i] == '3' ? '4' : '3';
+                if (cw::decodeRequest(bad, r2, error) || cw::decodeNote(bad, n2, error)) throw std::runtime_error("a changed text was read, at " + std::to_string(i));
+                if (cw::decodeRequest(t.substr(0, i), r2, error) || cw::decodeNote(t.substr(0, i), n2, error)) throw std::runtime_error("a cut text was read");
+            }
+        // The prover's process cannot open a connection.
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+            const int before = ::socket(AF_INET, SOCK_STREAM, 0);
+            const bool blocked = cw::blockNetwork();
+            ::_exit(before >= 0 && blocked && ::socket(AF_INET, SOCK_STREAM, 0) < 0 && errno == EPERM && ::socket(AF_UNIX, SOCK_STREAM, 0) < 0 ? 0 : 1);
+        }
+        int status = 0;
+        ::waitpid(pid, &status, 0);
+        require(WIFEXITED(status) && WEXITSTATUS(status) == 0, "the network is blocked for the prover");
+    }
+    NetOptions options = publicNet({{Param::BankMinCapital, 3000}, {Param::BankWaiting, 1}, {Param::GovernanceNotice, 3},
+                                    {Param::CashKindLimit, 1000000}, {Param::CashTotalLimit, 1000000}});
+    Net net(binary, base, "test-cash-wallet", 3, options);
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    std::map<std::string, KeyPair> keys;
+    auto path = [&](const std::string& who) { return net.root + "/" + who + ".key"; };
+    for (const char* who : {"founder", "deposit", "operations", "ann", "shop"}) {
+        require(runTool(g_wallet, {"keygen", "--plain", "--key", path(who)}, net.root + "/keygen-" + who + ".txt") == 0, "keygen");
+        require(readKeyFile(path(who), keys[who], error), "read key: " + error);
+    }
+    auto address = [&](const std::string& who) { return addressOfKey(keys.at(who).public_key); };
+    Proc miner = startMiner(net, path("founder"), "miner", {0, 1, 2}, "127.0.0.2");
+    struct Stop {  // a failed check must not leave the miner running
+        Proc& p;
+        ~Stop() { if (p.pid > 0) { ::kill(p.pid, SIGKILL); ::waitpid(p.pid, nullptr, 0); } }
+    } stop_miner{miner};
+    client::Connection conn(net.network);
+    require(conn.open(net.publicEndpoint(1), "127.0.0.4", 5, error), "connect: " + error);
+    auto until = [&](const std::string& what, double s, auto done) {
+        for (const double end = seconds() + s; seconds() < end; sleepMs(300))
+            if (done()) return;
+        throw std::runtime_error("not in time: " + what);
+    };
+    auto submit = [&](const wire::Message& m, const std::string& what) {
+        const auto r = conn.submit(m, 15, error);
+        require(r && r->code == wire::ResultCode::Accepted, what + ": " + (r ? r->reason : error));
+    };
+    auto account = [&](const std::string& who) {
+        const auto a = conn.account(address(who), 10, error);
+        require(a.has_value(), "account: " + error);
+        return *a;
+    };
+    auto total = [&](const Address& who) {
+        const auto a = conn.account(who, 10, error);
+        require(a.has_value(), "account: " + error);
+        Amount t;
+        for (const auto& h : a->holdings) if (h.ring == 0) t = *t.add(h.amount);
+        return t;
+    };
+    int runs = 0;
+    auto wallet = [&](const std::string& who, std::vector<std::string> args) {
+        args.insert(args.end(), {"--key", path(who), "--yes", "--network", net.network, "--connect",
+                                 "127.0.0.1:" + std::to_string(net.publicPort(1)), "--bind", "127.0.0.3"});
+        const std::string out = net.root + "/cash-" + std::to_string(++runs) + ".txt";
+        const int rc = runTool(g_wallet, args, out, 900);
+        return std::make_pair(rc, slurp(out));
+    };
+    auto text = [&](const std::string& out, const std::string& prefix) {
+        const auto at = out.find(prefix);
+        require(at != std::string::npos, "no " + prefix + " in:\n" + out);
+        return out.substr(at, out.find_first_of(" \n", at) - at);
+    };
+    auto ok = [&](const std::pair<int, std::string>& r, const std::string& what, const std::string& says = "") {
+        require(r.first == 0 && r.second.find(says) != std::string::npos, what + ":\n" + r.second);
+        return r.second;
+    };
+    auto refused = [&](const std::pair<int, std::string>& r, const std::string& what, const std::string& says) {
+        require(r.first != 0 && r.second.find(says) != std::string::npos, what + ":\n" + r.second);
+    };
+
+    // The bank, and by vote the notes of 1,000 (series 1) and the stamps of 10 (series 2).
+    until("the miner earns the bank's money", 300, [&] { return !(total(address("founder")) < Amount(8000)); });
+    ok(wallet("founder", {"transfer", "--to", address("operations"), "--amount", "6000u", "--wait", "180"}), "operations paid", "included");
+    {
+        const auto f = account("founder");
+        BankTx b;
+        b.network_id = net.network;
+        b.kind = BankKind::Found;
+        b.signer = address("founder");
+        for (const auto& h : f.holdings) if (h.ring == 0 && h.amount != Amount(0)) { b.fee_asset = h.asset; break; }
+        b.fee = Amount(1);
+        b.nonce = f.nonce + 1;
+        b.name = "Cash Wallet Bank";
+        b.founders = {{address("founder"), Amount(3000)}};
+        b.roles = {{BankRole::Deposit, address("deposit")}, {BankRole::Operations, address("operations")}};
+        for (const auto& who : bankFoundCosigners(b)) {
+            BankSignature s;
+            s.address = who;
+            for (const char* k : {"founder", "deposit", "operations"})
+                if (address(k) == who && !account(k).key_registered) s.key = keys.at(k).public_key;
+            b.cosigners.push_back(s);
+        }
+        const Bytes payload = bankSigningPayload(b);
+        b.signature = *signWithKey(keys.at("founder").secret_key, payload, error);
+        for (auto& s : b.cosigners)
+            for (const char* k : {"founder", "deposit", "operations"})
+                if (address(k) == s.address) s.signature = *signWithKey(keys.at(k).secret_key, payload, error);
+        submit(b, "the bank is founded");
+        until("the founding is in a block", 180, [&] { return account("founder").nonce >= b.nonce; });
+    }
+    auto kinds = [&] {
+        const auto p = conn.cashPage({}, 10, error);
+        require(p.has_value(), "cash kinds: " + error);
+        return p->kinds;
+    };
+    std::uint64_t sequence = 0;
+    for (const CashSeriesSpec& spec : {CashSeriesSpec{1, CashRole::Value, {1000}}, CashSeriesSpec{2, CashRole::Stamp, {10}}}) {
+        GovernanceProposal p;
+        p.network_id = net.network;
+        p.kind = GovernanceKind::CashSeriesOpen;
+        p.cash_series = spec;
+        p.expiry_height = conn.status(5, error)->height + 200;
+        p.sequence = ++sequence;
+        std::vector<ValidatorRecord> set;
+        GenesisFile g;
+        require(readGenesisFile(net.genesis, g, error), "genesis: " + error);
+        p.validator_set_digest = Engine(policyFor(g), g.genesis).validatorSetDigest();
+        for (std::size_t v = 0; v < 2; ++v) {
+            KeyPair k;
+            require(readKeyFile(net.dirs[v] + "/consensus.key", k, error), "key: " + error);
+            GovernanceTx t;
+            t.kind = GovernanceTxKind::Vote;
+            t.proposal = p;
+            t.signer_key = k.public_key;
+            t.signature = *crypto::signProtocolMessage(k.secret_key, governanceSigningPayload(t), error);
+            submit(t, "a vote");
+        }
+        until("the series opens", 240, [&] { return kinds().size() == spec.series; });
+    }
+
+    // Ann asks for 4 notes and 4 stamps, the shop for 3 stamps; the bank buys them.
+    auto buy = [&](const std::string& who, std::vector<std::string> args) {
+        args.insert(args.begin(), "cash-request");
+        const std::string request = text(ok(wallet(who, args), "a request"), "pccashreq1-");
+        ok(wallet("operations", {"cash-buy", "--request", request}), "the bank buys", "in the tree");
+        return request;
+    };
+    const std::string first = buy("ann", {"--amount", "1000u", "--count", "4"});
+    buy("ann", {"--stamp", "--count", "4"});
+    buy("shop", {"--stamp", "--count", "3"});
+    refused(wallet("operations", {"cash-buy", "--request", first}), "a request is not paid twice", "already paid");
+    ok(wallet("ann", {"cash"}), "Ann sees her cash", "cash: 0.004000 P");
+    refused(wallet("founder", {"cash-buy", "--request", text(ok(wallet("shop", {"cash-request", "--amount", "1000u"}), "a request"), "pccashreq1-")}),
+            "only a bank buys notes", "operations address");
+
+    // Online: Ann pays straight into the shop's request, without learning anything of the shop's note.
+    const std::string bill = text(ok(wallet("shop", {"cash-request", "--amount", "1000u"}), "the shop's request"), "pccashreq1-");
+    {
+        std::string damaged = bill;
+        damaged[40] = damaged[40] == '0' ? '1' : '0';
+        refused(wallet("ann", {"cash-pay", "--request", damaged}), "a mistyped request is refused", "check digits");
+    }
+    ok(wallet("ann", {"cash-pay", "--request", bill}), "Ann pays the shop", "paid 1 of 1");
+    ok(wallet("ann", {"cash-pay", "--request", bill}), "a repeated payment pays nothing", "already paid");
+    ok(wallet("ann", {"cash"}), "Ann has three left", "cash: 0.003000 P");
+    ok(wallet("shop", {"cash"}), "the shop has one", "cash: 0.001000 P");
+
+    // Offline: the note itself changes hands; the shop makes it its own, and Ann can no longer spend it.
+    const std::string note = text(ok(wallet("ann", {"cash-give", "--amount", "1000u"}), "Ann hands over a note"), "pccashnote1-");
+    ok(wallet("shop", {"cash-take", "--note", note}), "the shop takes it", "it is yours now");
+    ok(wallet("shop", {"cash-take", "--note", note}), "taking twice changes nothing", "already took");
+    refused(wallet("ann", {"cash-take", "--note", note}), "Ann cannot take it back", "already spent");
+    ok(wallet("shop", {"cash"}), "the shop has two", "cash: 0.002000 P");
+    // With a stamp for a receiver who has none.
+    {
+        const std::string both = ok(wallet("ann", {"cash-give", "--amount", "1000u", "--with-stamp"}), "a note and a stamp");
+        const std::string n = text(both, "pccashnote1-"), s = text(both.substr(both.find(n) + n.size()), "pccashnote1-");
+        refused(wallet("deposit", {"cash-take", "--note", n}), "no stamp, no refresh", "you have no stamp");
+        ok(wallet("deposit", {"cash-take", "--note", n, "--stamp-note", s}), "the stamp came with the note", "it is yours now");
+    }
+
+    // The shop turns one note into primes at an address of its choice.
+    const Address payee = address("ann");
+    const Amount before = total(payee);
+    ok(wallet("shop", {"cash-redeem", "--amount", "1000u", "--to", payee}), "the shop redeems", "redeemed 1 of 1");
+    require(total(payee) == *before.add(Amount(1000)), "the payee has the 1,000");
+    refused(wallet("shop", {"cash-redeem", "--amount", "1000u", "--to", "pcnowhere"}), "a bad payee is refused", "must be a pchy2_ address");
+
+    // The computer is lost, the key is not: the notes and what was spent of them come back.
+    fs::copy_file(path("ann"), path("ann2"));
+    refused(wallet("ann2", {"cash"}), "a restored key asks for a recovery", "--recover");
+    ok(wallet("ann2", {"cash", "--recover"}), "the notes are found from the key", "cash: 0.001000 P");
+    ok(wallet("ann2", {"cash-redeem", "--amount", "1000u"}), "and can be spent", "redeemed 1 of 1");
+    refused(wallet("ann", {"cash-redeem", "--amount", "1000u"}), "the old computer's copy is spent", "");
+
+    std::uint64_t leaves = 0, spent = 0;
+    for (const auto& k : kinds()) {
+        if (k.role != CashRole::Value) continue;
+        leaves = k.leaves;
+        spent = k.spent;
+        require(k.vault == Amount((leaves - spent) * 1000), "the vault holds exactly the notes outstanding");
+    }
+    require(leaves == 7 && spent == 5, "4 bought, 3 refreshed; 5 spent: " + std::to_string(leaves) + ", " + std::to_string(spent));
+    stopProc(miner);
+    for (std::size_t i = 0; i < 3; ++i) {
+        require(net.status(i).count("cash_verifiers") && net.status(i).at("cash_verifiers").find("disagreements=0") != std::string::npos, "both verifiers agree");
+        net.stop(i);
+    }
+    std::cout << "net cash: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
+}
+
 // ---------------------------------------------------------------- A3.2 N3: mempool revalidation (in process)
 
 void mempoolTest() {
@@ -3371,6 +3602,7 @@ int main(int argc, char** argv) {
         else if (mode == "conncaps") connCapsTest(binary, port);
         else if (mode == "backoff") backoffTest(binary, port);
         else if (mode == "wallet") walletTest(binary, port);
+        else if (mode == "cash") cashWalletTest(binary, port);
         // A3.2 N4
         else if (mode == "catchup") catchupGenesisTest(binary, port);
         else if (mode == "catchup_behind") catchupBehindTest(binary, port);

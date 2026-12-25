@@ -7,6 +7,7 @@
 // proof-carrying query API is A4), so a careful wallet asks more than one validator. Transfers spend
 // main-chain primes only (transfer version 1); ring primes need version 2 and come later.
 #include "client.hpp"
+#include "cash_wallet.hpp"
 
 #include "primechain_next/ec.hpp"
 #include "primechain_next/bank_protocol.hpp"
@@ -110,6 +111,15 @@ int usage() {
                  "  puzzles --network ID (--query PATH | --connect HOST:PORT[,HOST:PORT]) [--json]\n"
                  "                                        the protocol puzzles: p, g, h, prize, status, winner; with\n"
                  "                                        --connect, from the validators (two compared), not checked here\n"
+                 "  cash --network ID --connect HOST:PORT --key FILE [--recover]   your cash notes and stamps\n"
+                 "                                        (--recover: after restoring a key, find them again)\n"
+                 "  cash-request ... --amount D [--count N] | --stamp [--count N]   a text asking for N new notes of\n"
+                 "                                        value D, or stamps, for a payer or your bank; one use\n"
+                 "  cash-buy ... --request TEXT           a bank (its operations key) buys the notes asked for\n"
+                 "  cash-pay ... --request TEXT           pay a request with your notes, one stamp for each\n"
+                 "  cash-give ... --amount D [--with-stamp]   hand over a note as a text (offline payment)\n"
+                 "  cash-take ... --note TEXT [--stamp-note TEXT]   make a note you were handed your own\n"
+                 "  cash-redeem ... --amount D [--count N] [--to ADDR]   turn notes back into primes\n"
                  "  puzzle-solve --network ID --connect HOST:PORT[,HOST:PORT] [--query PATH] --key FILE --puzzle ID --answer X\n"
                  "                                        commit to x (with the puzzle's deposit), then reveal it;\n"
                  "                                        the earliest commit with a valid reveal wins [--yes]\n"
@@ -3345,6 +3355,538 @@ int banksList() {
     return 0;
 }
 
+// ---------------------------------------------------------------- cash (cash_wallet.hpp)
+// Cash step 5 (the founder's 8 points, 2026-12-25; docs/monetary-layer.md). The wallet fetches every leaf of a
+// kind and finds its own among them: it never asks a validator about its own notes, except whether a note it
+// has already tried to spend is spent (its nullifier is then known anyway) and with --recover.
+
+namespace cw = cashwallet;
+constexpr std::uint64_t kCashGap = 100;        // indexes looked at past the last known one
+constexpr std::uint64_t kCashRecoverSkip = 50; // indexes left unused after a recovery (requests not yet paid)
+constexpr std::uint64_t kCashFewNotes = 50;    // fewer notes than this hide little
+
+std::string cashPath(const std::string& tail) { return opt("key") + "." + opt("network") + ".cash" + tail; }
+std::string kindText(const cw::Kind& k) { return primeText(Amount(k.second)) + " P (series " + std::to_string(k.first) + ")"; }
+
+struct Cash {
+    struct Own {
+        std::uint64_t index{0}, leaf{0};
+    };
+    struct KindState {
+        wire::CashKindInfo info;
+        std::vector<cash::Digest> leaves;
+        std::vector<Own> own;  // our notes in the tree, by index, used or not
+        std::set<cash::Digest> known;
+    };
+    Connection conn{opt("network")};
+    cash::Felt network{cash::networkNumber(opt("network"))};
+    KeyPair key;
+    Address me;
+    Hash256 seed{};
+    cw::Record record;
+    std::map<cw::Kind, KindState> kinds;
+
+    // The key, the record and the connection. `notes`: this command uses this wallet's notes.
+    bool start(bool notes, std::string& error) {
+        if (!loadKey(opt("key"), opt("passphrase-file"), key, error)) return false;
+        me = addressOfKey(key.public_key);
+        if (notes) {
+            seed = cw::noteSeed(key.secret_key, opt("network"));
+            if (!record.open(cashPath(""), error)) return false;
+        }
+        return connect(conn, error) && loadKinds(error);
+    }
+    bool loadKinds(std::string& error) {
+        wire::CashRequest q;
+        for (;;) {
+            const auto p = conn.cashPage(q, 15, error);
+            if (!p) return false;
+            for (const auto& k : p->kinds) kinds[{k.series, k.denomination}].info = k;
+            if (!p->more || p->kinds.empty()) return true;
+            q.series = p->kinds.back().series;
+            q.denomination = p->kinds.back().denomination;
+        }
+    }
+    // All leaves of a kind up to the count of its latest root, kept in a file beside the key and checked
+    // against that root.
+    bool loadLeaves(const cw::Kind& id, std::string& error) {
+        auto& k = kinds.at(id);
+        const std::string path = cashPath("-" + std::to_string(id.first) + "-" + std::to_string(id.second) + ".leaves");
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            Bytes raw;
+            if (attempt == 0) {
+                std::ifstream in(path, std::ios::binary);
+                raw.assign(std::istreambuf_iterator<char>(in), {});
+            }
+            std::vector<cash::Digest> leaves;
+            for (std::size_t at = 0; at + 32 <= raw.size() && leaves.size() < k.info.leaves; at += 32) {
+                cash::Digest d{};
+                if (!cash::readDigest(raw.data() + at, d)) break;
+                leaves.push_back(d);
+            }
+            const std::size_t cached = leaves.size();
+            while (leaves.size() < k.info.leaves) {
+                wire::CashRequest q;
+                q.what = wire::CashQuery::Leaves;
+                q.series = id.first;
+                q.denomination = id.second;
+                q.from = leaves.size();
+                const auto p = conn.cashPage(q, 30, error);
+                if (!p) return false;
+                if (p->leaves.empty()) { error = "the validator stopped short of the notes it counts"; return false; }
+                leaves.insert(leaves.end(), p->leaves.begin(), p->leaves.end());
+            }
+            leaves.resize(k.info.leaves);
+            cash::Tree t;
+            for (const auto& l : leaves) t.append(l);
+            if (!k.info.roots.empty() ? t.root() != k.info.roots.back() : !leaves.empty()) {
+                if (cached == 0) { error = "the validator's list of notes does not match its own root; try another one"; return false; }
+                continue;  // the file is of an older testnet, perhaps: fetch everything again
+            }
+            if (leaves.size() != cached || raw.size() != 32 * cached) {
+                Bytes all;
+                for (const auto& l : leaves) cash::appendDigest(all, l);
+                std::string ignored;
+                replaceFile(path, std::string(all.begin(), all.end()), 0600, ignored);  // only a cache
+            }
+            k.leaves = std::move(leaves);
+            k.known = std::set<cash::Digest>(k.leaves.begin(), k.leaves.end());
+            return true;
+        }
+        error = "the list of notes does not match its root";
+        return false;
+    }
+    void findOwn(const cw::Kind& id) {
+        auto& k = kinds.at(id);
+        std::map<cash::Digest, std::uint64_t> first;
+        for (std::uint64_t i = 0; i < k.leaves.size(); ++i) first.emplace(k.leaves[i], i);
+        k.own.clear();
+        std::uint64_t end = record.next[id] + kCashGap;
+        for (std::uint64_t i = 0; i < end; ++i) {
+            const auto it = first.find(cw::commitmentOf(cw::noteSecret(seed, id, i), id, network));
+            if (it == first.end()) continue;
+            k.own.push_back({i, it->second});
+            end = std::max(end, i + 1 + kCashGap);
+        }
+    }
+    bool nullifierSpent(const cash::Digest& n, bool& spent, std::string& error) {
+        wire::CashRequest q;
+        q.what = wire::CashQuery::Nullifier;
+        q.nullifier = n;
+        const auto p = conn.cashPage(q, 15, error);
+        if (p) spent = p->spent;
+        return p.has_value();
+    }
+    cash::Digest nullifier(const cw::Kind& id, std::uint64_t index) { return cw::nullifierOf(cw::noteSecret(seed, id, index), id, network); }
+    static std::string line(const char* what, const cw::Kind& id, std::uint64_t n, const std::string& more = "") {
+        return std::string(what) + " " + std::to_string(id.first) + " " + std::to_string(id.second) + " " + std::to_string(n) + (more.empty() ? "" : " " + more);
+    }
+    // Everything this wallet holds: leaves, own notes, and how spends sent earlier ended.
+    bool loadOwn(std::string& error) {
+        bool found = false;
+        for (auto& [id, k] : kinds) {
+            if (!loadLeaves(id, error)) return false;
+            findOwn(id);
+            found |= !k.own.empty();
+        }
+        if (flag("recover")) {
+            if (!record.append("recovered", error)) return false;
+            std::cerr << "recovering: this asks the validator about each of your notes, so it can tell they belong together\n"
+                         "(with your own follower as --connect, nobody else learns it)\n";
+            for (auto& [id, k] : kinds) {
+                for (const auto& o : k.own) {
+                    bool spent = false;
+                    if (!nullifierSpent(nullifier(id, o.index), spent, error)) return false;
+                    if (spent && !record.append(line("spent", id, o.index), error)) return false;
+                }
+                if (!k.own.empty() && k.own.back().index >= record.next[id] &&
+                    !record.append(line("next", id, k.own.back().index + 1 + kCashRecoverSkip), error)) return false;
+            }
+        } else if (found && !record.existed()) {
+            error = "the chain has notes of this key, but this computer has no record of them (a restored key?): run `cash --recover` first";
+            return false;
+        }
+        for (const auto& [at, use] : std::map(record.uses)) {
+            if (use.state != cw::Record::State::Sending) continue;
+            bool spent = false;
+            if (!nullifierSpent(nullifier(at.first, at.second), spent, error)) return false;
+            if (spent && !record.append(line("spent", at.first, at.second), error)) return false;
+        }
+        return true;
+    }
+    // A free note of the kind; one sent earlier for the same target first, so that a repeated command cannot
+    // pay twice.
+    const Own* pick(const cw::Kind& id, const std::string& target) {
+        const Own* free = nullptr;
+        for (const auto& o : kinds.at(id).own) {
+            const auto u = record.uses.find({id, o.index});
+            if (u == record.uses.end()) { if (!free) free = &o; }
+            else if (u->second.state == cw::Record::State::Sending && u->second.target == target) return &o;
+        }
+        return free;
+    }
+    std::uint64_t freeNotes(const cw::Kind& id) {
+        std::uint64_t n = 0;
+        for (const auto& o : kinds.at(id).own) n += !record.uses.count({id, o.index});
+        return n;
+    }
+    std::optional<cw::Kind> stampKind(const std::string& target) {
+        for (const auto& [id, k] : kinds)  // one used for the same target first
+            for (const auto& [at, use] : record.uses)
+                if (at.first == id && k.info.role == CashRole::Stamp && use.state == cw::Record::State::Sending && use.target == target) return id;
+        for (const auto& [id, k] : kinds)
+            if (k.info.role == CashRole::Stamp && !k.info.frozen && freeNotes(id) > 0) return id;
+        return std::nullopt;
+    }
+    // --amount D (and --series S): the newest open kind of the role with that denomination.
+    std::optional<cw::Kind> kindArg(CashRole role, std::string& error) {
+        Amount d;
+        const bool any = role == CashRole::Stamp && opt("amount").empty();
+        if (!any && (!parseAmount(opt("amount"), d, error) || d == Amount(0))) { error = "--amount X is needed: the value of one note"; return std::nullopt; }
+        std::optional<cw::Kind> best;
+        std::string have;
+        for (const auto& [id, k] : kinds) {
+            if (k.info.role != role || k.info.frozen) continue;
+            if (!opt("series").empty() && opt("series") != std::to_string(id.first)) continue;
+            have += (have.empty() ? "" : ", ") + primeText(Amount(id.second));
+            if (any || Amount(id.second) == d) best = id;
+        }
+        if (!best) error = have.empty() ? "this network has no open cash of that kind" : "there is no such note; the values are " + have + " P";
+        return best;
+    }
+    std::uint64_t fresh(const cw::Kind& id, std::string& error) {  // a new index, on record before it is used
+        const std::uint64_t n = std::max(record.next[id], kinds.at(id).own.empty() ? 0 : kinds.at(id).own.back().index + 1);
+        return record.append(line("next", id, n + 1), error) ? n : UINT64_MAX;
+    }
+
+    // One spend, proved, sent, and waited for. 0 when it is in a block.
+    struct Side { cw::Kind kind; cw::Secret secret; std::uint64_t leaf{0}; std::optional<std::uint64_t> index; };
+    int spend(const std::string& what, bool redeem, const Side& value, const Side& stamp, const cash::Digest& out) {
+        std::string error;
+        const std::string target = cw::digestHex(out);
+        auto fail = [&](int rc) { std::cerr << what << ": " << error << "\n"; return rc; };
+        const std::string program = opt("prover").empty() ? cw::defaultProver() : opt("prover");
+        const double until = seconds() + static_cast<double>(number("wait", 900));
+        bool sent = false;
+        if (value.index) {  // sent by an earlier run of the same command
+            const auto u = record.uses.find({value.kind, *value.index});
+            sent = u != record.uses.end() && u->second.state == cw::Record::State::Sending && u->second.target == target;
+        }
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            if (attempt > 0) {  // the roots moved on: the same notes, the same nullifiers, a new proof
+                if (!loadKinds(error) || !loadLeaves(value.kind, error) || !loadLeaves(stamp.kind, error)) return fail(2);
+            }
+            auto note = [&](const Side& s) { return cw::SpendNote{s.kind, s.secret, s.leaf, cash::pathOf(kinds.at(s.kind).leaves, s.leaf)}; };
+            CashSubmission s;
+            s.tx.network_id = opt("network");
+            s.tx.kind = redeem ? CashTxKind::Redeem : CashTxKind::Refresh;
+            if (!cw::prove(program, redeem, network, note(value), note(stamp), out, s.tx.public_values, s.proof, error)) return fail(1);
+            s.tx.proof_hash = sha3(s.proof);
+            for (const Side* x : {&value, &stamp})  // on record before it is sent
+                if (x->index && !record.append(line("sending", x->kind, *x->index, target), error)) return fail(1);
+            std::optional<wire::SubmissionResult> r;
+            for (;;) {
+                r = conn.submit(s, 30, error);
+                if (!r || r->code != wire::ResultCode::Busy || seconds() > until) break;
+                std::this_thread::sleep_for(std::chrono::seconds(3));
+            }
+            const bool accepted = r && r->code == wire::ResultCode::Accepted;
+            const bool waiting = r && r->reason.find("already waiting") != std::string::npos;
+            const bool spent = r && r->reason.find("already spent") != std::string::npos;
+            const bool stale = r && r->reason.find("not among the last") != std::string::npos;
+            if (r && !accepted && !waiting && !spent && !stale) {
+                error = std::string(resultName(r->code)) + ": " + r->reason;
+                if (!sent)
+                    for (const Side* x : {&value, &stamp}) {
+                        std::string ignored;
+                        if (x->index) record.append(line("free", x->kind, *x->index), ignored);
+                    }
+                return fail(1);
+            }
+            if (spent && !sent) {  // never sent from here: spent with the same key elsewhere, or by whoever had the note
+                for (const Side* x : {&value, &stamp}) {
+                    bool gone = false;
+                    if (!nullifierSpent(cw::nullifierOf(x->secret, x->kind, network), gone, error)) return fail(2);
+                    if (x->index && !record.append(line(gone ? "spent" : "free", x->kind, *x->index), error)) return fail(1);
+                }
+                error = "the note or the stamp was already spent elsewhere; nothing was paid (run the command again to use another)";
+                return fail(1);
+            }
+            if (!r) std::cerr << what << ": " << error << "; looking whether it arrived\n";
+            sent = true;
+            if (stale) continue;
+            // In a block when the notes are recorded as spent.
+            const double again = seconds() + 180;
+            while (seconds() < until && seconds() < again) {
+                bool value_spent = false, stamp_spent = false;
+                if (!conn.connected() && !connect(conn, error)) { std::this_thread::sleep_for(std::chrono::seconds(5)); continue; }
+                if (!nullifierSpent(cw::nullifierOf(value.secret, value.kind, network), value_spent, error) ||
+                    !nullifierSpent(cw::nullifierOf(stamp.secret, stamp.kind, network), stamp_spent, error)) {
+                    conn.close();
+                    std::this_thread::sleep_for(std::chrono::seconds(5));
+                    continue;
+                }
+                for (const auto& [x, done] : {std::pair{&value, value_spent}, std::pair{&stamp, stamp_spent}})
+                    if (done && x->index && !record.append(line("spent", x->kind, *x->index), error)) return fail(1);
+                if (value_spent) return finished(what, redeem, value, out);
+                if (stamp_spent) { error = "the stamp was already used; run the command again for another stamp"; return fail(1); }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            }
+            if (seconds() >= until) break;
+        }
+        std::cerr << what << ": not in a block yet; run the same command again to go on with the same note\n";
+        return 1;
+    }
+    // The value note is spent: by this spend, or by someone else who had the note.
+    int finished(const std::string& what, bool redeem, const Side& value, const cash::Digest& out) {
+        if (redeem) return 0;
+        std::string error;
+        if (!loadKinds(error) || !loadLeaves(value.kind, error)) { std::cerr << what << ": " << error << "\n"; return 2; }
+        if (kinds.at(value.kind).known.count(out)) return 0;
+        std::cerr << what << ": the note was already spent elsewhere\n";
+        return 1;
+    }
+    Side own(const cw::Kind& id, const Own& o) { return {id, cw::noteSecret(seed, id, o.index), o.leaf, o.index}; }
+    void warnFew(const cw::Kind& id) {
+        const auto n = kinds.at(id).info.leaves;
+        if (n < kCashFewNotes)
+            std::cerr << "note: only " << n << " notes of " << kindText(id) << " were ever made, so this spend hides among few\n";
+    }
+};
+
+int cashList() {
+    std::string error;
+    Cash c;
+    if (!c.start(true, error) || !c.loadOwn(error)) { std::cerr << "cash: " << error << "\n"; return 2; }
+    if (c.kinds.empty()) { std::cout << "this network has no cash yet\n"; return 0; }
+    Amount total;
+    for (auto& [id, k] : c.kinds) {
+        std::uint64_t free = 0, sending = 0, given = 0;
+        for (const auto& o : k.own) {
+            const auto u = c.record.uses.find({id, o.index});
+            if (u == c.record.uses.end()) ++free;
+            else if (u->second.state == cw::Record::State::Sending) ++sending;
+            else if (u->second.state == cw::Record::State::Given) ++given;
+        }
+        const bool stamp = k.info.role == CashRole::Stamp;
+        if (!stamp) total = *total.add(*Amount(free).mul(id.second));
+        std::cout << (stamp ? "stamps of " : "notes of ") << kindText(id) << ": " << free;
+        if (sending) std::cout << ", " << sending << " being spent";
+        if (given) std::cout << ", " << given << " handed over";
+        std::cout << (k.info.frozen ? "; FROZEN: cannot move" : "") << "; " << k.info.leaves << " ever made\n";
+    }
+    std::cout << "cash: " << primeText(total) << " P\n";
+    return 0;
+}
+
+int cashRequest() {
+    std::string error;
+    Cash c;
+    if (!c.start(true, error) || !c.loadOwn(error)) { std::cerr << "cash-request: " << error << "\n"; return 2; }
+    const auto id = c.kindArg(flag("stamp") ? CashRole::Stamp : CashRole::Value, error);
+    if (!id) { std::cerr << "cash-request: " << error << "\n"; return 64; }
+    const std::uint64_t n = number("count", 1);
+    if (n < 1 || n > kMaxCashLeavesPerBlock) { std::cerr << "cash-request: --count is 1 to 8\n"; return 64; }
+    cw::Request r{c.network, *id, {}};
+    for (std::uint64_t i = 0; i < n; ++i) {
+        const auto index = c.fresh(*id, error);
+        if (index == UINT64_MAX) { std::cerr << "cash-request: " << error << "\n"; return 1; }
+        r.leaves.push_back(cw::commitmentOf(cw::noteSecret(c.seed, *id, index), *id, c.network));
+    }
+    std::cerr << "a request for " << n << (flag("stamp") ? " stamp(s) of " : " note(s) of ") << kindText(*id)
+              << "; give it to one payer or bank only, it can be paid once:\n";
+    std::cout << cw::encodeRequest(r) << "\n";
+    return 0;
+}
+
+bool requestArg(Cash& c, cw::Request& r, std::string& error) {
+    if (!cw::decodeRequest(opt("request"), r, error)) return false;
+    if (r.network != c.network) { error = "the request is for another network"; return false; }
+    if (!c.kinds.count(r.kind)) { error = "the request is for a note this network does not have"; return false; }
+    if (c.kinds.at(r.kind).info.frozen) { error = "notes of " + kindText(r.kind) + " are frozen"; return false; }
+    return c.loadLeaves(r.kind, error);
+}
+
+int cashBuy() {
+    std::string error;
+    Cash c;
+    cw::Request r;
+    if (!c.start(false, error) || !requestArg(c, r, error)) { std::cerr << "cash-buy: " << error << "\n"; return 1; }
+    for (const auto& l : r.leaves)
+        if (c.kinds.at(r.kind).known.count(l)) {
+            std::cerr << "cash-buy: this request is already paid; a second note in the same place would be lost\n";
+            return 1;
+        }
+    Amount fee;
+    if (!feeArg(fee, error)) { std::cerr << "cash-buy: " << error << "\n"; return 64; }
+    const auto a = spendableAccount(c.conn, c.me, error);
+    if (!a) { std::cerr << "cash-buy: " << error << "\n"; return 2; }
+    const Amount due = *Amount(r.leaves.size()).mul(r.kind.second);
+    CashSubmission s;
+    CashTx& t = s.tx;
+    t.network_id = opt("network");
+    t.kind = CashTxKind::Buy;
+    t.buyer = c.me;
+    t.series = r.kind.first;
+    t.denomination = r.kind.second;
+    t.leaves = r.leaves;
+    t.fee = fee;
+    t.nonce = freeNonces(*a, readSentLog(), 1).at(0);
+    if (!planMoney(*a, due, fee, t.money, t.fee_asset, error)) { std::cerr << "cash-buy: " << error << "\n"; return 1; }
+    if (!a->key_registered) t.public_key = c.key.public_key;
+    std::cout << "cash-buy: " << r.leaves.size() << " x " << kindText(r.kind) << " for " << primeText(due) << " P, fee " << primeText(fee) << " P\n";
+    if (!confirm("cash-buy")) return 1;
+    const auto sig = signWithKey(c.key.secret_key, cashSigningPayload(t), error);
+    if (!sig) { std::cerr << "cash-buy: " << error << "\n"; return 1; }
+    t.signature = *sig;
+    const std::string hash = hex(cashTxId(t));
+    if (!appendSentLog("tx " + hash + " " + std::to_string(t.nonce) + " " + std::to_string(std::time(nullptr)) + " cash-buy " + due.str() + " " +
+                           t.fee_asset.get_str() + "\n" + spendLine(hash, c.me, t.nonce, coinsOf(t.money, t.fee_asset, fee)), error)) {
+        std::cerr << "cash-buy: " << error << "\n";
+        return 1;
+    }
+    const auto res = c.conn.submit(s, 15, error);
+    if (!res) { std::cerr << "cash-buy: " << error << " (kept as pending)\n"; return 1; }
+    if (res->code != wire::ResultCode::Accepted) {
+        std::cerr << "cash-buy: " << resultName(res->code) << ": " << res->reason << "\n";
+        appendSentLog("forget " + hash + "\n", error);
+        return 1;
+    }
+    const double until = seconds() + static_cast<double>(number("wait", 900));
+    while (seconds() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        if (!c.loadKinds(error) || !c.loadLeaves(r.kind, error)) { std::cerr << "cash-buy: " << error << "\n"; return 2; }
+        if (c.kinds.at(r.kind).known.count(r.leaves.front())) { std::cout << "bought: the notes are in the tree\n"; return 0; }
+    }
+    std::cerr << "cash-buy: sent, not in a block yet\n";
+    return 1;
+}
+
+// Spends one own note (and a stamp) with the given out values.
+int cashSpendOwn(Cash& c, const std::string& what, bool redeem, const cw::Kind& id, const cash::Digest& out, const std::string& target_note) {
+    const std::string target = cw::digestHex(out);
+    const auto* v = c.pick(id, target);
+    if (!v) { std::cerr << what << ": you have no free note of " << kindText(id) << target_note << "\n"; return 1; }
+    const auto sid = c.stampKind(target);
+    if (!sid) { std::cerr << what << ": you have no stamp; ask your bank with cash-request --stamp\n"; return 1; }
+    const auto value = c.own(id, *v);
+    const auto stamp = c.own(*sid, *c.pick(*sid, target));
+    return c.spend(what, redeem, value, stamp, out);
+}
+
+int cashPay() {
+    std::string error;
+    Cash c;
+    cw::Request r;
+    if (!c.start(true, error) || !requestArg(c, r, error) || !c.loadOwn(error)) { std::cerr << "cash-pay: " << error << "\n"; return 1; }
+    if (c.kinds.at(r.kind).info.role != CashRole::Value) { std::cerr << "cash-pay: stamps are bought from a bank, not paid with notes\n"; return 1; }
+    std::vector<cash::Digest> left;
+    for (const auto& l : r.leaves)
+        if (!c.kinds.at(r.kind).known.count(l)) left.push_back(l);
+    if (left.empty()) { std::cout << "cash-pay: this request is already paid\n"; return 0; }
+    std::cout << "cash-pay: " << left.size() << " x " << kindText(r.kind) << (left.size() < r.leaves.size() ? " (the rest is already paid)" : "")
+              << ", one stamp each\n";
+    c.warnFew(r.kind);
+    if (!confirm("cash-pay")) return 1;
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        if (const int rc = cashSpendOwn(c, "cash-pay", false, r.kind, left[i], ""); rc != 0) return rc;
+        std::cout << "paid " << i + 1 << " of " << left.size() << std::endl;
+        if (i + 1 < left.size() && !c.loadOwn(error)) { std::cerr << "cash-pay: " << error << "\n"; return 2; }
+    }
+    return 0;
+}
+
+int cashGive() {
+    std::string error;
+    Cash c;
+    if (!c.start(true, error) || !c.loadOwn(error)) { std::cerr << "cash-give: " << error << "\n"; return 2; }
+    const auto id = c.kindArg(CashRole::Value, error);
+    if (!id) { std::cerr << "cash-give: " << error << "\n"; return 64; }
+    const auto* v = c.pick(*id, "");
+    if (!v) { std::cerr << "cash-give: you have no free note of " << kindText(*id) << "\n"; return 1; }
+    std::optional<cw::Kind> sid;
+    if (flag("with-stamp") && !(sid = c.stampKind(""))) { std::cerr << "cash-give: you have no stamp\n"; return 1; }
+    std::cerr << "cash-give: hands over the note itself; whoever reads the text can spend it\n";
+    if (!confirm("cash-give")) return 1;
+    auto give = [&](const cw::Kind& k, std::uint64_t index) {
+        if (!c.record.append(Cash::line("given", k, index), error)) return false;
+        std::cout << cw::encodeNote({c.network, k, cw::noteSecret(c.seed, k, index)}) << std::endl;
+        return true;
+    };
+    if (!give(*id, v->index) || (sid && !give(*sid, c.pick(*sid, "")->index))) { std::cerr << "cash-give: " << error << "\n"; return 1; }
+    std::cerr << "the receiver runs cash-take with it; until then you could still take it back the same way\n";
+    return 0;
+}
+
+int cashTake() {
+    std::string error;
+    Cash c;
+    cw::NoteText n, s;
+    if (!cw::decodeNote(opt("note"), n, error) || (!opt("stamp-note").empty() && !cw::decodeNote(opt("stamp-note"), s, error))) {
+        std::cerr << "cash-take: " << error << "\n";
+        return 1;
+    }
+    if (!c.start(true, error) || !c.loadOwn(error)) { std::cerr << "cash-take: " << error << "\n"; return 2; }
+    auto side = [&](const cw::NoteText& t, CashRole role, Cash::Side& out) {
+        if (t.network != c.network) { error = "the note is of another network"; return false; }
+        const auto k = c.kinds.find(t.kind);
+        if (k == c.kinds.end() || k->second.info.role != role) { error = role == CashRole::Value ? "not a value note" : "not a stamp"; return false; }
+        if (k->second.info.frozen) { error = "notes of " + kindText(t.kind) + " are frozen"; return false; }
+        const auto& l = k->second.leaves;
+        const auto it = std::find(l.begin(), l.end(), cw::commitmentOf(t.secret, t.kind, c.network));
+        if (it == l.end()) { error = "the note is not on the chain (yet): it is worth nothing now"; return false; }
+        out = {t.kind, t.secret, static_cast<std::uint64_t>(it - l.begin()), std::nullopt};
+        return true;
+    };
+    Cash::Side value, stamp;
+    if (!side(n, CashRole::Value, value)) { std::cerr << "cash-take: " << error << "\n"; return 1; }
+    // Our new note for it; the same one if the command is repeated.
+    const auto nullifier = cw::nullifierOf(n.secret, n.kind, c.network);
+    const std::string mark = cw::digestHex(nullifier);
+    if (!c.record.taken.count(mark)) {
+        bool spent = false;
+        if (!c.nullifierSpent(nullifier, spent, error)) { std::cerr << "cash-take: " << error << "\n"; return 2; }
+        if (spent) { std::cerr << "cash-take: this note is already spent: it is worth nothing\n"; return 1; }
+        const auto index = c.fresh(n.kind, error);
+        if (index == UINT64_MAX || !c.record.append("took " + mark + " " + std::to_string(index), error)) { std::cerr << "cash-take: " << error << "\n"; return 1; }
+    }
+    const auto out = cw::commitmentOf(cw::noteSecret(c.seed, n.kind, c.record.taken.at(mark)), n.kind, c.network);
+    if (c.kinds.at(n.kind).known.count(out)) { std::cout << "cash-take: you already took this note\n"; return 0; }
+    if (!opt("stamp-note").empty()) {
+        if (!side(s, CashRole::Stamp, stamp)) { std::cerr << "cash-take: stamp: " << error << "\n"; return 1; }
+    } else {
+        const auto sid = c.stampKind(cw::digestHex(out));
+        if (!sid) { std::cerr << "cash-take: you have no stamp (cash-request --stamp, or --stamp-note TEXT from the giver)\n"; return 1; }
+        stamp = c.own(*sid, *c.pick(*sid, cw::digestHex(out)));
+    }
+    std::cout << "cash-take: " << kindText(n.kind) << std::endl;
+    const int rc = c.spend("cash-take", false, value, stamp, out);
+    if (rc == 0) std::cout << "it is yours now\n";
+    return rc;
+}
+
+int cashRedeem() {
+    std::string error;
+    Cash c;
+    if (!c.start(true, error) || !c.loadOwn(error)) { std::cerr << "cash-redeem: " << error << "\n"; return 2; }
+    const auto id = c.kindArg(CashRole::Value, error);
+    if (!id) { std::cerr << "cash-redeem: " << error << "\n"; return 64; }
+    const Address to = opt("to").empty() ? c.me : opt("to");
+    const auto out = cashPayeeValues(to);
+    if (out == cash::Digest{}) { std::cerr << "cash-redeem: --to must be a pchy2_ address (yours is " << c.me << ")\n"; return 64; }
+    const std::uint64_t n = number("count", 1);
+    if (n < 1 || n > c.freeNotes(*id) + c.record.uses.size()) { std::cerr << "cash-redeem: bad --count\n"; return 64; }
+    std::cout << "cash-redeem: " << n << " x " << kindText(*id) << " to " << to << ", one stamp each; the address is public\n";
+    c.warnFew(*id);
+    if (!confirm("cash-redeem")) return 1;
+    for (std::uint64_t i = 0; i < n; ++i) {
+        if (const int rc = cashSpendOwn(c, "cash-redeem", true, *id, out, ""); rc != 0) return rc;
+        std::cout << "redeemed " << i + 1 << " of " << n << std::endl;
+        if (i + 1 < n && !c.loadOwn(error)) { std::cerr << "cash-redeem: " << error << "\n"; return 2; }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3358,7 +3900,7 @@ int main(int argc, char** argv) {
         const std::string name = a.substr(2);
         if (name == "plain" || name == "yes" || name == "execute" || name == "dry-run" || name == "new-batch" || name == "json" ||
             name == "all" || name == "recourse" || name == "account-lien" || name == "smallest" ||
-            name == "open") {
+            name == "open" || name == "stamp" || name == "with-stamp" || name == "recover") {
             g[name] = "1";
             continue;
         }  // flags without a value
@@ -3452,6 +3994,14 @@ int main(int argc, char** argv) {
         if (command == "ring-find") return ringFind();
         if (command == "ring-payee") return ringPayee();
         if (command == "puzzle-solve") return puzzleSolve();
+        if (command.rfind("cash", 0) == 0 && opt("key").empty()) return usage();
+        if (command == "cash") return cashList();
+        if (command == "cash-request") return cashRequest();
+        if (command == "cash-buy") return cashBuy();
+        if (command == "cash-pay") return cashPay();
+        if (command == "cash-give") return cashGive();
+        if (command == "cash-take") return cashTake();
+        if (command == "cash-redeem") return cashRedeem();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
         return 2;

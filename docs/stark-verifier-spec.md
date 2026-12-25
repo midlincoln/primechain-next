@@ -36,7 +36,7 @@ to 4,000 lines, plus tests. The proving side stays in Rust, in the wallet.
 
 From `uni-stark/src/verifier.rs` (`verify_with_preprocessed`) and `transcript.rs`.
 
-### The spend statement (final layout, 2026-12-23)
+### The spend statement (layout of 2026-12-23, one rule removed 2026-12-25)
 
 A note of a kind (denomination d, series s) on network n is its key k (4 field elements) and
 its randomness r (4 field elements). With H the first 8 lanes of Poseidon2 on 16 lanes:
@@ -49,9 +49,15 @@ its randomness r (4 field elements). With H the first 8 lanes of Poseidon2 on 16
 - **Public values,** 46 in order: value root (8), stamp root (8), value nullifier (8), stamp
   nullifier (8), out (8), value denomination, value series, stamp denomination, stamp series,
   network, mode.
-- **Mode 0, refresh:** out is the new note's commitment, of the value note's kind.
+- **Mode 0, refresh:** out is the new note's commitment, added to the tree of the value note's kind.
+  The circuit does not check what it opens to, so a payer can pay straight into a note whose secret
+  only the receiver knows (founder, 2026-12-25; until then the spender had to prove it knew the new
+  note). No money can come from this: a note is spent only by showing an opening of a leaf with this
+  tree's kind and network inside, each leaf has one opening (collision resistance of H), and so one
+  nullifier. A leaf made wrongly can never be spent: the payer's loss, which the check digits of a
+  wallet's request guard against. A bank's buy already adds leaves nobody checks.
 - **Mode 1, redeem:** out is the payee: a 20-byte address cut into 8 pieces of 20 bits, first
-  byte first, each piece a field element. The new note's rows are not checked; the payee is
+  byte first, each piece a field element. In both modes out is
   bound because every public value enters the transcript before the first challenge. A test
   checks that a redemption with another payee, or presented as a refresh, is refused.
 - The stamp may be of another series than the value note; both must be on the same network.
@@ -64,7 +70,7 @@ its randomness r (4 field elements). With H the first 8 lanes of Poseidon2 on 16
 - Hiding on (`HidingFriPcs`, 4 random codewords). Trace degree 2^7 = 128 rows before hiding;
   `degree_bits` in the proof is one more (hiding doubles the committed domain), and must equal
   the constant. A proof with any other value is refused before anything else.
-- Main width 299, preprocessed width 8, 46 public values, no periodic columns. The main trace
+- Main width 299, preprocessed width 7, 46 public values, no periodic columns. The main trace
   is opened at ζ and at the next point (gζ, g the generator of the 128-row domain); the
   preprocessed trace at ζ only.
 - The number of quotient chunks follows from the largest constraint degree (3) and hiding; our
@@ -80,7 +86,7 @@ its randomness r (4 field elements). With H the first 8 lanes of Poseidon2 on 16
 ### Shape checks (refuse on any mismatch)
 
 1. `degree_bits` equals the constant.
-2. Opened values: trace at ζ has 299 values, trace at gζ has 299, preprocessed at ζ has 8 and
+2. Opened values: trace at ζ has 299 values, trace at gζ has 299, preprocessed at ζ has 7 and
    none at gζ, each quotient chunk has 4 base coordinates, the randomization opening has 4, and
    the number of chunks is the constant.
 3. The randomization commitment and its opening are present (hiding is on).
@@ -116,14 +122,14 @@ count as a spend. A new circuit or new parameters get a new version in the label
 3. Evaluate every constraint of the spend circuit at the opened values, in the same order as
    the circuit, folding with α: acc = acc·α + c for each constraint c. The constraints are our
    own code, written from the circuit, not generated from Plonky3; their order must match the
-   circuit's evaluation order exactly. The circuit has 388 constraints, in this order:
+   circuit's evaluation order exactly. The circuit has 372 constraints, in this order:
    - the Poseidon2 permutation of the row's 16 inputs: the external linear layer first; then
      per full round 16 S-box constraints (helper column = x³, x = state + round constant) and 16
      constraints that the layer's output equals the round's columns; per partial round one
      S-box constraint and one for the stored output; 4 + 13 + 4 rounds;
    - the path bit is 0 or 1; the mode is 0 or 1;
-   - the nullifier rows, the commitment rows, the new note, the path links and the two roots,
-     each multiplied by its selector column, and the new note's rows also by (1 − mode) (`experiments/stark_cash/ref_verify.py`,
+   - the nullifier rows, the commitment rows, the path links and the two roots,
+     each multiplied by its selector column (`experiments/stark_cash/ref_verify.py`,
      `constraints`, follows the circuit line by line).
    A selector multiplies the constraint (degree goes up by one); the trace columns, selectors
    and public values are the opened values, and public values are taken into EF as constants.
@@ -186,7 +192,7 @@ element (the last chunk may be shorter). S is:
 | 64 | protocol id: version 1, `p3-uni-stark`, zeros, and the name length 12 in the last byte |
 | 32 | the pattern hash: a constant of the circuit and configuration, taken from Plonky3 and checked by the replay |
 | 4 | length of the instance label, 96, big-endian |
-| 96 | eight values, each as a 4-byte big-endian length (8) and the value as 8 bytes big-endian: committed degree bits 8 (7 for the trace plus 1 for hiding), trace degree bits 7, main width 299, preprocessed width 8, periodic columns 0, quotient chunks 8, opens main next row 1, opens preprocessed next row 0 |
+| 96 | eight values, each as a 4-byte big-endian length (8) and the value as 8 bytes big-endian: committed degree bits 8 (7 for the trace plus 1 for hiding), trace degree bits 7, main width 299, preprocessed width 7, periodic columns 0, quotient chunks 8, opens main next row 1, opens preprocessed next row 0 |
 | 1 | the domain tag 0x80 |
 
 So the seed is a constant of our circuit. Our verifier absorbs it as a fixed byte string, and a
@@ -201,8 +207,8 @@ test checks it against Plonky3.
 | 3 to 19 | the opening argument (part 3) |
 
 The preprocessed commitment (the verifier key) is made from the published seed (part 1) and is
-fixed in our code; as words, `0xe70309f6b0957021, 0x8e7121bed39d9e3b, 0x03289cc91e7d89f2,
-0xdb0a4eec8185138f`. It changes only if the selectors change.
+fixed in our code; as words, `0xd6d7886047c85f03, 0x58f1a23e54c1e84e, 0x7c7b5b00d1890cfc,
+0x00ce9569897ee05b`. It changes only if the selectors change.
 
 ## Part 3: the opening argument (hiding FRI)
 
@@ -221,7 +227,7 @@ has height 2^10 and there is a single height.
 | 0 | randomization | ζ | 4 + 4 |
 | 1 | trace | ζ and gζ, g the generator of the 128-row domain | 299 + 4 |
 | 2 | quotient, 8 chunks (8 matrices) | ζ | 4 + 4 each |
-| 3 | preprocessed (selectors) | ζ | 8 |
+| 3 | preprocessed (selectors) | ζ | 7 |
 
 The "+ 4" are the hiding codewords: every committed matrix except the preprocessed one carries
 4 random columns, and their values at each point come in the proof
@@ -238,8 +244,8 @@ check of the constants, done once in a test.
    instance values: the number of rounds (4), then for each round its number of matrices and
    for each matrix its number of points: 1, 1 | 1, 2 | 8, 1 × 8 | 1, 1.
 2. All claimed values, in the order of the table (round, matrix, point), each EF element as
-   4 field elements (686 values). With the previous digest and the seed this is the
-   11,404-byte call.
+   4 field elements (685 values). With the previous digest and the seed this is the
+   11,388-byte call.
 3. Draw the batching challenge α' in EF (the batch proof of work is off: its witness must be 0).
 4. A third seed, protocol name `p3-fri`, 10 instance values: log blowup 2, max log arity 1, then
    the log arity of each of the 8 rounds (all 1).
@@ -263,7 +269,7 @@ of its points z with claimed values v_j and row values r_j:
     RO += (Σ_j α'^(o+j) · v_j − Σ_j α'^(o+j) · r_j) / (z − x)
 
 where o is the offset of that point's first value in the ladder: the offset starts at 0 and runs
-on across all points and matrices of one height (here 0 to 685), and is the same for every
+on across all points and matrices of one height (here 0 to 684), and is the same for every
 query. The claimed part Σ α'^(o+j) · v_j is computed once per point, not per query.
 
 *Folding.* Start with e = RO and j = i. For each round r = 1..8, with the sibling value s from
@@ -311,7 +317,7 @@ which checks all 12 trees of a real proof (4 input commitments, 8 folding rounds
 | randomization | 1024 | 4 + 4 random columns, salt 4 |
 | trace | 1024 | 299 + 4, salt 4 |
 | quotient | 1024 | 8 matrices, each 4 + 4, each with its own salt 4 |
-| preprocessed | 1024 | 8, salt 4 |
+| preprocessed | 1024 | 7, salt 4 |
 | folding round r (1 to 8) | 2^(10 − r) | the pair (lo, hi) as 8 base elements, salt 4 |
 
 The salts come in the proof, one list per query and matrix. Every count is checked: 50 queries,
@@ -391,7 +397,7 @@ columns against it.
 
 1. Each part against the recorded run: Keccak and the field first, then the transcript (the
    challenges α, ζ, the FRI challenges and the 50 query indices), the 12 Merkle trees, the 50
-   folds, the 388 constraints.
+   folds, the 372 constraints.
 2. The honest proof is accepted; Plonky3 and the Python reference verifier accept it too.
 3. Refused by ours, by Plonky3's and by the reference verifier: the forged proof (a note not in
    the tree), other public values, another label, and a flipped bit at many positions of the

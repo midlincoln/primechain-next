@@ -4,7 +4,8 @@ Two programs for Plonky3 (github.com/Plonky3/Plonky3, commit 0d803737b6, MIT or 
 run as examples of its `p3-poseidon2-air` crate:
 
 - `pc_spend.rs`: only the hash work of a spend (Poseidon2 rows, no links), for a first size.
-- `pc_spend_circuit.rs`: the full spend statement. Public: the value and stamp tree roots, both
+- `pc_spend_circuit.rs`: the full spend statement (since 2026-12-25 without the rule on the new note's
+  opening; the wallet's prover is `next/rust/cash-verifier/src/bin`). Public: the value and stamp tree roots, both
   nullifiers, the new note's commitment (or the payee), the denominations, series and network.
   Private: both notes' keys and randomness, both paths of depth 32. One Poseidon2 permutation per
   row, 128 rows, fixed selector columns. It also runs attacks that must all be refused.

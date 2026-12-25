@@ -54,7 +54,7 @@ c0 = bytes.fromhex(calls[0]['in'])
 # The seed (spec part 2): protocol id (64), pattern hash (32), instance label, domain tag.
 pid = bytearray(64); pid[0] = 1; pid[1:13] = b'p3-uni-stark'; pid[63] = 12
 inst = b''.join(len(x).to_bytes(4, 'big') + x for x in
-    [v.to_bytes(8, 'big') for v in [2, 7, 299, 8, 0, g['n_chunks'] if 'n_chunks' in g else 0, 1, 0]])
+    [v.to_bytes(8, 'big') for v in [2, 7, 299, 7, 0, g['n_chunks'] if 'n_chunks' in g else 0, 1, 0]])
 # the pattern hash is a constant of the circuit: take it from the recording, check the rest
 seed_len = 64 + 32 + 4 + 96 + 1
 body = c0[len(label):len(label) + 4 * (1 + -(-seed_len // 3))]
@@ -64,8 +64,8 @@ print('seed length element', packed[0], '== 197:', packed[0] == 197)
 print('protocol id matches:', seed[:64] == bytes(pid))
 pattern_hash = seed[64:96]
 n_chunks = int.from_bytes(seed[100 + 12*5 + 4: 100 + 12*5 + 12], 'big')
-inst = b''.join(len(x).to_bytes(4, 'big') + x for x in [v.to_bytes(8, "big") for v in [8, 7, 299, 8, 0, n_chunks, 1, 0]])
-print('instance values match (committed degree bits 8, trace degree bits 7, widths 299 and 8, periodic 0, chunks %d, next-row flags 1 0):' % n_chunks,
+inst = b''.join(len(x).to_bytes(4, 'big') + x for x in [v.to_bytes(8, "big") for v in [8, 7, 299, 7, 0, n_chunks, 1, 0]])
+print('instance values match (committed degree bits 8, trace degree bits 7, widths 299 and 7, periodic 0, chunks %d, next-row flags 1 0):' % n_chunks,
       seed[96:100] == len(inst).to_bytes(4, 'big') and seed[100:196] == inst and seed[196] == 0x80)
 rebuilt_seed = seed_elements(bytes(pid) + pattern_hash + len(inst).to_bytes(4, 'big') + inst + b'\x80')
 rest = c0[len(label) + len(rebuilt_seed):]
@@ -93,8 +93,8 @@ def seed_len_bytes(n_values):  # a seed with n instance values, as absorbed fiel
     s = 64 + 32 + 4 + 12 * n_values + 1
     return 4 * (1 + -(-s // 3))
 sizes = [len(c['in']) // 2 for c in calls]
-n_ef = (4 + 4) + 2 * (299 + 4) + 8 * (4 + 4) + 8   # random round, trace at ζ and gζ, 8 quotient chunks, preprocessed
-expect = [537, 96, 32 + seed_len_bytes(16) + 16 * n_ef, 32 + seed_len_bytes(10) + 32] + [64] * 7 + [32 + 16, 32 + 4] + [32] * 6
+n_ef = (4 + 4) + 2 * (299 + 4) + 8 * (4 + 4) + 7   # random round, trace at ζ and gζ, 8 quotient chunks, preprocessed
+expect = [545, 96, 32 + seed_len_bytes(16) + 16 * n_ef, 32 + seed_len_bytes(10) + 32] + [64] * 7 + [32 + 16, 32 + 4] + [32] * 6
 print('Keccak call sizes match the spec (%d calls):' % len(expect), sizes == expect)
 def take(state, n):  # squeeze n bytes from a digest's output buffer (from the end backwards)
     return bytes(state.pop() for _ in range(n))
