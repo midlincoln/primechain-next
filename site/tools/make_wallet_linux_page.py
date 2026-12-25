@@ -5,7 +5,7 @@ import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SITE = ROOT + "/site"
-NETWORK = "pcnext-testnet-5"
+NETWORK = "pcnext-testnet-6"
 LIGHT = "137.184.129.231:9339,134.209.215.17:9339"
 MINE = "192.81.209.230:9339 137.184.129.231:9339 134.209.215.17:9339"
 
@@ -36,7 +36,7 @@ body += step("build", "Download and build", """
           "cd primechain-next",
           "mkdir -p build",
           "cd build",
-          "cmake .. -DCMAKE_BUILD_TYPE=Release",
+          "cmake .. -DCMAKE_BUILD_TYPE=Release -DPRIMECHAIN_WITHOUT_PLONKY3=ON",
           "nice make -j1 primechain-next-wallet primechain-next-miner") + """
 <p>Warnings during the build are normal. It is done when you see <code>Built target primechain-next-miner</code>. If cmake says <em>missing mldsa-native submodule</em>, run <code>git submodule update --init</code> in the <code>primechain-next</code> folder and build again.</p>
 <p>Then install the two programs, so they work from any folder:</p>

@@ -116,10 +116,16 @@ joined it and closed most blocks. Testnet 5 (`pcnext-testnet-5`) adds the Fed lo
 after its bank drill ([bank-drill-2026-12-16.md](docs/bank-drill-2026-12-16.md)): a loan owes
 interest for the blocks used, and past its deadline the chain collects it itself. Validators now
 admit to their waiting lists only what the sender can pay, with limits per sender and per list
-([memory-audit.md](docs/memory-audit.md)). The genesis file is in
-[testnets/](testnets/README.md). If Next becomes the public
-chain, v1 holder balances are meant to carry over through a published snapshot or swap;
-the details (height, eligible balances, reserves, procedure) will be published before
+([memory-audit.md](docs/memory-audit.md)).
+
+**Testnet 6 (2026-12-25).** Testnet 5 ran eight days (364,861 blocks) with no safety fault; it carried
+the reference bank with real test-network Bitcoin and USDT, and the first puzzles with prizes. Testnet 6
+(`pcnext-testnet-6`) adds cash: private notes of 0.001, 0.01, 0.1 and 1 P, bought by banks and spent
+with a STARK proof that two separate verifiers must accept. All cash is limited to 500 P and each kind
+to 100 P. The genesis file is in [testnets/](testnets/README.md).
+
+If Next becomes the public chain, v1 holder balances are meant to carry over through a published
+snapshot or swap; the details (height, eligible balances, reserves, procedure) will be published before
 any migration.
 
 Earlier background: [prime-block-design.md](docs/prime-block-design.md),

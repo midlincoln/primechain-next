@@ -43,7 +43,7 @@ git clone --recursive https://github.com/midlincoln/primechain-next.git
 cd primechain-next
 mkdir -p build
 cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake .. -DCMAKE_BUILD_TYPE=Release -DPRIMECHAIN_WITHOUT_PLONKY3=ON
 nice make -j1 primechain-next-wallet primechain-next-miner</code></pre>
 
 <p>Warnings during the build are normal. It is done when you see <code>Built target primechain-next-miner</code>. If cmake says <em>missing mldsa-native submodule</em>, run <code>git submodule update --init</code> in the <code>primechain-next</code> folder and build again.</p>
@@ -72,7 +72,7 @@ chmod 600 ~/primechain.pass</code></pre>
 
 <p>Then a settings file, so the wallet commands stay short. These lines write it:</p>
 <pre class="cmd"><code>mkdir -p ~/.primechain-next
-echo &#x27;network = pcnext-testnet-5&#x27; &gt; ~/.primechain-next/wallet.conf
+echo &#x27;network = pcnext-testnet-6&#x27; &gt; ~/.primechain-next/wallet.conf
 echo &#x27;connect = 137.184.129.231:9339,134.209.215.17:9339&#x27; &gt;&gt; ~/.primechain-next/wallet.conf
 echo &quot;key = $HOME/primechain.key&quot; &gt;&gt; ~/.primechain-next/wallet.conf
 echo &quot;passphrase-file = $HOME/primechain.pass&quot; &gt;&gt; ~/.primechain-next/wallet.conf</code></pre>
@@ -87,7 +87,7 @@ echo &quot;passphrase-file = $HOME/primechain.pass&quot; &gt;&gt; ~/.primechain-
 <p>A claim needs a deposit of 0.1 P, returned when the answer is right. You get primes by mining:</p>
 <pre class="cmd"><code>K=&quot;--key $HOME/primechain.key --passphrase-file $HOME/primechain.pass&quot;
 C=&quot;--connect 192.81.209.230:9339 --connect 137.184.129.231:9339 --connect 134.209.215.17:9339&quot;
-primechain-next-miner pipeline-mine --network pcnext-testnet-5 $K $C</code></pre>
+primechain-next-miner pipeline-mine --network pcnext-testnet-6 $K $C</code></pre>
 
 <ul>
 <li>Most lines say <em>refused (… not anchored to the current tip)</em>: another miner was faster. That is normal. Lines with <em>accepted</em> are yours.</li>
