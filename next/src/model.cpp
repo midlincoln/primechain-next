@@ -345,7 +345,7 @@ bool readHeader(Reader& r, BlockHeader& h, const Limits& l) {
 
 bool readProposal(Reader& r, GovernanceProposal& p, const Limits& l) {
     std::uint8_t kind = 0;
-    if (!expectTag(r, kProposalTag, p.version) || !r.text(p.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 9)
+    if (!expectTag(r, kProposalTag, p.version) || !r.text(p.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 10)
         return false;
     p.kind = static_cast<GovernanceKind>(kind);
     if (p.kind == GovernanceKind::ParamChange) {
@@ -400,6 +400,11 @@ bool readProposal(Reader& r, GovernanceProposal& p, const Limits& l) {
         if (!u32(p.cash_kind_series) || !u32(p.cash_kind_denomination) || !r.u8(freeze) || freeze > 1 || !r.hash(p.evidence))
             return false;
         p.cash_freeze = freeze == 1;
+    }
+    if (p.kind == GovernanceKind::CashClose) {
+        if (!u32(p.cash_kind_series) || !u32(p.cash_kind_denomination) || !r.varint(p.cash_claim_blocks) ||
+            !r.varint(p.cash_late_blocks) || !r.hash(p.evidence))
+            return false;
     }
     return r.varint(p.effective_height) && r.varint(p.expiry_height) && r.varint(p.sequence) &&
            r.hash(p.validator_set_digest);
@@ -463,6 +468,22 @@ void writeCashFields(Writer& w, const CashTx& t) {
         w.amount(t.fee);
         w.varint(t.nonce);
         w.bytes(t.public_key);
+    } else if (t.kind == CashTxKind::Seal) {
+        w.text(t.buyer);
+        w.varint(t.seals.size());
+        for (const auto& s : t.seals) w.hash(s);
+        w.integer(t.fee_asset);
+        w.amount(t.fee);
+        w.varint(t.nonce);
+        w.bytes(t.public_key);
+    } else if (t.kind == CashTxKind::Claim) {
+        w.varint(t.series);
+        w.varint(t.denomination);
+        for (auto v : t.note_key) w.varint(v);
+        for (auto v : t.note_randomness) w.varint(v);
+        w.varint(t.leaf);
+        w.text(t.payee);
+        w.hash(t.salt);
     } else {
         for (auto v : t.public_values) w.varint(v);
         w.hash(t.proof_hash);
@@ -471,7 +492,7 @@ void writeCashFields(Writer& w, const CashTx& t) {
 
 bool readCash(Reader& r, CashTx& t, const Limits& l) {
     std::uint8_t kind = 0;
-    if (!expectTag(r, kCashTag, t.version) || !r.text(t.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 3)
+    if (!expectTag(r, kCashTag, t.version) || !r.text(t.network_id, l.max_text) || !r.u8(kind) || kind < 1 || kind > 5)
         return false;
     t.kind = static_cast<CashTxKind>(kind);
     auto felt = [&](std::uint32_t& v) {  // a field element: below p
@@ -491,6 +512,22 @@ bool readCash(Reader& r, CashTx& t, const Limits& l) {
                 if (!felt(v)) return false;
         return readMoney(r, t.money) && r.integer(t.fee_asset) && r.amount(t.fee) && r.varint(t.nonce) &&
                r.bytes(t.public_key, l.max_key_bytes) && r.bytes(t.signature, l.max_signature_bytes);
+    }
+    if (t.kind == CashTxKind::Seal) {
+        std::uint64_t count = 0;
+        if (!r.text(t.buyer, l.max_text) || !r.varint(count) || count == 0 || count > kMaxCashSealsPerTx) return false;
+        t.seals.resize(count);
+        for (auto& s : t.seals)
+            if (!r.hash(s)) return false;
+        return r.integer(t.fee_asset) && r.amount(t.fee) && r.varint(t.nonce) && r.bytes(t.public_key, l.max_key_bytes) &&
+               r.bytes(t.signature, l.max_signature_bytes);
+    }
+    if (t.kind == CashTxKind::Claim) {
+        if (!felt(t.series) || !felt(t.denomination)) return false;
+        for (auto* part : {&t.note_key, &t.note_randomness})
+            for (auto& v : *part)
+                if (!felt(v)) return false;
+        return r.varint(t.leaf) && r.text(t.payee, l.max_text) && r.hash(t.salt);
     }
     for (auto& v : t.public_values)
         if (!felt(v)) return false;
@@ -760,6 +797,13 @@ Bytes encode(const GovernanceProposal& p) {
         w.u8(p.cash_freeze ? 1 : 0);
         w.hash(p.evidence);
     }
+    if (p.kind == GovernanceKind::CashClose) {
+        w.varint(p.cash_kind_series);
+        w.varint(p.cash_kind_denomination);
+        w.varint(p.cash_claim_blocks);
+        w.varint(p.cash_late_blocks);
+        w.hash(p.evidence);
+    }
     w.varint(p.effective_height);
     w.varint(p.expiry_height);
     w.varint(p.sequence);
@@ -966,7 +1010,7 @@ bool decode(const Bytes& data, Block& out, const Limits& limits, std::string& er
                 if (!readList(b.puzzles, tx_bytes, limits.max_block_items) || b.puzzles.empty()) return false;
             } else if (tag == kSectionCash) {
                 const std::size_t cash_bytes = kMaxCashLeavesPerBlock * 40 + kMaxNoteMoney * (limits.max_integer_bytes + 24) + tx_bytes;
-                if (!readList(b.cash, cash_bytes, kMaxCashLeavesPerBlock + kCashSpendsPerBlock) || b.cash.empty()) return false;
+                if (!readList(b.cash, cash_bytes, kMaxCashTxPerBlock) || b.cash.empty()) return false;
             } else {
                 return false;
             }
@@ -1280,7 +1324,7 @@ Bytes cashSigningPayload(const CashTx& tx) {
 Bytes encode(const CashTx& tx) {
     Writer w;
     writeCashFields(w, tx);
-    if (tx.kind == CashTxKind::Buy) w.bytes(tx.signature);
+    if (cashSigned(tx.kind)) w.bytes(tx.signature);
     return w.data();
 }
 
@@ -1289,6 +1333,13 @@ bool decode(const Bytes& data, CashTx& out, const Limits& limits, std::string& e
 }
 
 Hash256 cashTxId(const CashTx& tx) { return sha3(encode(tx)); }
+
+Hash256 cashClaimSeal(const CashTx& claim) {
+    Writer w;
+    w.text("primechain-next/cash-claim-seal");
+    writeCashFields(w, claim);
+    return sha3(w.data());
+}
 
 Bytes encode(const CashSubmission& s) {
     Writer w;
@@ -1306,7 +1357,7 @@ bool decode(const Bytes& data, CashSubmission& out, const Limits& limits, std::s
         std::string inner;
         return expectTag(r, kCashSubmissionTag, version) && version == kVersion1 && r.bytes(raw, 64u << 10) &&
                decode(raw, o.tx, limits, inner) &&
-               r.bytes(o.proof, kMaxCashProofBytes) && (o.tx.kind == CashTxKind::Buy) == o.proof.empty();
+               r.bytes(o.proof, kMaxCashProofBytes) && cashHasProof(o.tx.kind) != o.proof.empty();
     });
 }
 

@@ -1968,6 +1968,7 @@ post-quantum (ML-DSA).
   most par. Forged and honest notes cannot be told apart, so they share the loss; no
   other kind is touched. The kind's key is retired and a new series issued.
 - Parameters: presentation window, redemption speed limit, emergency quorum.
+- **Replaced for STARK cash (2026-12-26)** by "Claims on a closed kind" below: notes are opened, not proved.
 
 Open: the exact limits when cash opens, distributed key generation, and a
 ring founder exchanging barren primes before opening a ring (costs seigniorage
@@ -2248,8 +2249,8 @@ three transactions.
    window. At testnet pace a window is about 15 minutes, which leaves bank swap-ins room.
 8. **Freeze:** automatic in the block where a kind's nullifiers would exceed its leaves (that spend is
    refused and the kind frozen); or by a CashFreeze vote, effective at once like EmergencyPause.
-   For this step a frozen kind only stops: no buy, refresh or redemption. The presentation window
-   and the pro-rata payout come in a later step, before cash opens to the public.
+   For this step a frozen kind only stops: no buy, refresh or redemption. The payout came later: "Claims
+   on a closed kind" below, which also makes the automatic freeze stop every kind.
 9. **Block format:** a `cash` list after the puzzles, encoded only when it has entries. A spend in
    the list carries its mode, its 46 public values (184 bytes) and the SHA3 hash of its proof; the
    transactions root commits to that. The proofs travel in a **cash sidecar** beside the proposal;
@@ -2325,7 +2326,42 @@ decided above, in `next/src/engine_cash.cpp`, with the hashes and tree in `next/
     target, and uses the same note again.
   - **Test:** `ctest -R next_net_public_cash`: three validators, a bank, a customer and a shop, all of the
     above with real proofs, the refusals, and a recovery from the key.
-- **Not yet:** the presentation window and pro-rata payout of a frozen kind (before cash opens).
+- **Claims on a closed kind (decided, founder, 2026-12-26: all seven points; built, not on a testnet yet).** They replace
+  the presentation window of "Freezing a kind", which was written for blind signatures. With proofs, whoever
+  can forge a spend could also forge any number of presentations, and holders would share the vault with them.
+  1. **An automatic freeze stops every kind.** All kinds rest on the same proofs. A CashFreeze vote still stops
+     one kind, and a vote with notice reopens the kinds found sound.
+  2. **Two steps.** A freeze only pauses. A second vote, **CashClose**, with the usual notice, closes a frozen
+     kind for good and opens its claims. A closed kind is never reopened.
+  3. **A claim opens the note; there is no proof.** It shows the note's secret and its place in the tree. The
+     chain computes the commitment, which must be the leaf at that place, and the nullifier, which must not be
+     recorded. Each note is claimed once.
+  4. **Sealed first, like the puzzles.** A seal, SHA3 over the claim with its payee and a salt, goes into a block;
+     the claim follows at least one block and at most 1,000 blocks later. The claim sealed first keeps the note
+     until it is paid, so copying an opened claim comes too late. Any address may send up to 16 seals and pays
+     the fee, so a holder without primes asks a bank. A claim itself has no signer and no fee. No stamp is used.
+  5. **The claim window, then everyone together.** In its last block the share is set: the note's value if
+     the vault covers all claims, else vault / claims, rounded down. Claims are paid in the order they came,
+     each at least 100 blocks after it was opened.
+  6. **Latecomers** are paid at the same rate while the vault covers it, until the late window ends. The rest
+     then goes to the Fed fund.
+  7. **Each kind bears only its own loss.**
+  - **The two windows are in the CashClose vote** (100 to 10,000,000 blocks, and at most 100,000,000), not in the
+    parameter table: a new parameter would change the table's digest, which waits for a reset. For the public:
+    14 days, then one year.
+  - **Costs:** a claim shows which note was the holder's, so also the transaction that made it, and the payee.
+    Spends before it stay unlinked. What a forger redeemed before the freeze is lost to that kind: a forged spend
+    looks like any other, and the automatic freeze comes only when the vault is empty. The redemption speed limit
+    slows this, and the validators' vote is the real brake.
+  - **Limits per block:** 8 seal transactions, 64 claims, 64 payments (and about 512 vault lots). A kind full of the
+    smallest notes (100,000 of 0.001 P) needs about 1,600 blocks to claim and as many to pay.
+  - **State:** a closed kind's record holds its windows, counts, rate and a running hash of its claims; the seals have
+    a running hash too. Both are absent until a kind is closed, so a running chain needs no reset, only new
+    software on every validator before the first CashClose vote.
+  - **Wallet:** `cash-claim`, `cash-claim --text` with `cash-seal --claims TEXT` for the bank's help, and
+    `cash-claim --note TEXT` for a note taken offline and never refreshed.
+  - **Tests:** `next_cash` (full value, a shared loss, a copied claim, late claims, limits, the end, a reopen)
+    and `next_net_public_cash` (freeze, close and claims with the wallet).
 - **Payee (decided, founder, 2026-12-23):** a redemption's payee is read as a `pchy2_` address, since the 20 bytes do not
   name the kind of address. A `pcpq1_` holder redeems to a `pchy2_` address of their own.
 

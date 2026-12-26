@@ -405,11 +405,11 @@ bool Node::valid(const Value& value) {
     // same hash belongs to the value with its proofs).
     if (value.kind == Value::Kind::Prime) {
         std::size_t spends = 0;
-        for (const auto& c : value.contents.cash) spends += c.kind != CashTxKind::Buy ? 1 : 0;
+        for (const auto& c : value.contents.cash) spends += cashHasProof(c.kind) ? 1 : 0;
         if (spends != value.contents.cash_proofs.size()) return false;
         std::size_t at = 0;  // and each must be the one its spend names (the wire checks this too)
         for (const auto& c : value.contents.cash)
-            if (c.kind != CashTxKind::Buy && sha3(value.contents.cash_proofs[at++]) != c.proof_hash) return false;
+            if (cashHasProof(c.kind) && sha3(value.contents.cash_proofs[at++]) != c.proof_hash) return false;
     }
     const Hash256 h = valueHash(value);
     if (const auto it = valid_cache_.find(h); it != valid_cache_.end()) return it->second;

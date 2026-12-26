@@ -280,6 +280,10 @@ same folder; a build with Rust makes it.
     cash-redeem --amount 0.01 [--to ADDR]     turn a note back into primes
     cash --recover                            after restoring a key: find its notes again
     cash-buy --request TEXT                   for a bank, with its operations key
+    cash-claim [--to ADDR]                    claim your notes of a kind the validators closed for good
+    cash-claim --text                         the same without primes: a text for your bank, then cash-claim
+    cash-claim --note TEXT                    claim a note you were handed and never made your own
+    cash-seal --claims TEXT                   for a bank or a friend: send that text and pay its fee
 
 If a command stops before its payment is in a block, run the same command again: it goes on with the same
 note and never pays twice. Whoever has your key file has your cash, and so has whoever reads a note's text.

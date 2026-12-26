@@ -10,10 +10,15 @@
 // primes first. Cash transactions are never included as refused: an invalid one is left out (live) or
 // makes the block invalid (strict).
 //
+// Claims (monetary-layer.md, "Claims on a closed kind"; decided 2026-12-26): a frozen kind can be closed for
+// good by vote. Its holders then seal and open claims that show the note's secret, checked against the tree
+// and the nullifiers without any proof, and the vault is shared among the claimed notes.
+//
 // In the state store: the leaves of every kind (wallets fetch them in ranges), the nullifiers (looked
 // up, never loaded whole) and each vault's lots in the order they came in. The per-kind records are in
 // the light state and committed by privacy_root.
 #include "primechain_next/engine.hpp"
+#include "primechain_next/keys.hpp"
 #include "primechain_next/stark_plonky3.hpp"
 
 #include <algorithm>
@@ -67,12 +72,50 @@ Hash256 chain(const Hash256& h, const Bytes& item) {
     return sha3(w.data());
 }
 constexpr std::size_t kMaxWaitingSpends = 64;      // memory audit, finding 2
+constexpr std::size_t kMaxWaitingClaims = 256;     // seal transactions, and claims, each (a claim is under 300 bytes)
+bool cashHasClosing(const std::map<CashKindId, CashKindState>& kinds) {
+    return std::any_of(kinds.begin(), kinds.end(), [](const auto& e) { return e.second.closing.has_value(); });
+}
 constexpr double kVerificationsPerSecond = 4.0;    // memory audit, finding 1 (all clients together)
 Kid cashValueKind(const CashTx& t) {
     return {t.public_values[stark::kPubValueSeries], t.public_values[stark::kPubValueDenom]};
 }
 Kid cashStampKind(const CashTx& t) {
     return {t.public_values[stark::kPubStampSeries], t.public_values[stark::kPubStampDenom]};
+}
+// Table::CashClaims, by the first byte of the key:
+//   S seal                -> block, place among all seals
+//   H block seal          -> (empty): when to forget a seal
+//   L kind leaf           -> CashClaimRecord
+//   N nullifier           -> kind leaf
+//   Q kind place          -> leaf, the block its claim was opened in
+Bytes claimKey(char table, const Bytes& rest) {
+    Bytes out{static_cast<std::uint8_t>(table)};
+    out.insert(out.end(), rest.begin(), rest.end());
+    return out;
+}
+Bytes hashBytes(const Hash256& h) { return Bytes(h.begin(), h.end()); }
+Bytes twoNumbers(std::uint64_t a, std::uint64_t b) {
+    Bytes out;
+    state::appendU64(out, a);
+    state::appendU64(out, b);
+    return out;
+}
+std::uint64_t numberAt(const Bytes& b, std::size_t at) {
+    if (b.size() < at + 8) throw std::logic_error("a stored cash claim row is malformed");
+    std::uint64_t v = 0;
+    for (std::size_t i = 0; i < 8; ++i) v = v << 8 | b[at + i];
+    return v;
+}
+Bytes encodeClaim(const Engine::CashClaimRecord& c) {
+    Writer w;
+    w.varint(c.sealed);
+    w.varint(c.order);
+    w.varint(c.place);
+    w.text(c.payee);
+    writeDigest(w, c.nullifier);
+    w.u8(c.paid ? 1 : 0);
+    return w.data();
 }
 }  // namespace
 
@@ -103,11 +146,23 @@ bool Engine::checkCashProposal(const GovernanceProposal& p, std::string& error) 
             error = "governance: a cash freeze needs the hash of its report";
             return false;
         }
+        if (cash_kinds_.at({p.cash_kind_series, p.cash_kind_denomination}).closing) { error = "governance: that cash kind is closed for good"; return false; }
+    }
+    if (p.kind == GovernanceKind::CashClose) {
+        const auto it = cash_kinds_.find({p.cash_kind_series, p.cash_kind_denomination});
+        if (it == cash_kinds_.end()) { error = "governance: no such cash kind"; return false; }
+        if (it->second.closing) { error = "governance: that cash kind is closed already"; return false; }
+        if (!it->second.frozen) { error = "governance: only a frozen cash kind can be closed"; return false; }
+        if (p.evidence == Hash256{}) { error = "governance: closing a cash kind needs the hash of its report"; return false; }
+        if (p.cash_claim_blocks < kMinCashClaimBlocks || p.cash_claim_blocks > kMaxCashClaimBlocks || p.cash_late_blocks > kMaxCashLateBlocks) {
+            error = "governance: a claim window is 100 to 10,000,000 blocks, the late one at most 100,000,000";
+            return false;
+        }
     }
     return true;
 }
 
-void Engine::activateCashProposal(const GovernanceProposal& p) {
+void Engine::activateCashProposal(const GovernanceProposal& p, std::uint64_t height) {
     if (p.kind == GovernanceKind::CashSeriesOpen) {
         const auto& s = p.cash_series;
         if (s.series != cash_series_.size() + 1 || cash_series_.count(s.series)) return;  // series count from 1, in order
@@ -119,7 +174,15 @@ void Engine::activateCashProposal(const GovernanceProposal& p) {
         }
     } else if (p.kind == GovernanceKind::CashFreeze) {
         const auto it = cash_kinds_.find({p.cash_kind_series, p.cash_kind_denomination});
-        if (it != cash_kinds_.end()) it->second.frozen = p.cash_freeze;
+        if (it != cash_kinds_.end() && !it->second.closing) it->second.frozen = p.cash_freeze;
+    } else if (p.kind == GovernanceKind::CashClose) {
+        const auto it = cash_kinds_.find({p.cash_kind_series, p.cash_kind_denomination});
+        if (it == cash_kinds_.end() || it->second.closing || !it->second.frozen) return;  // unfrozen meanwhile
+        CashClosing c;
+        c.closed = height;
+        c.claim_end = height + p.cash_claim_blocks;
+        c.late_end = c.claim_end + p.cash_late_blocks;
+        it->second.closing = c;
     }
 }
 
@@ -145,7 +208,22 @@ bool Engine::checkCashForm(const CashTx& t, std::string& error) const {
         if (t.fee < Amount::fromRaw(parameter(Param::MinFee))) { error = "fee below the minimum"; return false; }
         return checkSigned(cashSigningPayload(t), t.buyer, t.public_key, t.signature, error);
     }
-    if (t.kind != CashTxKind::Refresh && t.kind != CashTxKind::Redeem) { error = "unknown cash transaction kind"; return false; }
+    if (t.kind == CashTxKind::Seal) {
+        if (t.buyer.empty()) { error = "missing sender"; return false; }
+        if (t.nonce == 0) { error = "nonces start at 1"; return false; }
+        if (t.seals.empty() || t.seals.size() > kMaxCashSealsPerTx) { error = "1 to 16 seals at a time"; return false; }
+        if (!ledger_.isMainPrime(t.fee_asset)) { error = "unknown fee asset"; return false; }
+        if (t.fee < Amount::fromRaw(parameter(Param::MinFee))) { error = "fee below the minimum"; return false; }
+        return checkSigned(cashSigningPayload(t), t.buyer, t.public_key, t.signature, error);
+    }
+    if (t.kind == CashTxKind::Claim) {
+        for (const auto* part : {&t.note_key, &t.note_randomness})
+            for (auto v : *part)
+                if (v >= cash::kFieldP) { error = "the note's secret is not in the field"; return false; }
+        if (!isUserAddress(t.payee)) { error = "the payee is not an address"; return false; }
+        return true;
+    }
+    if (!cashHasProof(t.kind)) { error = "unknown cash transaction kind"; return false; }
     const std::uint32_t mode = t.public_values[stark::kPubMode];
     if (mode != (t.kind == CashTxKind::Redeem ? 1u : 0u)) { error = "the proof's mode does not match the transaction"; return false; }
     if (t.kind == CashTxKind::Redeem && !cashPayee(t.public_values)) { error = "the payee is not an address"; return false; }
@@ -182,6 +260,125 @@ bool Engine::cashNullifierSpent(const cash::Digest& n) const {
     return ledger_.state().get(Table::CashNullifiers, digestBytes(n)).has_value();
 }
 
+// ---------------------------------------------------------------- claims
+
+bool Engine::checkCashSealer(const CashTx& t, std::string& error) const {
+    if (std::none_of(cash_kinds_.begin(), cash_kinds_.end(), [](const auto& e) { return e.second.closing && !e.second.closing->done; })) {
+        error = "no cash kind takes claims now";
+        return false;
+    }
+    if (arrested(t.buyer)) { error = arrestText(t.buyer); return false; }
+    return true;
+}
+
+std::optional<Engine::CashClaimRecord> Engine::cashClaim(const CashKindId& id, std::uint64_t leaf) const {
+    const auto raw = ledger_.state().get(Table::CashClaims, claimKey('L', indexedKey(id, leaf)));
+    if (!raw) return std::nullopt;
+    CashClaimRecord c;
+    Reader r(*raw, policy_.limits.max_integer_bytes);
+    std::uint8_t paid = 0;
+    if (!r.varint(c.sealed) || !r.varint(c.order) || !r.varint(c.place) || !r.text(c.payee, policy_.limits.max_text) ||
+        !readDigest(r, c.nullifier) || !r.u8(paid) || !r.done())
+        throw std::logic_error("a stored cash claim is malformed");
+    c.paid = paid == 1;
+    return c;
+}
+
+// The note is opened, not proved: whoever could forge proofs gains nothing here. Its commitment must be the
+// leaf at the place named, its nullifier not recorded as spent, and the claim sealed in an earlier block. The
+// claim sealed first keeps the note until it is paid, so copying an opened claim comes too late.
+bool Engine::checkCashClaim(const CashTx& t, CashClaimRecord* record, std::string& error) const {
+    const std::uint64_t h = height_ + 1;
+    const Kid id{t.series, t.denomination};
+    const auto k = cash_kinds_.find(id);
+    if (k == cash_kinds_.end()) { error = "no such cash kind"; return false; }
+    if (!k->second.closing || h < k->second.closing->closed) { error = "the kind is not closed: its notes are not claimed"; return false; }
+    const CashClosing& c = *k->second.closing;
+    if (h > c.late_end || c.done) { error = "claims on this kind have ended"; return false; }
+    const auto seal = ledger_.state().get(Table::CashClaims, claimKey('S', hashBytes(cashClaimSeal(t))));
+    if (!seal) { error = "the claim is not sealed (or its seal is older than 1,000 blocks)"; return false; }
+    CashClaimRecord n;
+    n.sealed = numberAt(*seal, 0);
+    n.order = numberAt(*seal, 8);
+    if (n.sealed >= h) { error = "a claim is opened at least one block after its seal"; return false; }
+    if (n.sealed + kCashSealBlocks < h) { error = "the claim is not sealed (or its seal is older than 1,000 blocks)"; return false; }
+    const cash::Felt network = cash::networkNumber(policy_.network_id);
+    const auto leaf = ledger_.state().get(Table::CashLeaves, indexedKey(id, t.leaf));
+    if (!leaf || *leaf != digestBytes(cash::noteCommitment(t.note_key, t.note_randomness, t.denomination, t.series, network))) {
+        error = "the note is not at that place in the kind's tree";
+        return false;
+    }
+    n.nullifier = cash::noteNullifier(t.note_key, t.denomination, t.series, network);
+    if (cashNullifierSpent(n.nullifier)) { error = "a note already spent"; return false; }
+    const auto by = ledger_.state().get(Table::CashClaims, claimKey('N', digestBytes(n.nullifier)));
+    if (by && *by != indexedKey(id, t.leaf)) { error = "the note is already claimed"; return false; }  // two notes with one key are one note
+    n.payee = t.payee;
+    n.place = c.claims;
+    if (const auto held = cashClaim(id, t.leaf)) {
+        if (held->paid || held->nullifier != n.nullifier || held->order <= n.order) { error = "the note is already claimed"; return false; }
+        n.place = held->place;
+    } else if (c.rated) {  // late: only while the vault covers it beside the claims not paid yet
+        const auto owed = c.rate.mul(c.claims - c.paid + 1);
+        if (c.rate == Amount{} || !owed || c.left < *owed) { error = "nothing is left in the kind's vault"; return false; }
+    }
+    if (record) *record = n;
+    return true;
+}
+
+// After the block's claims. In the last block of the claim window the share is set: the notes' value if the
+// vault covers every claim, else an equal part. Claims are then paid in the order they came, each at least 100
+// blocks after it was opened, so that one sealed earlier can still take its place. After the late window the
+// rest goes to the Fed fund.
+void Engine::cashClaimStep() {
+    const std::uint64_t h = height_ + 1;
+    std::size_t claims = 0, lots = 0;
+    for (auto& [id, k] : cash_kinds_) {
+        if (!k.closing || k.closing->done) continue;
+        CashClosing& c = *k.closing;
+        if (!c.rated) {
+            if (h < c.claim_end) continue;
+            const auto left = Amount(k.tree.size - k.spent).mul(id.second);  // what the vault holds
+            if (!left) throw std::logic_error("a cash vault overflows");
+            c.left = *left;
+            const u128 each = c.claims == 0 ? u128{id.second} : left->raw() / c.claims;
+            c.rate = Amount::fromRaw(std::min<u128>(each, id.second));
+            c.rated = true;
+        }
+        const Kid kid = id;
+        auto pay = [&](const Address& to, const Amount& amount, const Hash256& item) {
+            const std::uint64_t head = k.lots_head;
+            payFromVault(k, kid, to, amount, item);
+            c.left = *c.left.sub(amount);
+            lots += static_cast<std::size_t>(k.lots_head - head) + 1;
+        };
+        while (c.paid < c.claims && claims < kMaxCashClaimsPerBlock && lots < kMaxCashClaimLotsPerBlock) {
+            const auto row = ledger_.state().get(Table::CashClaims, claimKey('Q', indexedKey(id, c.paid)));
+            if (!row) throw std::logic_error("a cash claim is missing from its queue");
+            const std::uint64_t leaf = numberAt(*row, 0);
+            if (h < numberAt(*row, 8) + kCashClaimSettle) break;
+            auto claim = cashClaim(id, leaf);
+            if (!claim) throw std::logic_error("a cash claim is missing");
+            if (c.rate != Amount{}) pay(claim->payee, c.rate, sha3(indexedKey(id, leaf)));
+            claim->paid = true;
+            ledger_.state().put(Table::CashClaims, claimKey('L', indexedKey(id, leaf)), encodeClaim(*claim));
+            ++c.paid;
+            ++claims;
+        }
+        if (h <= c.late_end || c.paid < c.claims) continue;
+        // The rest, the oldest lots first, as many as this block still takes.
+        while (c.left != Amount{} && lots < kMaxCashClaimLotsPerBlock) {
+            const auto raw = ledger_.state().get(Table::CashLots, indexedKey(id, k.lots_head));
+            if (!raw) throw std::logic_error("a cash vault lot is missing");
+            Reader r(*raw, policy_.limits.max_integer_bytes);
+            NoteMoney m;
+            if (!r.integer(m.asset) || !r.amount(m.amount) || !r.done()) throw std::logic_error("a cash vault lot is malformed");
+            const Amount have = *m.amount.sub(k.head_used);
+            pay(fedFundAddress(), have < c.left ? have : c.left, sha3(kindKey(id)));
+        }
+        c.done = c.left == Amount{};
+    }
+}
+
 // Our verifier and Plonky3's own, both, on the proof the spend names (kept by hash), once per spend: the
 // result is kept.
 bool Engine::cashProofAccepted(const CashTx& t, std::string& error) const {
@@ -210,10 +407,10 @@ void Engine::addCashProof(const Bytes& proof) {
 void Engine::pruneCashProofs(const Block& sealed) {
     auto& c = *cash_cache_;
     for (const auto& t : sealed.cash)
-        if (t.kind != CashTxKind::Buy && c.proofs.count(t.proof_hash)) c.included[t.proof_hash] = sealed.header.height;  // absent in catch-up
+        if (cashHasProof(t.kind) && c.proofs.count(t.proof_hash)) c.included[t.proof_hash] = sealed.header.height;  // absent in catch-up
     std::set<Hash256> waiting;
     for (const auto& t : pending_cash_)
-        if (t.kind != CashTxKind::Buy) waiting.insert(t.proof_hash);
+        if (cashHasProof(t.kind)) waiting.insert(t.proof_hash);
     const std::uint64_t h = sealed.header.height;
     for (auto it = c.proofs.begin(); it != c.proofs.end();) {
         const auto inc = c.included.find(it->first);
@@ -252,10 +449,30 @@ bool Engine::submitCash(const CashTx& t, const Bytes& proof, std::string& error)
         pending_cash_.push_back(t);
         return true;
     }
+    if (!cashHasProof(t.kind)) {  // seals and claims bring no proof
+        const std::size_t waiting = static_cast<std::size_t>(std::count_if(pending_cash_.begin(), pending_cash_.end(),
+                                                                           [&](const CashTx& x) { return x.kind == t.kind; }));
+        if (waiting >= kMaxWaitingClaims) { error = "busy: 256 cash claims are waiting"; return false; }
+        if (t.kind == CashTxKind::Seal) {
+            if (!checkCashSealer(t, error)) return false;
+            if (t.nonce <= nonce(t.buyer)) { error = "nonce already used"; return false; }
+            if (!canPay(t.buyer, t.fee_asset, t.fee)) { error = "insufficient balance for the fee"; return false; }
+            if (!admitWaiting(kWaitCash, t.buyer, t.nonce, encode(t), error)) return false;
+        } else {
+            if (!checkCashClaim(t, nullptr, error)) return false;
+            const Hash256 id = cashTxId(t);
+            if (std::any_of(pending_cash_.begin(), pending_cash_.end(), [&](const CashTx& x) { return x.kind == t.kind && cashTxId(x) == id; })) {
+                error = "already waiting";
+                return false;
+            }
+        }
+        pending_cash_.push_back(t);
+        return true;
+    }
     std::size_t spends = 0;
     const cash::Digest nv = slice(t.public_values, 16), ns = slice(t.public_values, 24);
     for (const auto& x : pending_cash_) {
-        if (x.kind == CashTxKind::Buy) continue;
+        if (!cashHasProof(x.kind)) continue;
         ++spends;
         const cash::Digest a = slice(x.public_values, 16), b = slice(x.public_values, 24);
         if (a == nv || a == ns || b == nv || b == ns) { error = "a spend of that note is already waiting"; return false; }
@@ -351,6 +568,7 @@ std::optional<Amount> Engine::cashOutstanding(const Kid* only) const {
     Amount total;
     for (const auto& [id, k] : cash_kinds_) {
         if (only && id != *only) continue;
+        if (k.closing) continue;  // closed for good: no longer cash
         const auto v = Amount(k.tree.size - k.spent).mul(id.second);
         if (!v) return std::nullopt;
         const auto t = total.add(*v);
@@ -374,6 +592,18 @@ void Engine::cashBegin() {
         }
     }
     cash_block_ = {};
+    // Seals past their 1,000 blocks (at most 128 a block were taken).
+    std::vector<Bytes> old;
+    if (cash_seals_ > 0 && h > kCashSealBlocks + 1)
+        ledger_.state().scanPrefix(Table::CashClaims, Bytes{'H'}, [&](const Bytes& key, const Bytes&) {
+            if (numberAt(key, 1) + kCashSealBlocks >= h) return false;
+            old.push_back(key);
+            return old.size() < 4 * kMaxCashSealTxPerBlock * kMaxCashSealsPerTx;
+        });
+    for (const auto& key : old) {
+        ledger_.state().erase(Table::CashClaims, key);
+        ledger_.state().erase(Table::CashClaims, claimKey('S', Bytes(key.begin() + 9, key.end())));
+    }
 }
 
 bool Engine::applyCash(const CashTx& t, std::string& error) {
@@ -440,6 +670,40 @@ bool Engine::applyCash(const CashTx& t, std::string& error) {
         cash_block_.leaves += t.leaves.size();
         return true;
     }
+    if (t.kind == CashTxKind::Seal) {
+        if (cash_block_.seal_txs >= kMaxCashSealTxPerBlock) { error = "the block holds the most sealed claims"; return false; }
+        if (!checkCashSealer(t, error)) return false;
+        if (!chargeRefusal(t.buyer, t.nonce, t.public_key, AssetId::main(t.fee_asset), t.fee, item, error)) return false;  // the fee and the nonce
+        ++cash_block_.seal_txs;
+        for (const auto& s : t.seals) {
+            // One already there is left as it is: whoever sent it first, it can only pay the payee it names.
+            if (ledger_.state().get(Table::CashClaims, claimKey('S', hashBytes(s)))) continue;
+            ledger_.state().put(Table::CashClaims, claimKey('S', hashBytes(s)), twoNumbers(h, cash_seals_++));
+            Bytes when;
+            state::appendU64(when, h);
+            when.insert(when.end(), s.begin(), s.end());
+            ledger_.state().put(Table::CashClaims, claimKey('H', when), {});
+            cash_seals_chain_ = chain(cash_seals_chain_, hashBytes(s));
+        }
+        return true;
+    }
+    if (t.kind == CashTxKind::Claim) {
+        if (cash_block_.claims >= kMaxCashClaimsPerBlock) { error = "the block holds the most claims (64)"; return false; }
+        CashClaimRecord n;
+        if (!checkCashClaim(t, &n, error)) return false;
+        ++cash_block_.claims;
+        const Kid id{t.series, t.denomination};
+        CashClosing& c = *cash_kinds_.at(id).closing;
+        const Bytes at = indexedKey(id, t.leaf);
+        if (n.place == c.claims) {
+            ++c.claims;
+            ledger_.state().put(Table::CashClaims, claimKey('Q', indexedKey(id, n.place)), twoNumbers(t.leaf, h));
+            ledger_.state().put(Table::CashClaims, claimKey('N', digestBytes(n.nullifier)), at);
+        }
+        ledger_.state().put(Table::CashClaims, claimKey('L', at), encodeClaim(n));
+        c.chain = chain(c.chain, encodeClaim(n));
+        return true;
+    }
     // A spend.
     const bool redeem = t.kind == CashTxKind::Redeem;
     if (cash_block_.spends >= kCashSpendsPerBlock) { error = "the block holds the most cash spends (2)"; return false; }
@@ -458,10 +722,10 @@ bool Engine::applyCash(const CashTx& t, std::string& error) {
     // Every check is done: nothing below may refuse, since the state changes from here on.
     ++cash_block_.spends;
     if (!redeem) ++cash_block_.refreshes;
-    // Proof of forgery: more notes spent than ever made. The kind freezes in this block; the spend does nothing else.
+    // Proof of forgery: more notes spent than ever made. All kinds rest on the same proofs, so all freeze in this
+    // block (decided 2026-12-26); the spend does nothing else.
     if (v.spent + 1 > v.tree.size || s.spent + 1 > s.tree.size) {
-        if (v.spent + 1 > v.tree.size) v.frozen = true;
-        if (s.spent + 1 > s.tree.size) s.frozen = true;
+        for (auto& [id, k] : cash_kinds_) k.frozen = true;
         return true;
     }
     for (auto [k, at] : {std::pair<CashKindState*, std::size_t>{&v, 16}, std::pair<CashKindState*, std::size_t>{&s, 24}}) {
@@ -484,6 +748,7 @@ bool Engine::applyCash(const CashTx& t, std::string& error) {
 
 // End of the cash section: a kind whose tree changed records its new root (the last 100 are kept).
 void Engine::cashStep() {
+    cashClaimStep();
     for (auto& [id, k] : cash_kinds_) {
         if (!k.changed) continue;
         k.roots.push_back(k.tree.root());
@@ -525,7 +790,15 @@ void Engine::encodeCash(Writer& w) const {
         for (const auto& r : k.roots) writeDigest(w, r);
         w.varint(k.spent);
         w.hash(k.nullifier_chain);
-        w.u8(k.frozen ? 1 : 0);
+        w.u8(k.closing ? 2 : k.frozen ? 1 : 0);
+        if (k.closing) {
+            const auto& c = *k.closing;
+            for (auto v : {c.closed, c.claim_end, c.late_end, c.claims, c.paid}) w.varint(v);
+            w.u8(static_cast<std::uint8_t>((c.rated ? 1 : 0) | (c.done ? 2 : 0)));
+            w.amount(c.rate);
+            w.amount(c.left);
+            w.hash(c.chain);
+        }
         w.varint(k.window);
         w.varint(k.window_outstanding);
         w.varint(k.window_redeemed);
@@ -534,12 +807,19 @@ void Engine::encodeCash(Writer& w) const {
         w.amount(k.head_used);
         w.hash(k.lots_chain);
     }
+    // Absent until a kind is closed, so that the state of a chain without claims is what it always was.
+    if (cashHasClosing(cash_kinds_)) {
+        w.varint(cash_seals_);
+        w.hash(cash_seals_chain_);
+    }
 }
 
 bool Engine::decodeCash(Reader& r, std::string& error) {
     auto fail = [&](const char* why) { error = why; return false; };
     cash_series_.clear();
     cash_kinds_.clear();
+    cash_seals_ = 0;
+    cash_seals_chain_ = {};
     std::uint64_t n = 0;
     if (!r.varint(n) || n == 0 || n > r.remaining()) return fail("bad cash series count");
     for (std::uint64_t i = 0; i < n; ++i) {
@@ -564,14 +844,27 @@ bool Engine::decodeCash(Reader& r, std::string& error) {
         k.roots.resize(roots);
         for (auto& x : k.roots)
             if (!readDigest(r, x)) return fail("bad cash root");
-        if (!r.varint(k.spent) || k.spent > k.tree.size || !r.hash(k.nullifier_chain) || !r.u8(frozen) || frozen > 1 ||
-            !r.varint(k.window) || !r.varint(k.window_outstanding) || !r.varint(k.window_redeemed) || !r.varint(k.lots_head) ||
+        if (!r.varint(k.spent) || k.spent > k.tree.size || !r.hash(k.nullifier_chain) || !r.u8(frozen) || frozen > 2)
+            return fail("bad cash kind record");
+        if (frozen == 2) {
+            CashClosing c;
+            std::uint8_t flags = 0;
+            if (!r.varint(c.closed) || !r.varint(c.claim_end) || !r.varint(c.late_end) || !r.varint(c.claims) || !r.varint(c.paid) ||
+                c.closed > c.claim_end || c.claim_end > c.late_end || c.paid > c.claims || c.claims > k.tree.size || !r.u8(flags) ||
+                flags > 3 || !r.amount(c.rate) || !r.amount(c.left) || !r.hash(c.chain))
+                return fail("bad closing of a cash kind");
+            c.rated = flags & 1;
+            c.done = flags & 2;
+            k.closing = c;
+        }
+        if (!r.varint(k.window) || !r.varint(k.window_outstanding) || !r.varint(k.window_redeemed) || !r.varint(k.lots_head) ||
             !r.varint(k.lots_tail) || k.lots_head > k.lots_tail || !r.amount(k.head_used) || !r.hash(k.lots_chain))
             return fail("bad cash kind record");
-        k.frozen = frozen == 1;
+        k.frozen = frozen != 0;
         if (!cash_kinds_.emplace(Kid{static_cast<std::uint32_t>(series), static_cast<std::uint32_t>(den)}, std::move(k)).second)
             return fail("duplicate cash kind");
     }
+    if (cashHasClosing(cash_kinds_) && (!r.varint(cash_seals_) || !r.hash(cash_seals_chain_))) return fail("bad cash seals");
     return true;
 }
 

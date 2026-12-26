@@ -1766,6 +1766,9 @@ void cashWalletTest(const std::string& binary, std::uint16_t base) {
         cw::NoteText n2;
         require(cw::decodeRequest(cw::encodeRequest(r), r2, error) && r2 == r, "request round trip: " + error);
         require(cw::decodeNote(cw::encodeNote(n), n2, error) && n2 == n, "note round trip: " + error);
+        const cw::SealText c{5, {sha3(Bytes{1}), sha3(Bytes{2})}};
+        cw::SealText c2;
+        require(cw::decodeSeals(cw::encodeSeals(c), c2, error) && c2 == c, "sealed claims round trip: " + error);
         for (const std::string& t : {cw::encodeRequest(r), cw::encodeNote(n)})
             for (std::size_t i = 0; i < t.size(); ++i) {
                 std::string bad = t;
@@ -1845,8 +1848,8 @@ void cashWalletTest(const std::string& binary, std::uint16_t base) {
     };
 
     // The bank, and by vote the notes of 1,000 (series 1) and the stamps of 10 (series 2).
-    until("the miner earns the bank's money", 300, [&] { return !(total(address("founder")) < Amount(8000)); });
-    ok(wallet("founder", {"transfer", "--to", address("operations"), "--amount", "6000u", "--wait", "180"}), "operations paid", "included");
+    until("the miner earns the bank's money", 300, [&] { return !(total(address("founder")) < Amount(12000)); });
+    ok(wallet("founder", {"transfer", "--to", address("operations"), "--amount", "8000u", "--wait", "180"}), "operations paid", "included");
     {
         const auto f = account("founder");
         BankTx b;
@@ -1880,11 +1883,8 @@ void cashWalletTest(const std::string& binary, std::uint16_t base) {
         return p->kinds;
     };
     std::uint64_t sequence = 0;
-    for (const CashSeriesSpec& spec : {CashSeriesSpec{1, CashRole::Value, {1000}}, CashSeriesSpec{2, CashRole::Stamp, {10}}}) {
-        GovernanceProposal p;
+    auto vote = [&](GovernanceProposal p) {
         p.network_id = net.network;
-        p.kind = GovernanceKind::CashSeriesOpen;
-        p.cash_series = spec;
         p.expiry_height = conn.status(5, error)->height + 200;
         p.sequence = ++sequence;
         std::vector<ValidatorRecord> set;
@@ -1901,6 +1901,12 @@ void cashWalletTest(const std::string& binary, std::uint16_t base) {
             t.signature = *crypto::signProtocolMessage(k.secret_key, governanceSigningPayload(t), error);
             submit(t, "a vote");
         }
+    };
+    for (const CashSeriesSpec& spec : {CashSeriesSpec{1, CashRole::Value, {1000}}, CashSeriesSpec{2, CashRole::Stamp, {10}}}) {
+        GovernanceProposal p;
+        p.kind = GovernanceKind::CashSeriesOpen;
+        p.cash_series = spec;
+        vote(p);
         until("the series opens", 240, [&] { return kinds().size() == spec.series; });
     }
 
@@ -1967,6 +1973,55 @@ void cashWalletTest(const std::string& binary, std::uint16_t base) {
         require(k.vault == Amount((leaves - spent) * 1000), "the vault holds exactly the notes outstanding");
     }
     require(leaves == 7 && spent == 5, "4 bought, 3 refreshed; 5 spent: " + std::to_string(leaves) + ", " + std::to_string(spent));
+
+    // The kind is frozen, then closed for good. Four notes are out: the shop's, the deposit owner's, and two new
+    // ones of Ann's, one of them handed over offline and never taken.
+    buy("ann", {"--amount", "1000u", "--count", "2"});
+    const std::string loose = text(ok(wallet("ann", {"cash-give", "--amount", "1000u"}), "a note never taken"), "pccashnote1-");
+    GovernanceProposal stop;
+    stop.kind = GovernanceKind::CashFreeze;
+    stop.cash_kind_series = 1;
+    stop.cash_kind_denomination = 1000;
+    stop.evidence = sha3(Bytes{'r'});
+    vote(stop);
+    until("the freeze", 120, [&] { return kinds().front().frozen; });
+    ok(wallet("shop", {"cash-claim"}), "frozen is not closed", "nothing to claim yet");
+    refused(wallet("deposit", {"cash-take", "--note", loose}), "a frozen note is not taken", "are frozen");
+    stop.kind = GovernanceKind::CashClose;
+    stop.cash_claim_blocks = 100;
+    stop.cash_late_blocks = 1000;
+    vote(stop);
+    auto closing = [&](std::uint64_t leaf) {
+        wire::CashRequest q;
+        q.what = wire::CashQuery::Claim;
+        q.series = 1;
+        q.denomination = 1000;
+        q.from = leaf;
+        const auto p = conn.cashPage(q, 10, error);
+        require(p.has_value(), "claims: " + error);
+        return p->claim;
+    };
+    until("the kind closes", 120, [&] { return closing(0).closed; });
+    // The shop holds no primes: the bank sends its sealed claim.
+    require(total(address("shop")) == Amount(0), "the shop has no primes");
+    const std::string sealed = text(ok(wallet("shop", {"cash-claim", "--text"}), "the shop's sealed claim"), "pccashseal1-");
+    {
+        std::string damaged = sealed;
+        damaged[40] = damaged[40] == '0' ? '1' : '0';
+        refused(wallet("operations", {"cash-seal", "--claims", damaged}), "a mistyped text is refused", "check digits");
+    }
+    ok(wallet("operations", {"cash-seal", "--claims", sealed}), "the bank sends it", "sealed:");
+    ok(wallet("shop", {"cash-claim"}), "the shop claims", "claimed 1 note(s)");
+    const std::string hers = ok(wallet("ann", {"cash-claim"}), "Ann claims", "claimed 1 note(s)");
+    require(hers.find("you handed over 3 of 0.001000 P (series 1); those not taken") != std::string::npos, "the notes she gave away are left to their receivers:\n" + hers);
+    ok(wallet("ann", {"cash-claim", "--note", loose, "--to", address("deposit")}), "the loose note is claimed for its receiver", "claimed 1 note(s)");
+    ok(wallet("ann", {"cash-claim"}), "a repeated command claims nothing", "nothing more to claim");
+    const Amount held = total(address("deposit"));
+    until("everyone is paid", 600, [&] { return closing(0).paid == 3; });
+    require(closing(0).rate == Amount(1000) && total(address("shop")) == Amount(1000) && total(address("deposit")) == *held.add(Amount(1000)),
+            "each claim got the note's value");
+    ok(wallet("shop", {"cash-claim"}), "the shop sees it paid", "already paid");
+    ok(wallet("shop", {"cash"}), "the list says so", "CLOSED for good: 3 claimed; each note gets 0.001000 P");
     stopProc(miner);
     for (std::size_t i = 0; i < 3; ++i) {
         require(net.status(i).count("cash_verifiers") && net.status(i).at("cash_verifiers").find("disagreements=0") != std::string::npos, "both verifiers agree");

@@ -43,6 +43,7 @@ cash::NoteKey fourFelts(const Hash256& h) {  // 8 bytes each, reduced mod p: a b
 
 constexpr const char* kRequestPrefix = "pccashreq1-";
 constexpr const char* kNotePrefix = "pccashnote1-";
+constexpr const char* kSealPrefix = "pccashseal1-";
 constexpr std::size_t kCheckBytes = 4;
 
 std::string seal(const std::string& prefix, Bytes body) {
@@ -156,6 +157,39 @@ bool decodeNote(const std::string& text, NoteText& out, std::string& error) {
     }
     out = n;
     return true;
+}
+
+std::string encodeSeals(const SealText& s) {
+    Bytes b;
+    put32(b, s.network);
+    for (const auto& h : s.seals) b.insert(b.end(), h.begin(), h.end());
+    return seal(kSealPrefix, b);
+}
+
+bool decodeSeals(const std::string& text, SealText& out, std::string& error) {
+    Bytes b;
+    if (!unseal(kSealPrefix, "a text of sealed claims", text, b, error)) return false;
+    const std::size_t n = (b.size() - 4) / 32;
+    if ((b.size() - 4) % 32 != 0 || n == 0 || n > kMaxCashSealsPerTx) { error = "a text of sealed claims holds 1 to 16"; return false; }
+    SealText s;
+    s.network = get32(b, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        Hash256 h{};
+        std::copy_n(b.begin() + 4 + 32 * i, 32, h.begin());
+        s.seals.push_back(h);
+    }
+    out = std::move(s);
+    return true;
+}
+
+Hash256 claimSalt(const Hash256& wallet_seed, const Secret& note, const Address& payee) {
+    Bytes b;
+    put(b, "primechain-next/cash-claim-salt/v1");
+    b.insert(b.end(), wallet_seed.begin(), wallet_seed.end());
+    for (auto v : note.key) put32(b, v);
+    for (auto v : note.randomness) put32(b, v);
+    put(b, payee);
+    return sha3(b);
 }
 
 // ---------------------------------------------------------------- the record

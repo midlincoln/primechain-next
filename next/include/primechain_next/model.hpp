@@ -170,7 +170,8 @@ enum class GovernanceKind : std::uint8_t {
     PuzzleOpen = 6,   // puzzles, part 1 (monetary-layer.md, "Puzzles and prizes")
     PuzzleClose = 7,
     CashSeriesOpen = 8,  // cash step 3: a new series of value or stamp notes, with its denominations
-    CashFreeze = 9       // cash step 3: freeze a kind at once, or unfreeze it after the notice
+    CashFreeze = 9,      // cash step 3: freeze a kind at once, or unfreeze it after the notice
+    CashClose = 10       // cash claims: close a frozen kind for good and open its claims (monetary-layer.md, "Claims")
 };
 
 // Cash step 3 (monetary-layer.md, "Wiring cash into the protocol" and "Cash step 3, the remaining
@@ -183,6 +184,15 @@ constexpr std::size_t kMaxCashLeavesPerBlock = 8;   // notes bought in one block
 constexpr std::size_t kCashSpendsPerBlock = 2;      // one for any spend, one for redemptions only
 constexpr std::size_t kCashPublicValues = 46;       // the spend circuit's (stark_spend.hpp)
 constexpr std::size_t kMaxCashProofBytes = 256 * 1024;
+// Cash claims (monetary-layer.md, "Claims on a closed kind").
+constexpr std::size_t kMaxCashSealsPerTx = 16;
+constexpr std::size_t kMaxCashSealTxPerBlock = 8;
+constexpr std::size_t kMaxCashClaimsPerBlock = 64;    // claims taken in one block, and claims paid in one
+constexpr std::size_t kMaxCashClaimLotsPerBlock = 512; // vault lots used up by claim payments in one block, about
+constexpr std::uint64_t kCashSealBlocks = 1000;       // a sealed claim is opened within this many blocks
+constexpr std::uint64_t kCashClaimSettle = 100;       // an opened claim is paid this many blocks later, at the earliest
+constexpr std::uint64_t kMinCashClaimBlocks = 100, kMaxCashClaimBlocks = 10000000, kMaxCashLateBlocks = 100000000;
+constexpr std::size_t kMaxCashTxPerBlock = kMaxCashLeavesPerBlock + kCashSpendsPerBlock + kMaxCashSealTxPerBlock + kMaxCashClaimsPerBlock;
 struct CashSeriesSpec {
     std::uint32_t series{0};                    // the next series number (series count from 1)
     CashRole role{CashRole::Value};
@@ -243,9 +253,11 @@ struct GovernanceProposal {
     PuzzleSpec puzzle;                   // PuzzleOpen
     Hash256 puzzle_id{};                 // PuzzleClose: the puzzle (the ID of its opening proposal)
     CashSeriesSpec cash_series;          // CashSeriesOpen
-    std::uint32_t cash_kind_series{0};   // CashFreeze: the kind
+    std::uint32_t cash_kind_series{0};   // CashFreeze, CashClose: the kind
     std::uint32_t cash_kind_denomination{0};
     bool cash_freeze{true};              // CashFreeze: freeze (at once) or unfreeze (after the notice); evidence above
+    std::uint64_t cash_claim_blocks{0};  // CashClose: blocks to claim before everyone is paid together; evidence above
+    std::uint64_t cash_late_blocks{0};   // CashClose: blocks after that in which late claims are paid while money is left
     std::uint64_t effective_height{0};
     std::uint64_t expiry_height{0};      // votes are accepted only in blocks up to this height
     std::uint64_t sequence{0};
@@ -500,26 +512,40 @@ Integer puzzleTarget(const Integer& p, const Hash256& previous_block, const Hash
 //             the stamp (two nullifiers), adds the new note; the stamp's value goes to the Fed fund.
 //   Redeem  - the same with mode 1: the value vault pays the payee (public values 32..39, see cashPayee)
 //             the denomination, oldest primes first.
+//   Seal    - signed by any address, which pays the fee: up to kMaxCashSealsPerTx sealed claims on notes of
+//             closed kinds (cashClaimSeal). A seal says nothing about the note, and names its payee, so
+//             anyone may send it for the holder.
+//   Claim   - no signature, no account: opens one seal from an earlier block. It shows the note's secret, its
+//             place in the kind's tree, the payee and the salt. The chain checks the note against the tree and
+//             the recorded nullifiers; no proof is involved.
 // Cash transactions are never included as refused (a spend has no account to charge).
-enum class CashTxKind : std::uint8_t { Buy = 1, Refresh = 2, Redeem = 3 };
+enum class CashTxKind : std::uint8_t { Buy = 1, Refresh = 2, Redeem = 3, Seal = 4, Claim = 5 };
+constexpr bool cashHasProof(CashTxKind k) { return k == CashTxKind::Refresh || k == CashTxKind::Redeem; }
+constexpr bool cashSigned(CashTxKind k) { return k == CashTxKind::Buy || k == CashTxKind::Seal; }
 using CashDigest = std::array<std::uint32_t, 8>;
 struct CashTx {
     std::uint64_t version{kVersion1};
     std::string network_id;
     CashTxKind kind{CashTxKind::Buy};
-    Address buyer;                                     // buy
-    std::uint32_t series{0}, denomination{0};          // buy: the kind
+    Address buyer;                                     // buy; seal: the sender
+    std::uint32_t series{0}, denomination{0};          // buy, claim: the kind
     std::vector<CashDigest> leaves;                    // buy: the new notes' commitments
     std::vector<NoteMoney> money;                      // buy
-    Integer fee_asset;                                 // buy
-    Amount fee;                                        // buy
-    std::uint64_t nonce{0};                            // buy: the buyer's
-    Bytes public_key;                                  // buy: optional once registered
-    Bytes signature;                                   // buy
+    Integer fee_asset;                                 // buy, seal
+    Amount fee;                                        // buy, seal
+    std::uint64_t nonce{0};                            // buy, seal: the signer's
+    Bytes public_key;                                  // buy, seal: optional once registered
+    Bytes signature;                                   // buy, seal
     std::array<std::uint32_t, kCashPublicValues> public_values{};  // spends
     Hash256 proof_hash{};                              // spends: sha3 of the proof bytes
+    std::vector<Hash256> seals;                        // seal
+    std::array<std::uint32_t, 4> note_key{}, note_randomness{};  // claim: the note's secret
+    std::uint64_t leaf{0};                             // claim: its place in the kind's tree
+    Address payee;                                     // claim
+    Hash256 salt{};                                    // claim
     bool operator==(const CashTx&) const = default;
 };
+Hash256 cashClaimSeal(const CashTx& claim);  // the seal a claim opens: over the network and all the claim's fields
 Bytes cashSigningPayload(const CashTx& tx);
 Bytes encode(const CashTx& tx);
 bool decode(const Bytes& data, CashTx& out, const Limits& limits, std::string& error);

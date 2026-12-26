@@ -156,7 +156,7 @@ bool readCashProofs(Reader& r, Value& v, std::string& error) {
     std::vector<const CashTx*> spends;
     if (v.kind == Value::Kind::Prime)
         for (const auto& c : v.contents.cash)
-            if (c.kind != CashTxKind::Buy) spends.push_back(&c);
+            if (cashHasProof(c.kind)) spends.push_back(&c);
     if (count != spends.size()) { error = "the cash proofs do not match the value's spends"; return false; }
     for (std::uint64_t i = 0; i < count; ++i) {
         Bytes proof;
@@ -292,6 +292,16 @@ struct BodyWriter {
         for (const auto& l : p.leaves) writeCashDigest(w, l);
         w.u8(p.spent ? 1 : 0);
         w.u8(p.more ? 1 : 0);
+        if (p.what == CashQuery::Claim) {
+            const auto& c = p.claim;
+            std::uint8_t flags = 0;
+            for (bool b : {c.settled, c.claimed, c.done, c.rated, c.closed}) flags = static_cast<std::uint8_t>(flags << 1 | (b ? 1 : 0));
+            w.u8(flags);
+            for (auto v : {c.claim_end, c.late_end, c.claims, c.paid}) w.varint(v);
+            w.amount(c.rate);
+            w.amount(c.left);
+            w.text(c.payee);
+        }
     }
     void operator()(const PuzzlePage& p) const {
         w.varint(p.height);
@@ -583,7 +593,7 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
         CashRequest q;
         std::uint8_t what = 0;
         std::uint64_t series = 0, den = 0;
-        if (!r.u8(what) || what < 1 || what > 3 || !r.varint(series) || series > UINT32_MAX || !r.varint(den) || den > UINT32_MAX ||
+        if (!r.u8(what) || what < 1 || what > 4 || !r.varint(series) || series > UINT32_MAX || !r.varint(den) || den > UINT32_MAX ||
             !r.varint(q.from) || !readCashDigest(r, q.nullifier))
             return fail("bad cash request");
         q.what = static_cast<CashQuery>(what);
@@ -595,7 +605,7 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
         CashPage p;
         std::uint8_t what = 0, spent = 0, more = 0;
         std::uint64_t count = 0;
-        if (!r.varint(p.height) || !r.hash(p.tip) || !r.u8(what) || what < 1 || what > 3 || !r.varint(count) || count > kCashPageKinds ||
+        if (!r.varint(p.height) || !r.hash(p.tip) || !r.u8(what) || what < 1 || what > 4 || !r.varint(count) || count > kCashPageKinds ||
             count > r.remaining())
             return fail("bad cash page");
         p.what = static_cast<CashQuery>(what);
@@ -623,6 +633,18 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
         if (!r.u8(spent) || spent > 1 || !r.u8(more) || more > 1) return fail("bad cash page");
         p.spent = spent == 1;
         p.more = more == 1;
+        if (p.what == CashQuery::Claim) {
+            auto& c = p.claim;
+            std::uint8_t flags = 0;
+            if (!r.u8(flags) || flags > 31 || !r.varint(c.claim_end) || !r.varint(c.late_end) || !r.varint(c.claims) || !r.varint(c.paid) ||
+                !r.amount(c.rate) || !r.amount(c.left) || !r.text(c.payee, limits.max_text))
+                return fail("bad cash claim page");
+            c.closed = flags & 1;
+            c.rated = flags & 2;
+            c.done = flags & 4;
+            c.claimed = flags & 8;
+            c.settled = flags & 16;
+        }
         return finish(std::move(p));
     }
     case Type::RingReveal: return decodeCanonical<RingReveal>(body, out, limits, error);

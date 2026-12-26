@@ -30,6 +30,20 @@ constexpr std::uint64_t kSnapshotVersion = 2;
 
 // Cash step 3: one kind of note (series, denomination) as validators keep it (light state).
 using CashKindId = std::pair<std::uint32_t, std::uint32_t>;
+// Cash claims (monetary-layer.md, "Claims on a closed kind"): a kind closed for good, and how its vault is paid out.
+struct CashClosing {
+    std::uint64_t closed{0};           // the first block that takes seals and claims
+    std::uint64_t claim_end{0};        // the last block of the claim window: the share is set in it
+    std::uint64_t late_end{0};         // the last block that takes a claim
+    std::uint64_t claims{0};           // notes claimed; the state store lists them in the order they are paid
+    std::uint64_t paid{0};             // the first `paid` of them are settled
+    bool rated{false};                 // the share is set
+    Amount rate;                       // what each claimed note gets: the note's value at most
+    Amount left;                       // the vault's units not paid out yet (once rated)
+    bool done{false};                  // the rest is in the Fed fund: nothing more happens
+    Hash256 chain{};                   // h = sha3(h || claim), over every claim taken
+    bool operator==(const CashClosing&) const = default;
+};
 struct CashKindState {
     CashRole role{CashRole::Value};
     cash::Tree tree;
@@ -37,6 +51,7 @@ struct CashKindState {
     std::uint64_t spent{0};                   // nullifiers recorded (two per spend: one in each kind)
     Hash256 nullifier_chain{};                // h = sha3(h || nullifier), over every nullifier in order
     bool frozen{false};
+    std::optional<CashClosing> closing;       // closed for good (then frozen too)
     std::uint64_t window{0}, window_outstanding{0}, window_redeemed{0};  // the redemption speed limit
     std::uint64_t lots_head{0}, lots_tail{0};  // the vault's lots in the state store, oldest first
     Amount head_used;                         // already paid out of the lot at lots_head
@@ -324,6 +339,14 @@ public:
     const std::map<std::uint32_t, CashRole>& cashSeries() const { return cash_series_; }
     const std::map<CashKindId, CashKindState>& cashKinds() const { return cash_kinds_; }
     bool cashNullifierSpent(const cash::Digest& nullifier) const;
+    struct CashClaimRecord {                                 // the claim that holds a note now
+        std::uint64_t sealed{0}, order{0};                    // its seal's block, and its place among all seals
+        std::uint64_t place{0};                               // its place among the kind's claims
+        Address payee;
+        cash::Digest nullifier{};
+        bool paid{false};
+    };
+    std::optional<CashClaimRecord> cashClaim(const CashKindId& kind, std::uint64_t leaf) const;
     std::vector<cash::Digest> cashLeaves(const CashKindId& kind, std::uint64_t from, std::size_t max) const;
     std::uint64_t cashVerifierDisagreements() const { return cash_cache_->disagreements; }  // since start; expected 0
     std::size_t pendingCashCount() const { return pending_cash_.size(); }
@@ -630,7 +653,9 @@ private:
         struct { double tokens{4.0}, at{0.0}; } bucket;       // the verification budget
     };
     std::shared_ptr<CashCache> cash_cache_ = std::make_shared<CashCache>();
-    struct { std::size_t leaves{0}, spends{0}, refreshes{0}; } cash_block_;  // the open block's use of the cash limits
+    std::uint64_t cash_seals_{0};                             // seals taken so far (state once a kind is closed)
+    Hash256 cash_seals_chain_{};                              // h = sha3(h || seal), over all of them
+    struct { std::size_t leaves{0}, spends{0}, refreshes{0}, seal_txs{0}, claims{0}; } cash_block_;  // the open block's use of the cash limits
     bool cash_trust_proofs_{false};                           // replaying certified blocks: proofs not needed (audit finding 3)
     friend struct CashTestAccess;                             // next_tests.cpp: cases no honest proof can reach
     bool checkCashBuyer(const Address& buyer, std::string& error) const;
@@ -638,7 +663,11 @@ private:
     bool checkCashSpendState(const CashTx& tx, std::string& error) const;
     bool cashProofAccepted(const CashTx& tx, std::string& error) const;
     bool checkCashProposal(const GovernanceProposal& p, std::string& error) const;
-    void activateCashProposal(const GovernanceProposal& p);
+    void activateCashProposal(const GovernanceProposal& p, std::uint64_t height);
+    bool checkCashSealer(const CashTx& tx, std::string& error) const;
+    // Whether the claim holds in the next block; `record` gets what it would write.
+    bool checkCashClaim(const CashTx& tx, CashClaimRecord* record, std::string& error) const;
+    void cashClaimStep();                                    // sets shares, pays claims, ends closings (bounded work)
     bool applyCash(const CashTx& tx, std::string& error);
     void cashBegin();
     void cashStep();

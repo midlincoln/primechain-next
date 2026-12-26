@@ -4078,9 +4078,13 @@ struct CashTestAccess {
                 require(sim.applyCash(t, error), "the spend is included: " + error);
                 cash::Digest n;
                 std::copy(t.public_values.begin() + 16, t.public_values.begin() + 24, n.begin());
-                require(k.frozen && !other.frozen && k.spent == k0.spent && other == other0 && sim.mainBalance(vv) == in_v &&
+                CashKindState frozen0 = other0;
+                frozen0.frozen = true;
+                require(std::all_of(sim.cash_kinds_.begin(), sim.cash_kinds_.end(), [](const auto& e) { return e.second.frozen; }),
+                        "every kind freezes: all rest on the same proofs");
+                require(k.spent == k0.spent && other == frozen0 && sim.mainBalance(vv) == in_v &&
                             sim.mainBalance(sv) == in_s && !sim.cashNullifierSpent(n),
-                        "it freezes the kind and does nothing else");
+                        "and nothing else happens");
                 require(!sim.applyCash(spend(sim, true), error) && error == "the kind is frozen", "a frozen kind takes no spend: " + error);
             });
         scenario("full tree", [&](Engine& sim) {
@@ -4097,6 +4101,189 @@ struct CashTestAccess {
             require(v == v0 && sim.cash_kinds_.at(sid) == s0 && !sim.cashNullifierSpent(n), "a refused refresh changes nothing");
             require(!sim.applyCash(buy(sim, ops, vid, 1), error) && error == "the kind's tree is full", "no buy either: " + error);
             require(sim.applyCash(spend(sim, true), error), "a redemption still works: " + error);
+        });
+        // Claims on a closed kind: (1, 100), which has no notes yet, gets five notes and what its vault holds.
+        const cash::Felt net = cash::networkNumber(engine.policy().network_id);
+        const CashKindId cid{1, 100};
+        const Address vault = cashVaultAddress(1, 100), fed = fedFundAddress();
+        const Address thief = "pchy2_ffffffffffffffffffffffffffffffffffffffff", holder = "pchy2_1111111111111111111111111111111111111111";
+        auto claim = [&](std::uint32_t i, const Address& to) {
+            CashTx t;
+            t.network_id = engine.policy().network_id;
+            t.kind = CashTxKind::Claim;
+            t.series = cid.first;
+            t.denomination = cid.second;
+            t.note_key = {i + 1, 7, 7, 7};
+            t.note_randomness = {i + 1, 8, 8, 8};
+            t.leaf = i;
+            t.payee = to;
+            t.salt[0] = 1;
+            return t;
+        };
+        auto seal = [&](Engine& sim, const std::vector<CashTx>& claims) {
+            CashTx t;
+            t.network_id = sim.policy().network_id;
+            t.kind = CashTxKind::Seal;
+            t.buyer = ops.address;
+            for (const auto& c : claims) t.seals.push_back(cashClaimSeal(c));
+            t.fee_asset = a;
+            t.fee = Amount(1);
+            t.nonce = sim.nonce(ops.address) + 1;
+            return sim.applyCash(t, error);
+        };
+        auto block = [&](Engine& sim, std::uint64_t blocks = 1) {  // ends this block; the height moves by hand
+            sim.cashStep();
+            sim.height_ += blocks;
+            sim.cashBegin();
+        };
+        auto refused = [&](Engine& sim, const CashTx& t, const std::string& why, const std::string& what) {
+            const Hash256 before = sim.cashRoot();
+            require(!sim.applyCash(t, error) && error.find(why) != std::string::npos, what + ": " + error);
+            require(sim.cashRoot() == before, what + " changes nothing");
+        };
+        auto fill = [&](Engine& sim, std::uint64_t units, std::uint64_t spent) {
+            CashKindState& k = sim.cash_kinds_.at(cid);
+            for (std::uint32_t i = 0; i < 5; ++i)
+                sim.addCashLeaf(k, cid, cash::noteCommitment({i + 1, 7, 7, 7}, {i + 1, 8, 8, 8}, 100, 1, net));
+            require(sim.ledger_.spend(ops.address, {{AssetId::main(a), Amount(units)}}, {{AssetId::main(a), vault, Amount(units)}},
+                                      AssetId::main(a), Amount{}, sim.height_ + 1) == SpendRefusal::None, "fill the vault");
+            for (std::uint64_t u = 0; u < units; u += 20) sim.addCashLot(k, cid, {a, Amount(20)});  // several lots for one note
+            k.spent = spent;
+        };
+        auto close = [&](Engine& sim) {
+            GovernanceProposal p;
+            p.kind = GovernanceKind::CashClose;
+            p.cash_kind_series = 1;
+            p.cash_kind_denomination = 100;
+            p.cash_claim_blocks = 200;
+            p.cash_late_blocks = 500;
+            sim.activateCashProposal(p, sim.height_ + 1);
+        };
+        scenario("claims at full value", [&](Engine& sim) {
+            fill(sim, 400, 1);  // note 0 was spent honestly: its nullifier is recorded and its value left the vault
+            sim.ledger_.state().put(state::Table::CashNullifiers, [&] {
+                Bytes b;
+                cash::appendDigest(b, cash::noteNullifier({1, 7, 7, 7}, 100, 1, net));
+                return b;
+            }(), Bytes{1});
+            CashKindState& k = sim.cash_kinds_.at(cid);
+            close(sim);
+            require(!k.closing, "a kind that is not frozen is not closed");
+            require(!seal(sim, {claim(1, holder)}) && error.find("no cash kind takes claims") != std::string::npos, "no seals before a kind is closed: " + error);
+            refused(sim, claim(1, holder), "not closed", "no claims either");
+            k.frozen = true;
+            close(sim);
+            const std::uint64_t start = sim.height_ + 1;
+            require(k.closing && k.closing->claim_end == start + 200 && k.closing->late_end == start + 700, "closed");
+            GovernanceProposal reopen;
+            reopen.kind = GovernanceKind::CashFreeze;
+            reopen.cash_kind_series = 1;
+            reopen.cash_kind_denomination = 100;
+            reopen.cash_freeze = false;
+            sim.activateCashProposal(reopen, sim.height_ + 1);
+            require(k.frozen && k.closing && !sim.checkCashProposal(reopen, error), "a closed kind is never reopened: " + error);
+
+            refused(sim, claim(1, holder), "not sealed", "a claim without a seal");
+            const Amount had = sim.balance(ops.address, a);
+            require(seal(sim, {claim(0, holder), claim(1, holder), claim(2, holder), claim(3, holder)}), "four seals: " + error);
+            require(sim.balance(ops.address, a) == *had.sub(Amount(1)), "one fee for them");
+            refused(sim, claim(1, holder), "one block after", "a claim in its seal's block");
+            block(sim);
+            refused(sim, claim(0, holder), "already spent", "a note spent before the freeze");
+            CashTx wrong = claim(1, holder);
+            wrong.payee = thief;
+            refused(sim, wrong, "not sealed", "a copied claim with another payee");
+            require(sim.applyCash(claim(1, holder), error), "note 1 is claimed: " + error);
+            refused(sim, claim(1, holder), "already claimed", "the same claim twice");
+            wrong = claim(2, holder);
+            wrong.leaf = 3;
+            require(seal(sim, {wrong, claim(1, thief), claim(2, thief)}), "a thief who saw notes 1 and 2 seals later: " + error);
+            block(sim);
+            refused(sim, wrong, "not at that place", "a note named at another's place");
+            refused(sim, claim(1, thief), "already claimed", "the later seal does not take the note");
+            require(sim.applyCash(claim(2, thief), error) && sim.cashClaim(cid, 2)->payee == thief, "the thief opens first: " + error);
+            require(sim.applyCash(claim(2, holder), error) && sim.cashClaim(cid, 2)->payee == holder && k.closing->claims == 2,
+                    "but the earlier seal takes the note back: " + error);
+            refused(sim, claim(2, thief), "already claimed", "and keeps it");
+
+            // The state survives encoding.
+            {
+                Writer w;
+                sim.encodeCash(w);
+                const Bytes raw = w.data();
+                const auto kinds = sim.cash_kinds_;
+                const Hash256 root = sim.cashRoot();
+                Reader r(raw, sim.policy().limits.max_integer_bytes);
+                require(sim.decodeCash(r, error) && r.done() && sim.cash_kinds_ == kinds && sim.cashRoot() == root && sim.cash_seals_ == 7, "the closing is encoded: " + error);
+            }
+            CashKindState& q = sim.cash_kinds_.at(cid);
+            block(sim, 199 - 3);
+            require(!q.closing->rated && sim.balance(holder, a) == Amount(0), "nothing is paid before the window ends");
+            while (sim.height_ + 1 < start + 200) block(sim);
+            block(sim);
+            require(q.closing->rated && q.closing->rate == Amount(100) && q.closing->paid == 2 && sim.balance(holder, a) == Amount(200) &&
+                        sim.balance(thief, a) == Amount(0) && q.closing->left == Amount(200) && sim.mainBalance(vault) == Amount(200),
+                    "in the window's last block everyone is paid the full value");
+            refused(sim, claim(2, holder), "already claimed", "a paid note");
+            // Late: note 3's seal is still good; it is paid 100 blocks after it is opened.
+            require(sim.applyCash(claim(3, holder), error), "a late claim: " + error);
+            block(sim, 99);
+            block(sim);
+            require(q.closing->paid == 2, "not paid before 100 blocks");
+            block(sim);
+            require(q.closing->paid == 3 && sim.balance(holder, a) == Amount(300) && q.closing->left == Amount(100), "then at the same rate");
+            const Amount fed0 = sim.mainBalance(fed);
+            while (sim.height_ + 1 < start + 700) block(sim, std::min<std::uint64_t>(50, start + 700 - sim.height_ - 1));
+            require(!q.closing->done, "the late window's last block still takes claims");
+            block(sim);
+            block(sim);
+            require(q.closing->done && q.closing->left == Amount(0) && sim.mainBalance(vault) == Amount(0) &&
+                        sim.mainBalance(fed) == *fed0.add(Amount(100)) && q.lots_head == q.lots_tail,
+                    "after it the rest goes to the Fed fund");
+            refused(sim, claim(4, holder), "have ended", "a claim after the end");
+            require(!seal(sim, {claim(4, holder)}), "no seals after the end either: " + error);
+        });
+        scenario("claims share a loss", [&](Engine& sim) {
+            fill(sim, 300, 2);  // two forged notes were redeemed before the freeze
+            CashKindState& k = sim.cash_kinds_.at(cid);
+            k.frozen = true;
+            close(sim);
+            const std::uint64_t start = sim.height_ + 1;
+            require(seal(sim, {claim(0, holder), claim(1, holder), claim(2, holder), claim(3, thief), claim(4, holder)}), "seals: " + error);
+            block(sim);
+            for (std::uint32_t i = 0; i < 4; ++i) require(sim.applyCash(claim(i, i == 3 ? thief : holder), error), "claim: " + error);
+            while (sim.height_ + 1 < start + 200) block(sim, std::min<std::uint64_t>(50, start + 200 - sim.height_ - 1));
+            block(sim);
+            require(k.closing->rated && k.closing->rate == Amount(75) && k.closing->paid == 4 && sim.balance(holder, a) == Amount(225) &&
+                        sim.balance(thief, a) == Amount(75) && k.closing->left == Amount(0),
+                    "300 units for four notes: 75 each");
+            refused(sim, claim(4, holder), "nothing is left", "a late claim on an empty vault");
+        });
+        scenario("claim limits", [&](Engine& sim) {
+            fill(sim, 500, 0);
+            CashKindState& k = sim.cash_kinds_.at(cid);
+            k.frozen = true;
+            close(sim);
+            for (std::uint8_t i = 0; i < kMaxCashSealTxPerBlock; ++i) {
+                CashTx c = claim(1, holder);
+                c.salt[1] = i;
+                require(seal(sim, {c}), "a seal fits: " + error);
+            }
+            require(!seal(sim, {claim(0, holder)}) && error.find("most sealed claims") != std::string::npos, "not nine: " + error);
+            block(sim);
+            CashTx c = claim(1, holder);
+            require(seal(sim, {c}) && sim.cash_seals_ == kMaxCashSealTxPerBlock, "a seal already there is skipped, not refused: " + error);
+            sim.cash_block_.claims = kMaxCashClaimsPerBlock;
+            refused(sim, c, "most claims", "a full block");
+            k.closing->late_end += 10000;
+            block(sim, 999);
+            const bool good = sim.checkCashClaim(c, nullptr, error);
+            require(good, "a seal of 1,000 blocks ago is good: " + error);
+            block(sim);
+            refused(sim, c, "not sealed", "a seal older than that is not");
+            std::size_t rows = 0;
+            sim.ledger_.state().scanPrefix(state::Table::CashClaims, {}, [&](const Bytes&, const Bytes&) { return ++rows > 0; });
+            require(rows == 0, "old seals are forgotten: " + std::to_string(rows) + " rows");
         });
         scenario("buys", [&](Engine& sim) {
             CashTx t = buy(sim, ops, vid, 1);
@@ -4175,11 +4362,11 @@ void cashTests(const std::string& vectors) {
     require(!vote(series(0, CashRole::Value, {1000})) && error.find("count from 1") != std::string::npos, "series 0 refused: " + error);
     require(!vote(series(1, CashRole::Value, {1000, 1000})) && error.find("increasing") != std::string::npos, "denominations increase: " + error);
     require(!vote(series(1, CashRole::Value, {})) && error.find("1 to 8") != std::string::npos, "a series has a denomination: " + error);
-    require(vote(series(1, CashRole::Value, {1000, 10000})), "open value series 1: " + error);
+    require(vote(series(1, CashRole::Value, {100, 1000, 10000})), "open value series 1: " + error);
     for (int i = 0; i < 6 && e->cashSeries().empty(); ++i) mineDecided(*e, miners);
     require(vote(series(2, CashRole::Stamp, {10})), "open stamp series 2: " + error);
     for (int i = 0; i < 6 && e->cashSeries().size() < 2; ++i) mineDecided(*e, miners);
-    require(e->cashSeries().size() == 2 && e->cashKinds().size() == 3, "two series, three kinds");
+    require(e->cashSeries().size() == 2 && e->cashKinds().size() == 4, "two series, four kinds");
     mineDecided(*e, miners);  // a vote takes effect after its block is sealed: the next header commits it
     require(e->blocks().back().header.privacy_root == e->cashRoot() && e->cashRoot() != Hash256{}, "privacy_root commits to the cash state");
 
@@ -4321,6 +4508,69 @@ void cashTests(const std::string& vectors) {
     require(!e->submitCash(buy(O, e->nonce(O.address) + 1, 1, 1000, {values[0]}), {}, error) && error == "the kind is frozen",
             "a frozen kind takes no buy: " + error);
 
+    // Closed by vote after the notice; then a holder claims note 2 (notes 0 and 1 are spent).
+    GovernanceProposal shut;
+    shut.kind = GovernanceKind::CashClose;
+    shut.cash_kind_series = 2;
+    shut.cash_kind_denomination = 10;
+    shut.cash_claim_blocks = 100;
+    shut.cash_late_blocks = 100;
+    shut.evidence = freeze.evidence;
+    require(!vote(shut) && error.find("only a frozen") != std::string::npos, "an open kind is not closed: " + error);
+    shut.cash_kind_series = 1;
+    shut.cash_kind_denomination = 1000;
+    shut.cash_claim_blocks = 99;
+    require(!vote(shut) && error.find("claim window") != std::string::npos, "the window has a floor: " + error);
+    shut.cash_claim_blocks = 100;
+    require(vote(shut), "close vote: " + error);
+    for (int i = 0; i < 8 && !e->cashKinds().at({1, 1000}).closing; ++i) mineDecided(*e, miners);
+    require(e->cashKinds().at({1, 1000}).closing.has_value(), "the kind is closed");
+    CashTx open;
+    open.network_id = policy.network_id;
+    open.kind = CashTxKind::Claim;
+    open.series = 1;
+    open.denomination = 1000;
+    open.note_key = {3, 21, 22, 23};
+    open.note_randomness = {103, 31, 32, 33};
+    open.leaf = 2;
+    open.payee = D.address;
+    {
+        CashTx t;
+        t.network_id = policy.network_id;
+        t.kind = CashTxKind::Seal;
+        t.buyer = O.address;
+        t.seals = {cashClaimSeal(open)};
+        t.fee_asset = a;
+        t.fee = Amount(1);
+        t.nonce = e->nonce(O.address) + 1;
+        t.signature = sign(O, cashSigningPayload(t));
+        CashTx bad = t;
+        bad.seals[0][0] ^= 1;
+        require(!e->submitCash(bad, {}, error), "a seal is signed: " + error);
+        require(!e->submitCash(open, {}, error) && error.find("not sealed") != std::string::npos, "a claim waits for its seal: " + error);
+        require(e->submitCash(t, {}, error), "seal: " + error);
+        for (const CashTx& x : {t, open}) {
+            CashTx back;
+            const bool read = decode(encode(x), back, policy.limits, error);
+            require(read && back == x, "seals and claims are encoded: " + error);
+        }
+        mineDecided(*e, miners);
+        require(e->blocks().back().cash.size() == 1, "the seal is in a block");
+        require(e->submitCash(open, {}, error) && !e->submitCash(open, {}, error) && error == "already waiting", "claim: " + error);
+        mineDecided(*e, miners);
+        require(e->blocks().back().cash.size() == 1 && e->cashClaim({1, 1000}, 2)->payee == D.address, "the claim is on the chain");
+        require(e->blocks().back().header.privacy_root == e->cashRoot(), "privacy_root covers claims");
+        Block full = e->blocks().back(), read;  // the most cash a block may hold is read back; one more is not
+        full.cash.assign(kMaxCashTxPerBlock, t);
+        require(decode(encode(full), read, policy.limits, error) && read.cash.size() == kMaxCashTxPerBlock, "a block full of claims: " + error);
+        full.cash.push_back(t);
+        require(!decode(encode(full), read, policy.limits, error), "one more is refused");
+        consensus::Value v, v2;
+        v.kind = consensus::Value::Kind::Prime;
+        v.contents.cash.assign(kMaxCashTxPerBlock, t);
+        require(consensus::decode(consensus::encode(v), v2, policy.limits, error) && v2.contents.cash.size() == kMaxCashTxPerBlock, "a value full of claims: " + error);
+    }
+
     // Reopen from the store: the same cash state, with no proof needed for the replay.
     const auto kinds = e->cashKinds();
     const Hash256 root = e->cashRoot();
@@ -4331,6 +4581,11 @@ void cashTests(const std::string& vectors) {
     require(again->height() == height && again->cashKinds() == kinds && again->cashRoot() == root &&
                 again->cashLeaves({1, 1000}, 0, 100).size() == 4,
             "the cash state survives a reopen");
+    const Amount had = again->balance(D.address, a);
+    while (again->height() < again->cashKinds().at({1, 1000}).closing->claim_end) mineDecided(*again, miners);
+    mineDecided(*again, miners);
+    require(again->cashKinds().at({1, 1000}).closing->paid == 1 && again->balance(D.address, a) == *had.add(Amount(1000)),
+            "the claim is paid at full value after the reopen");
     std::cout << "cash: series by vote, bank buys, a refresh and a redemption with real proofs, a copied proof, slots, speed limit, both freezes, full tree, reopen ok\n";
 }
 

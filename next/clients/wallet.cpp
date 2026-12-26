@@ -120,6 +120,8 @@ int usage() {
                  "  cash-give ... --amount D [--with-stamp]   hand over a note as a text (offline payment)\n"
                  "  cash-take ... --note TEXT [--stamp-note TEXT]   make a note you were handed your own\n"
                  "  cash-redeem ... --amount D [--count N] [--to ADDR]   turn notes back into primes\n"
+                 "  cash-claim ... [--to ADDR] [--note TEXT] [--text]   claim your notes of a kind closed for good\n"
+                 "  cash-seal ... --claims TEXT   send someone else's sealed claims for them (you pay the fee)\n"
                  "  puzzle-solve --network ID --connect HOST:PORT[,HOST:PORT] [--query PATH] --key FILE --puzzle ID --answer X\n"
                  "                                        commit to x (with the puzzle's deposit), then reveal it;\n"
                  "                                        the earliest commit with a valid reveal wins [--yes]\n"
@@ -3674,6 +3676,18 @@ int cashList() {
         if (sending) std::cout << ", " << sending << " being spent";
         if (given) std::cout << ", " << given << " handed over";
         std::cout << (k.info.frozen ? "; FROZEN: cannot move" : "") << "; " << k.info.leaves << " ever made\n";
+        if (!k.info.frozen) continue;
+        wire::CashRequest q;
+        q.what = wire::CashQuery::Claim;
+        q.series = id.first;
+        q.denomination = id.second;
+        const auto p = c.conn.cashPage(q, 15, error);
+        if (!p || !p->claim.closed) continue;  // an older validator does not know the question
+        const auto& cl = p->claim;
+        std::cout << "  CLOSED for good: " << cl.claims << " claimed; ";
+        if (cl.done) std::cout << "all paid out, each note got " << primeText(cl.rate) << " P\n";
+        else if (cl.rated) std::cout << "each note gets " << primeText(cl.rate) << " P; late claims until block " << cl.late_end << "\n";
+        else std::cout << "claim with cash-claim until block " << cl.claim_end << " (now " << p->height << ")\n";
     }
     std::cout << "cash: " << primeText(total) << " P\n";
     return 0;
@@ -3865,6 +3879,204 @@ int cashTake() {
     return rc;
 }
 
+// ---- claims on a closed kind (docs/monetary-layer.md, "Claims on a closed kind")
+
+// Sends sealed claims, ours or someone else's, from this key's address, and waits until they are in a block.
+int sendSeals(Cash& c, const std::string& what, const std::vector<Hash256>& seals) {
+    std::string error;
+    auto fail = [&](int rc) { std::cerr << what << ": " << error << "\n"; return rc; };
+    Amount fee;
+    if (!feeArg(fee, error)) return fail(64);
+    for (std::size_t from = 0; from < seals.size(); from += kMaxCashSealsPerTx) {
+        const auto a = spendableAccount(c.conn, c.me, error);
+        if (!a) return fail(2);
+        CashSubmission s;
+        CashTx& t = s.tx;
+        t.network_id = opt("network");
+        t.kind = CashTxKind::Seal;
+        t.buyer = c.me;
+        t.seals.assign(seals.begin() + from, seals.begin() + std::min(seals.size(), from + kMaxCashSealsPerTx));
+        t.fee = fee;
+        t.nonce = freeNonces(*a, readSentLog(), 1).at(0);
+        std::vector<NoteMoney> none;
+        if (!planMoney(*a, Amount{}, fee, none, t.fee_asset, error)) return fail(1);
+        if (!a->key_registered) t.public_key = c.key.public_key;
+        const auto sig = signWithKey(c.key.secret_key, cashSigningPayload(t), error);
+        if (!sig) return fail(1);
+        t.signature = *sig;
+        const std::string hash = hex(cashTxId(t));
+        if (!appendSentLog("tx " + hash + " " + std::to_string(t.nonce) + " " + std::to_string(std::time(nullptr)) + " cash-seal 0 " +
+                               t.fee_asset.get_str() + "\n" + spendLine(hash, c.me, t.nonce, coinsOf({}, t.fee_asset, fee)), error))
+            return fail(1);
+        const auto res = c.conn.submit(s, 15, error);
+        if (!res) { error += " (kept as pending)"; return fail(1); }
+        if (res->code != wire::ResultCode::Accepted) {
+            std::string ignored;
+            appendSentLog("forget " + hash + "\n", ignored);
+            error = std::string(resultName(res->code)) + ": " + res->reason;
+            return fail(1);
+        }
+        const double until = seconds() + static_cast<double>(number("wait", 900));
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            const auto now = c.conn.account(c.me, 15, error);
+            if (!now) return fail(2);
+            if (now->nonce >= t.nonce) break;
+            if (seconds() > until) { error = "sent, not in a block yet; run the same command again"; return fail(1); }
+        }
+    }
+    return 0;
+}
+
+// For someone who holds cash but no primes: a bank, or anyone, sends their sealed claims and pays the fee.
+int cashSeal() {
+    std::string error;
+    Cash c;
+    cw::SealText s;
+    if (!cw::decodeSeals(opt("claims"), s, error) || !c.start(false, error)) { std::cerr << "cash-seal: " << error << "\n"; return 1; }
+    if (s.network != c.network) { std::cerr << "cash-seal: the claims are for another network\n"; return 1; }
+    std::cout << "cash-seal: " << s.seals.size() << " sealed claim(s); you pay the fee, and nothing in them can pay you\n";
+    if (!confirm("cash-seal")) return 1;
+    const int rc = sendSeals(c, "cash-seal", s.seals);
+    if (rc == 0) std::cout << "sealed: the holder now runs cash-claim again, within " << kCashSealBlocks << " blocks\n";
+    return rc;
+}
+
+int cashClaim() {
+    std::string error;
+    Cash c;
+    if (!c.start(true, error) || !c.loadOwn(error)) { std::cerr << "cash-claim: " << error << "\n"; return 2; }
+    auto fail = [&](int rc) { std::cerr << "cash-claim: " << error << "\n"; return rc; };
+    const Address to = opt("to").empty() ? c.me : opt("to");
+    if (!isUserAddress(to)) { error = "--to must be a pchy2_ or pcpq1_ address"; return fail(64); }
+    auto ask = [&](const cw::Kind& id, std::uint64_t leaf) {
+        wire::CashRequest q;
+        q.what = wire::CashQuery::Claim;
+        q.series = id.first;
+        q.denomination = id.second;
+        q.from = leaf;
+        const auto p = c.conn.cashPage(q, 15, error);
+        return p ? std::optional<wire::CashClaimInfo>(p->claim) : std::nullopt;
+    };
+    std::vector<CashTx> mine;
+    auto add = [&](const cw::Kind& id, const cw::Secret& secret, std::uint64_t leaf) {
+        CashTx t;
+        t.network_id = opt("network");
+        t.kind = CashTxKind::Claim;
+        t.series = id.first;
+        t.denomination = id.second;
+        t.note_key = secret.key;
+        t.note_randomness = secret.randomness;
+        t.leaf = leaf;
+        t.payee = to;
+        t.salt = cw::claimSalt(c.seed, secret, to);
+        mine.push_back(std::move(t));
+    };
+    if (!opt("note").empty()) {  // a note handed over offline and never taken
+        cw::NoteText n;
+        if (!cw::decodeNote(opt("note"), n, error)) return fail(1);
+        const auto k = c.kinds.find(n.kind);
+        if (n.network != c.network || k == c.kinds.end()) { error = "the note is of another network"; return fail(1); }
+        const auto info = ask(n.kind, 0);
+        if (!info) return fail(2);
+        if (!info->closed) { error = "notes of " + kindText(n.kind) + " are not closed: use cash-take"; return fail(1); }
+        const auto& l = k->second.leaves;
+        const auto it = std::find(l.begin(), l.end(), cw::commitmentOf(n.secret, n.kind, c.network));
+        if (it == l.end()) { error = "the note is not on the chain: it is worth nothing"; return fail(1); }
+        add(n.kind, n.secret, static_cast<std::uint64_t>(it - l.begin()));
+    } else {
+        for (auto& [id, k] : c.kinds) {
+            if (!k.info.frozen || k.own.empty()) continue;
+            const auto info = ask(id, 0);
+            if (!info) return fail(2);
+            if (!info->closed) { std::cout << "notes of " << kindText(id) << " are frozen, not closed: nothing to claim yet\n"; continue; }
+            std::uint64_t given = 0;
+            for (const auto& o : k.own) {
+                const auto u = c.record.uses.find({id, o.index});
+                if (u != c.record.uses.end() && u->second.state == cw::Record::State::Spent) continue;
+                if (u != c.record.uses.end() && u->second.state == cw::Record::State::Given) { ++given; continue; }
+                add(id, cw::noteSecret(c.seed, id, o.index), o.leaf);
+            }
+            // Not asked which of them were taken since: that would tell the validator they came from here.
+            if (given) std::cout << "you handed over " << given << " of " << kindText(id)
+                                 << "; those not taken since belong to their receivers, who claim them with --note TEXT\n";
+        }
+    }
+    // How each stands on the chain.
+    struct Count { std::uint64_t todo{0}, waiting{0}, paid{0}, other{0}, spent{0}; } n;
+    std::vector<CashTx> todo;
+    for (const auto& t : mine) {
+        const cw::Kind id{t.series, t.denomination};
+        bool spent = false;
+        if (!c.nullifierSpent(cw::nullifierOf({t.note_key, t.note_randomness}, id, c.network), spent, error)) return fail(2);
+        if (spent) { ++n.spent; continue; }
+        const auto info = ask(id, t.leaf);
+        if (!info) return fail(2);
+        if (info->claimed && info->payee == to) ++(info->settled ? n.paid : n.waiting);
+        else if (info->settled) ++n.other;
+        else { todo.push_back(t); ++n.todo; }
+    }
+    if (n.paid) std::cout << n.paid << " claim(s) already paid to " << to << "\n";
+    if (n.waiting) std::cout << n.waiting << " claim(s) on the chain, waiting to be paid to " << to << "\n";
+    if (n.other) std::cout << n.other << " note(s) were claimed and paid to someone else\n";
+    if (n.spent) std::cout << n.spent << " note(s) were spent already\n";
+    if (todo.empty()) { std::cout << "cash-claim: nothing more to claim\n"; return 0; }
+    std::cout << "cash-claim: " << todo.size() << " note(s), to be paid to " << to
+              << "\na claim shows everyone which notes were yours, and this address\n";
+    if (!confirm("cash-claim")) return 1;
+    // Opens every claim that is sealed; the others are returned.
+    auto open = [&](std::vector<CashTx> list, bool& ok) {
+        std::vector<CashTx> unsealed;
+        const double until = seconds() + 120;
+        for (const auto& t : list) {
+            CashSubmission s;
+            s.tx = t;
+            std::optional<wire::SubmissionResult> r;
+            for (;;) {
+                r = c.conn.submit(s, 30, error);
+                if (!r || r->code != wire::ResultCode::Busy || seconds() > until) break;
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+            }
+            if (!r) { ok = false; return unsealed; }
+            if (r->code == wire::ResultCode::Accepted || r->reason.find("already waiting") != std::string::npos) continue;
+            if (r->reason.find("the claim is not sealed") != std::string::npos) { unsealed.push_back(t); continue; }
+            error = std::string(resultName(r->code)) + ": " + r->reason;
+            ok = false;
+            return unsealed;
+        }
+        return unsealed;
+    };
+    bool ok = true;
+    auto left = open(todo, ok);
+    if (!ok) return fail(1);
+    if (!left.empty()) {
+        std::vector<Hash256> seals;
+        for (const auto& t : left) seals.push_back(cashClaimSeal(t));
+        if (flag("text")) {
+            std::cerr << "give this to your bank, or to anyone with primes: they run cash-seal --claims TEXT, then you run this command again\n";
+            for (std::size_t from = 0; from < seals.size(); from += kMaxCashSealsPerTx)
+                std::cout << cw::encodeSeals({c.network, {seals.begin() + from, seals.begin() + std::min(seals.size(), from + kMaxCashSealsPerTx)}}) << "\n";
+            return 0;
+        }
+        if (const int rc = sendSeals(c, "cash-claim", seals); rc != 0) return rc;
+        left = open(left, ok);
+        if (!ok) return fail(1);
+        if (!left.empty()) { error = "a sealed claim is not on the chain; run the same command again"; return fail(1); }
+    }
+    const double until = seconds() + static_cast<double>(number("wait", 900));
+    for (const auto& t : todo)
+        for (;;) {
+            const auto info = ask({t.series, t.denomination}, t.leaf);
+            if (!info) return fail(2);
+            if (info->claimed && info->payee == to) break;
+            if (info->claimed && info->settled) { error = "a note was claimed by someone else who had it, before you"; return fail(1); }
+            if (seconds() > until) { error = "sent, not in a block yet; run the same command again"; return fail(1); }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        }
+    std::cout << "claimed " << todo.size() << " note(s)\n";
+    return 0;
+}
+
 int cashRedeem() {
     std::string error;
     Cash c;
@@ -3900,7 +4112,7 @@ int main(int argc, char** argv) {
         const std::string name = a.substr(2);
         if (name == "plain" || name == "yes" || name == "execute" || name == "dry-run" || name == "new-batch" || name == "json" ||
             name == "all" || name == "recourse" || name == "account-lien" || name == "smallest" ||
-            name == "open" || name == "stamp" || name == "with-stamp" || name == "recover") {
+            name == "open" || name == "stamp" || name == "with-stamp" || name == "recover" || name == "text") {
             g[name] = "1";
             continue;
         }  // flags without a value
@@ -4002,6 +4214,8 @@ int main(int argc, char** argv) {
         if (command == "cash-give") return cashGive();
         if (command == "cash-take") return cashTake();
         if (command == "cash-redeem") return cashRedeem();
+        if (command == "cash-claim") return cashClaim();
+        if (command == "cash-seal") return cashSeal();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
         return 2;

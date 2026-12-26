@@ -295,8 +295,9 @@ struct PuzzlePage {
 //   Kinds     - the kinds after (series, denomination) (zero: from the first), with their recent roots;
 //   Leaves    - the leaves of one kind from index `from` (a wallet asks range after range; it never asks
 //               for the path of its own note);
-//   Nullifier - whether a nullifier is recorded.
-enum class CashQuery : std::uint8_t { Kinds = 1, Leaves = 2, Nullifier = 3 };
+//   Nullifier - whether a nullifier is recorded;
+//   Claim     - whether the kind is closed, how far its claims are, and the claim on the note at place `from`.
+enum class CashQuery : std::uint8_t { Kinds = 1, Leaves = 2, Nullifier = 3, Claim = 4 };
 struct CashRequest {
     CashQuery what{CashQuery::Kinds};
     std::uint32_t series{0}, denomination{0};
@@ -313,6 +314,15 @@ struct CashKindInfo {
     std::vector<CashDigest> roots;     // the recent roots, oldest first
     bool operator==(const CashKindInfo&) const = default;
 };
+struct CashClaimInfo {
+    bool closed{false};
+    std::uint64_t claim_end{0}, late_end{0}, claims{0}, paid{0};  // blocks; notes claimed and settled
+    bool rated{false}, done{false};
+    Amount rate, left;                 // per note; not paid out yet (both once rated)
+    bool claimed{false}, settled{false};  // the note asked about
+    Address payee;
+    bool operator==(const CashClaimInfo&) const = default;
+};
 struct CashPage {
     std::uint64_t height{0};
     Hash256 tip{};
@@ -321,6 +331,7 @@ struct CashPage {
     std::vector<CashDigest> leaves;    // Leaves
     bool spent{false};                 // Nullifier
     bool more{false};                  // Kinds, Leaves: another page follows
+    CashClaimInfo claim;               // Claim (encoded only then)
     bool operator==(const CashPage&) const = default;
 };
 

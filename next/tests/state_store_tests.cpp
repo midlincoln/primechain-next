@@ -146,20 +146,22 @@ void viewTests() {
         m.commit();
         compare(m, v, rng, "after growth");
         // Uncommitted changes are lost on reopen; committed ones are kept.
-        v.put(Table::Meta, {1, 2, 3}, {4});
+        const Bytes mine(40, 200), other(40, 201);  // longer than any random key
+        require(!v.get(Table::Meta, mine), "the key used below is free");
+        v.put(Table::Meta, mine, {4});
         StateView copy = v;  // an independent copy in memory
-        require(copy.owns() && copy.get(Table::Meta, {1, 2, 3}).has_value(), "the copy has the view's pending changes");
+        require(copy.owns() && copy.get(Table::Meta, mine).has_value(), "the copy has the view's pending changes");
         Model with_pending = m;  // the model plus the view's pending write
-        with_pending.put(Table::Meta, {1, 2, 3}, {4});
+        with_pending.put(Table::Meta, mine, {4});
         compare(with_pending, StateView(copy), rng, "copy of an LMDB view");  // committed and pending
-        copy.put(Table::Meta, {7}, {7});
+        copy.put(Table::Meta, other, {7});
         copy.commit();
-        require(copy.get(Table::Meta, {7}).has_value() && !v.get(Table::Meta, {7}), "the copy's commit stays in the copy");
+        require(copy.get(Table::Meta, other).has_value() && !v.get(Table::Meta, other), "the copy's commit stays in the copy");
         lmdb.reset();
         auto reopened = openLmdb(dir, 1 << 20, error);
         require(reopened != nullptr, "reopen: " + error);
         StateView r(reopened);
-        require(!r.get(Table::Meta, {1, 2, 3}) && !r.get(Table::Meta, {7}), "uncommitted changes are not on disk");
+        require(!r.get(Table::Meta, mine) && !r.get(Table::Meta, other), "uncommitted changes are not on disk");
         m.layers[0] = m.committed;
         compare(m, r, rng, "reopened");
     }

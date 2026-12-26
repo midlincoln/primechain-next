@@ -520,11 +520,11 @@ void Engine::rebuildWaiting() {
               return cost && canPay(z.solver, z.deposit_asset, *cost);
           });
     sweep(pending_cash_, kWaitCash, drops_.cash,  // cash step 3: spends have no sender; they stay while they still apply
-          [](const CashTx& c) { return c.kind == CashTxKind::Buy ? c.buyer : std::string("(cash spends)"); },
+          [](const CashTx& c) { return cashSigned(c.kind) ? c.buyer : std::string(cashHasProof(c.kind) ? "(cash spends)" : "(cash claims)"); },
           [&](const CashTx& c) {
               std::string ignored;
-              if (c.kind == CashTxKind::Buy) return c.nonce > nonce(c.buyer) && canPay(c.buyer, c.fee_asset, c.fee);
-              return checkCashSpendState(c, ignored);
+              if (cashSigned(c.kind)) return c.nonce > nonce(c.buyer) && canPay(c.buyer, c.fee_asset, c.fee);
+              return c.kind == CashTxKind::Claim ? checkCashClaim(c, nullptr, ignored) : checkCashSpendState(c, ignored);
           });
     waiting_since_ = std::move(since);
     waiting_by_ = std::move(by);
@@ -765,8 +765,9 @@ void Engine::activateScheduled(std::uint64_t height) {
             if (it != puzzles_.end() &&
                 (it->second.status == Puzzle::Status::Open || it->second.status == Puzzle::Status::Opening))
                 it->second.status = Puzzle::Status::Closing;
-        } else if (p.kind == GovernanceKind::CashSeriesOpen || p.kind == GovernanceKind::CashFreeze) {  // cash step 3
-            activateCashProposal(p);
+        } else if (p.kind == GovernanceKind::CashSeriesOpen || p.kind == GovernanceKind::CashFreeze ||
+                   p.kind == GovernanceKind::CashClose) {  // cash step 3
+            activateCashProposal(p, height);
         } else if (p.kind == GovernanceKind::ValidatorRemove && validators_.size() > 1) {
             const auto before = validators_.size();
             std::erase_if(validators_, [&](const ValidatorRecord& x) { return sha3(x.consensus_key) == p.remove_key_hash; });
@@ -904,7 +905,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
         if (contents.transfers.size() > max_items || contents.governance.size() > max_items ||
             contents.ring_commits.size() > max_items || contents.ring_payees.size() > max_items ||
             contents.notes.size() > max_items || contents.banks.size() > max_items || contents.puzzles.size() > max_items ||
-            contents.cash.size() > kMaxCashLeavesPerBlock + kCashSpendsPerBlock) {
+            contents.cash.size() > kMaxCashTxPerBlock) {
             error = "block holds more items than parameter 8 allows";
             return std::nullopt;
         }
@@ -1064,8 +1065,8 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
     for (const auto& c : contents.cash) {
         std::string reason;
         if (!strict) {
-            if (included_cash_.size() >= kMaxCashLeavesPerBlock + kCashSpendsPerBlock) break;
-            const auto proof = c.kind == CashTxKind::Buy ? std::optional<Bytes>(Bytes{}) : cashProof(c.proof_hash);
+            if (included_cash_.size() >= kMaxCashTxPerBlock) break;
+            const auto proof = cashHasProof(c.kind) ? cashProof(c.proof_hash) : std::optional<Bytes>(Bytes{});
             if (!proof) continue;  // never build a block around a spend whose proof is not here
             const std::size_t size = encode(c).size() + proof->size() + 16;
             if (value_bytes + size > value_limit) break;
@@ -1628,6 +1629,8 @@ bool Engine::decodeState(const Bytes& data, std::string& error) {
     puzzles_.clear();
     cash_series_.clear();
     cash_kinds_.clear();
+    cash_seals_ = 0;
+    cash_seals_chain_ = {};
     finance_root_cache_.reset();
     for (std::uint8_t last = 0; !r.done();) {  // M2/M3: optional sections in tag order
         std::uint8_t tag = 0;
@@ -2033,7 +2036,7 @@ std::optional<Engine::PrimeContents> Engine::buildPrimeContents(const PrimeSubmi
         out.puzzles = block->puzzles;
         out.cash = block->cash;
         for (const auto& c : block->cash)  // the sidecar: every spend's proof, in order
-            if (c.kind != CashTxKind::Buy) {
+            if (cashHasProof(c.kind)) {
                 const auto proof = sim.cashProof(c.proof_hash);
                 if (!proof) { error = "a cash spend's proof is missing"; return false; }
                 out.cash_proofs.push_back(*proof);

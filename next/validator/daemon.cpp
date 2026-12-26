@@ -2010,6 +2010,17 @@ wire::CashPage Daemon::cashOf(const wire::CashRequest& q) const {
         p.leaves = e.cashLeaves({q.series, q.denomination}, q.from, wire::kCashPageLeaves);
         const auto k = e.cashKinds().find({q.series, q.denomination});
         p.more = k != e.cashKinds().end() && q.from + p.leaves.size() < k->second.tree.size;
+    } else if (q.what == wire::CashQuery::Claim) {
+        const auto k = e.cashKinds().find({q.series, q.denomination});
+        if (k != e.cashKinds().end() && k->second.closing) {
+            const auto& c = *k->second.closing;
+            p.claim = {true, c.claim_end, c.late_end, c.claims, c.paid, c.rated, c.done, c.rate, c.left, false, false, {}};
+            if (const auto held = e.cashClaim(k->first, q.from)) {
+                p.claim.claimed = true;
+                p.claim.settled = held->paid;
+                p.claim.payee = held->payee;
+            }
+        }
     } else {
         p.spent = e.cashNullifierSpent(q.nullifier);
     }
@@ -2319,9 +2330,11 @@ bool Daemon::stale(const consensus::Message& m, const std::string& error) const 
             else if constexpr (std::is_same_v<T, PuzzleTx>)
                 return x.kind == PuzzleKind::Commit && x.nonce <= e.nonce(x.solver);
             else if constexpr (std::is_same_v<T, CashSubmission>) {
-                if (x.tx.kind == CashTxKind::Buy && x.tx.nonce <= e.nonce(x.tx.buyer)) return true;
+                if (cashSigned(x.tx.kind) && x.tx.nonce <= e.nonce(x.tx.buyer)) return true;
                 // The chain moved on, or the same spend came before: an honest wallet meets these.
-                for (const char* why : {"the kind is frozen", "among the last 100", "a note already spent", "already waiting", "the bank is not active"})
+                for (const char* why : {"the kind is frozen", "among the last 100", "a note already spent", "already waiting", "the bank is not active",
+                                        "the claim is not sealed", "after its seal", "already claimed", "nothing is left", "claims on this kind",
+                                        "no cash kind takes claims", "the kind is not closed"})
                     if (error.find(why) != std::string::npos) return true;
                 return false;
             }

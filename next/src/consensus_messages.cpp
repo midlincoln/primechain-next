@@ -283,7 +283,7 @@ bool decode(const Bytes& data, Value& out, const Limits& limits, std::string& er
             std::uint8_t marker = 0;
             r.u8(marker);
             if (!list(out.contents.cash, "cash transaction") || out.contents.cash.empty() ||
-                out.contents.cash.size() > kMaxCashLeavesPerBlock + kCashSpendsPerBlock)
+                out.contents.cash.size() > kMaxCashTxPerBlock)
                 return fail("bad cash list");
         }
     } else {

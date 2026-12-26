@@ -52,6 +52,17 @@ struct NoteText {
 std::string encodeNote(const NoteText& n);
 bool decodeNote(const std::string& text, NoteText& out, std::string& error);
 
+// "pccashseal1-HEX": sealed claims on notes of closed kinds; nothing secret in it. Anyone may send them.
+struct SealText {
+    Felt network{0};
+    std::vector<Hash256> seals;
+    bool operator==(const SealText&) const = default;
+};
+std::string encodeSeals(const SealText& s);
+bool decodeSeals(const std::string& text, SealText& out, std::string& error);
+// The salt of the claim on a note: from the note's secret and the payee, so that a repeated command makes the same seal.
+Hash256 claimSalt(const Hash256& wallet_seed, const Secret& note, const Address& payee);
+
 // ---------------------------------------------------------------- the wallet's record
 // Beside the key file, mode 0600, one line per event; no secrets in it. Locked while a command runs, so two
 // commands never pick the same note. The chain and the key can rebuild it (`cash --recover`).

@@ -30,8 +30,9 @@ enum class Table : std::uint8_t {
     CashLeaves = 9,      // cash step 3: kind (series, denomination; 4 + 4 bytes) + index -> note commitment (32 bytes)
     CashNullifiers = 10, // nullifier (32 bytes) -> kind + height
     CashLots = 11,       // kind + sequence -> one lot of a vault (asset, amount), oldest first
+    CashClaims = 12,     // cash claims: seals, claims by note, by nullifier and in the order they are paid (engine_cash.cpp)
 };
-constexpr std::size_t kTables = 12;
+constexpr std::size_t kTables = 13;
 
 // Calls f(key, value) for each key >= from that starts with prefix, in increasing byte order, until f
 // returns false.
