@@ -6,7 +6,7 @@ proof. It refuses tampered proofs, and it refuses a proof forged for a note that
 tree; only the spend rules (part 1) catch that one, since its openings are all consistent.
 The C++ verifier (`next/src/stark_spend.cpp`, a library of its own, not yet linked into the
 validator) does the same: it accepts the honest proof in about 34 ms on val1 and passes the
-tests at the end of this file, except the bit flip at every byte, which is still to run.
+tests at the end of this file, the bit flip at every byte included (passed 2026-12-26).
 
 Validators will check every cash spend with a verifier of our own, written in C++ from this
 specification, and with Plonky3's verifier; both must accept (docs/monetary-layer.md, "Trust in
@@ -402,7 +402,10 @@ columns against it.
 3. Refused by ours, by Plonky3's and by the reference verifier: the forged proof (a note not in
    the tree), other public values, another label, and a flipped bit at many positions of the
    proof. In the end, a flipped bit at **every** byte of the proof (150,000 runs at about
-   25 ms each, about an hour, run off the validators).
+   25 ms each, about an hour, run off the validators). **Passed 2026-12-26** on the founder's PC (Core 2,
+   two processes, 42 minutes): bit i mod 8 of byte i, for all 151,757 bytes of `honest.proof`, each
+   refused by ours and by Plonky3's. `primechain-stark-tests every-byte DIR [processes] [from byte]`;
+   not in ctest.
 4. Malformed files: truncated, extra bytes, a field value ≥ p, a wrong count anywhere. The
    reader must refuse each without reading past the end.
 

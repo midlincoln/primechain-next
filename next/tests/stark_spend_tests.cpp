@@ -9,6 +9,8 @@
 #include <iterator>
 #include <random>
 #include <string>
+#include <sys/wait.h>
+#include <unistd.h>
 
 using namespace primechain_next::stark;
 
@@ -167,6 +169,60 @@ void both(const std::string& dir, unsigned flips) {
     bool disagreed = true, failed = true;
     check(verifySpendBoth(honest, pub, disagreed, failed).accepted && !disagreed && !failed, "the check a validator makes accepts the honest proof");
 }
+// Spec test 3, the last part: a flipped bit at every byte of the honest proof (bit i mod 8 at byte i), each
+// refused by ours and by Plonky3's. About 150,000 runs, hours on one core: run off the validators, never in
+// ctest. `jobs` processes take every jobs-th byte; `from` resumes at a byte. A refusal is the only right
+// answer: one acceptance by either is a fault, named with its byte, and the run goes on.
+int everyByte(const std::string& dir, unsigned jobs, std::size_t from) {
+    if (!havePlonky3()) { std::fprintf(stderr, "every-byte: this build has no Plonky3 verifier\n"); return 2; }
+    const auto honest = readFile(dir + "/honest.proof");
+    const auto pub = readPublic(dir + "/honest.public");
+    if (!verifySpend(honest, pub).accepted || !verifySpendPlonky3(honest, pub).accepted) {
+        std::fprintf(stderr, "every-byte: the honest proof is not accepted: wrong files?\n");
+        return 2;
+    }
+    const std::size_t n = honest.size();
+    std::printf("every-byte: %zu bytes from byte %zu, %u process(es); both verifiers on each\n", n - from, from, jobs);
+    std::fflush(stdout);
+    std::vector<pid_t> kids;
+    for (unsigned j = 0; j < jobs; ++j) {
+        const pid_t pid = ::fork();
+        if (pid < 0) { std::perror("fork"); return 2; }
+        if (pid > 0) { kids.push_back(pid); continue; }
+        const auto t0 = std::chrono::steady_clock::now();
+        std::size_t done = 0, bad = 0;
+        for (std::size_t i = from + j; i < n; i += jobs) {
+            auto p = honest;
+            p[i] ^= static_cast<std::uint8_t>(1u << (i % 8));
+            const bool ours = verifySpend(p, pub).accepted, theirs = verifySpendPlonky3(p, pub).accepted;
+            if (ours || theirs) {
+                ++bad;
+                std::printf("FAULT at byte %zu (bit %zu): accepted by %s\n", i, i % 8, ours && theirs ? "both" : ours ? "ours" : "Plonky3's");
+                std::fflush(stdout);
+            }
+            ++done;
+            if (j == 0 && done % 1000 == 0) {
+                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                const double left = s / static_cast<double>(done) * static_cast<double>((n - i) / jobs);
+                std::printf("  at byte %zu of %zu, %.0f min so far, about %.0f min left (to resume: from %zu)\n", i, n, s / 60, left / 60,
+                            i > jobs * 1000 ? i - jobs * 1000 : 0);
+                std::fflush(stdout);
+            }
+        }
+        std::printf("  process %u: %zu bytes, %zu accepted\n", j, done, bad);
+        std::fflush(stdout);
+        ::_exit(bad == 0 ? 0 : 1);
+    }
+    int failed = 0;
+    for (const pid_t pid : kids) {
+        int status = 0;
+        ::waitpid(pid, &status, 0);
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) ++failed;
+    }
+    std::printf(failed == 0 ? "every-byte: PASS, every flipped byte from %zu refused by both verifiers\n"
+                            : "every-byte: FAILED, see the FAULT lines above (from byte %zu)\n", from);
+    return failed == 0 ? 0 : 1;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -176,7 +232,9 @@ int main(int argc, char** argv) {
     else if (mode == "vectors") vectors(dir);
     else if (mode == "tamper") tampering(dir, argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 200);
     else if (mode == "both") both(dir, argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 400);
-    else { std::fprintf(stderr, "usage: %s unit|vectors|tamper|both [vector dir] [flips]\n", argv[0]); return 2; }
+    else if (mode == "every-byte") return everyByte(dir, argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 1,
+                                                    argc > 4 ? static_cast<std::size_t>(std::stoull(argv[4])) : 0);
+    else { std::fprintf(stderr, "usage: %s unit|vectors|tamper|both [vector dir] [flips] | every-byte DIR [processes] [from byte]\n", argv[0]); return 2; }
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

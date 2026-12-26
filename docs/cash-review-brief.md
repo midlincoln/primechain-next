@@ -107,10 +107,12 @@ not asking for a review of Plonky3 itself, only of how we use it.
   Fixed since: the comparison test that could pass with nothing compared, a cash series vote out of order,
   the Rust version (1.88), and the verifier counters, which now name their direction.
 
-- The every-byte flip test of the specification (a flipped bit at each byte of a proof, about an
-  hour) has not been run yet. Flips at many positions, about 600 damaged proofs, have been run.
+- The every-byte flip test of the specification passed on 2026-12-26: a flipped bit at each of the
+  151,757 bytes of a proof, every copy refused by both verifiers. It flips one bit per byte, not every
+  bit, and only in the honest proof.
 - The cash readers have not been fuzzed.
-- There is no formal proof of the circuit, and no review by anyone outside the project so far.
+- There is no formal proof of the circuit. One outside review so far (above), of tests, governance and
+  accounting, not of the proofs.
 
 ## What we can give a reviewer
 
