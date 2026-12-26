@@ -277,9 +277,86 @@ void Connection::close() {
     buffer_.clear();
 }
 
+bool Connection::openAny(const std::vector<Endpoint>& to, const std::string& bind_host, double timeout_s, std::string& error) {
+    if (to.empty()) { error = "no validator to connect to (--connect)"; return false; }
+    std::string first_error;
+    for (std::size_t i = 0; i < to.size(); ++i) {
+        if (open(to[i], bind_host, timeout_s, error)) {
+            endpoints_ = to;
+            current_ = i;
+            return true;
+        }
+        if (first_error.empty()) first_error = error;
+    }
+    endpoints_ = to;
+    error = to.size() == 1 ? first_error : first_error + " (and no other listed validator answered)";
+    return false;
+}
+
+bool Connection::reconnect(std::string& error) {
+    close();
+    if (endpoints_.empty()) endpoints_ = {endpoint_};
+    std::string first_error;
+    for (std::size_t i = 1; i <= endpoints_.size(); ++i) {
+        const std::size_t at = (current_ + i) % endpoints_.size();
+        const auto keep = endpoints_;
+        if (open(keep[at], bind_, open_timeout_, error)) {
+            endpoints_ = keep;
+            current_ = at;
+            return true;
+        }
+        endpoints_ = keep;
+        if (first_error.empty()) first_error = error;
+    }
+    error = first_error;
+    return false;
+}
+
+template <class Answer>
+std::optional<wire::Message> Connection::request(const wire::Message& message, Answer answer, double timeout_s, std::string& error,
+                                                 int* attempts) {
+    for (int attempt = 0; attempt < kTries; ++attempt) {
+        if (attempts) *attempts = attempt + 1;
+        if (attempt > 0) {
+            ++retries_;
+            if (!quiet) std::cerr << "(" << error << " from " << endpoint_.text() << "; asking again on a fresh connection)\n";
+            if (!reconnect(error)) continue;
+        } else if (fd_ < 0 && !reconnect(error)) {
+            continue;
+        }
+        if (!send(message, error)) continue;
+        stall_limit_ = stall_s;
+        const double until = seconds() + timeout_s;
+        wire::Message m;
+        bool busy = false;
+        while (receive(m, std::max(0.0, until - seconds()), error)) {
+            if (const auto* r = std::get_if<wire::SubmissionResult>(&m);
+                r && r->code == wire::ResultCode::Busy && r->submission == Hash256{}) {
+                busy = true;
+                error = "busy: " + r->reason;
+                break;
+            }
+            if (answer(m)) {
+                stall_limit_ = 0;
+                return m;
+            }
+        }
+        stall_limit_ = 0;
+        if (busy) ::usleep(1000 * 1000);
+        if (error.empty() || error == "timed out")
+            error = "no answer within " + std::to_string(static_cast<int>(timeout_s)) + " s";
+        close();  // the next attempt starts on a fresh connection
+    }
+    return std::nullopt;
+}
+
 bool Connection::open(const Endpoint& to, const std::string& bind_host, double timeout_s, std::string& error) {
     close();
     endpoint_ = to;
+    endpoints_ = {to};
+    current_ = 0;
+    bind_ = bind_host;
+    open_timeout_ = timeout_s;
     fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd_ < 0) { error = std::string("socket: ") + std::strerror(errno); return false; }
     if (!bind_host.empty()) {
@@ -332,6 +409,7 @@ bool Connection::send(const wire::Message& message, std::string& error) {
 
 bool Connection::receive(wire::Message& out, double timeout_s, std::string& error) {
     const double until = seconds() + timeout_s;
+    double last_data = seconds();
     for (;;) {
         if (buffer_.size() >= wire::kLengthBytes) {
             std::uint32_t length = 0;
@@ -353,8 +431,16 @@ bool Connection::receive(wire::Message& out, double timeout_s, std::string& erro
             }
         }
         if (fd_ < 0) { error = "not connected"; return false; }
-        const double left = until - seconds();
+        double left = until - seconds();
         if (left <= 0) { error = "timed out"; return false; }
+        if (stall_limit_ > 0) {
+            const double quiet_for = seconds() - last_data;
+            if (quiet_for >= stall_limit_) {
+                error = "stalled: no data for " + std::to_string(static_cast<int>(stall_limit_)) + " s";
+                return false;
+            }
+            left = std::min(left, stall_limit_ - quiet_for);
+        }
         pollfd p{fd_, POLLIN, 0};
         const int rc = ::poll(&p, 1, static_cast<int>(left * 1000) + 1);
         if (rc < 0 && errno == EINTR) continue;
@@ -368,84 +454,106 @@ bool Connection::receive(wire::Message& out, double timeout_s, std::string& erro
             return false;
         }
         buffer_.insert(buffer_.end(), chunk, chunk + n);
+        last_data = seconds();
     }
 }
 
+namespace {
+// A validator's refusal of a query (a SUBMISSION_RESULT with no submission hash) is the answer too.
+const wire::SubmissionResult* queryRefusal(const wire::Message& m) {
+    const auto* r = std::get_if<wire::SubmissionResult>(&m);
+    return r && r->submission == Hash256{} ? r : nullptr;
+}
+}  // namespace
+
 std::optional<wire::Status> Connection::status(double timeout_s, std::string& error) {
-    if (!send(wire::StatusRequest{}, error)) return std::nullopt;
-    const double until = seconds() + timeout_s;
-    wire::Message m;
-    while (receive(m, std::max(0.0, until - seconds()), error)) {
-        if (const auto* s = std::get_if<wire::Status>(&m)) return *s;
-        if (const auto* r = std::get_if<wire::SubmissionResult>(&m); r && r->submission == Hash256{}) {
-            error = std::string("the validator answered ") + resultName(r->code) + ": " + r->reason;
-            return std::nullopt;
-        }
+    const auto m = request(wire::StatusRequest{}, [](const wire::Message& x) {
+        return std::holds_alternative<wire::Status>(x) || queryRefusal(x) != nullptr;
+    }, timeout_s, error);
+    if (!m) return std::nullopt;
+    if (const auto* r = queryRefusal(*m)) {
+        error = std::string("the validator answered ") + resultName(r->code) + ": " + r->reason;
+        return std::nullopt;
     }
-    return std::nullopt;
+    return std::get<wire::Status>(*m);
 }
 
 std::optional<wire::SubmissionResult> Connection::submit(const wire::Message& submission, double timeout_s, std::string& error) {
     const Hash256 h = sha3(wire::encodeBody(submission));
-    if (!send(submission, error)) return std::nullopt;
-    const double until = seconds() + timeout_s;
-    wire::Message m;
-    while (receive(m, std::max(0.0, until - seconds()), error)) {
-        if (const auto* r = std::get_if<wire::SubmissionResult>(&m); r && (r->submission == h || r->submission == Hash256{})) return *r;
+    // A validator may forward a submission and wait for the answer: allow it longer than a query.
+    const double keep = stall_s;
+    stall_s = std::max(stall_s, 10.0);
+    int attempts = 0;
+    const auto m = request(submission, [&](const wire::Message& x) {
+        const auto* r = std::get_if<wire::SubmissionResult>(&x);
+        return r && (r->submission == h || r->submission == Hash256{});
+    }, timeout_s, error, &attempts);
+    stall_s = keep;
+    if (!m) return std::nullopt;
+    auto r = std::get<wire::SubmissionResult>(*m);
+    if (attempts > 1 && r.code == wire::ResultCode::Refused) {
+        if (r.reason.find("already waiting") != std::string::npos) {
+            r.code = wire::ResultCode::Accepted;
+            r.reason = "the first send arrived before the line stalled; it is waiting for a block";
+        } else if (r.reason == "nonce already used") {
+            // Our nonce, signed once by this wallet: the first send was included before its answer came. (Two
+            // copies of one key signing different transactions with one nonce is the one case this misreads;
+            // the wallet's wait for inclusion and the balance show which one counted.)
+            r.code = wire::ResultCode::Accepted;
+            r.reason = "the first send arrived before the line stalled and is already in a block";
+        } else if (r.reason.find("already spent") != std::string::npos || r.reason.find("seen") != std::string::npos) {
+            r.reason += " (sent again after a stall: the first send has probably arrived and been included; check the balance)";
+        }
     }
-    return std::nullopt;
+    return r;
 }
 
 // One ACCOUNT answer: the holdings after the cursor, at most wire::kMaxHoldings.
 std::optional<wire::Account> Connection::accountPage(const Address& address, const std::optional<wire::AccountCursor>& after,
                                                      double timeout_s, std::string& error) {
-    const bool sent = after ? send(wire::AccountPageRequest{address, *after}, error) : send(wire::AccountRequest{address}, error);
-    if (!sent) return std::nullopt;
-    const double until = seconds() + timeout_s;
-    wire::Message m;
-    while (receive(m, std::max(0.0, until - seconds()), error)) {
-        if (const auto* a = std::get_if<wire::Account>(&m); a && a->address == address) return *a;
-        if (const auto* r = std::get_if<wire::SubmissionResult>(&m); r && r->submission == Hash256{}) {
-            error = std::string("the validator answered ") + resultName(r->code) + ": " + r->reason;
-            return std::nullopt;
-        }
+    const wire::Message ask = after ? wire::Message{wire::AccountPageRequest{address, *after}} : wire::Message{wire::AccountRequest{address}};
+    const auto m = request(ask, [&](const wire::Message& x) {
+        const auto* a = std::get_if<wire::Account>(&x);
+        return (a && a->address == address) || queryRefusal(x) != nullptr;
+    }, timeout_s, error);
+    if (!m) return std::nullopt;
+    if (const auto* r = queryRefusal(*m)) {
+        error = std::string("the validator answered ") + resultName(r->code) + ": " + r->reason;
+        return std::nullopt;
     }
-    return std::nullopt;
+    return std::get<wire::Account>(*m);
 }
 
 std::optional<wire::PuzzlePage> Connection::puzzlePage(const Hash256& after, double timeout_s, std::string& error) {
-    if (!send(wire::PuzzleRequest{after}, error)) return std::nullopt;
-    const double until = seconds() + timeout_s;
-    wire::Message m;
-    while (receive(m, std::max(0.0, until - seconds()), error)) {
-        if (const auto* p = std::get_if<wire::PuzzlePage>(&m)) return *p;
-        if (const auto* r = std::get_if<wire::SubmissionResult>(&m); r && r->submission == Hash256{}) {
-            error = std::string("the validator answered ") + resultName(r->code) + ": " + r->reason;
-            return std::nullopt;
-        }
-        if (const auto* r = std::get_if<wire::SubmissionResult>(&m); r && r->code == wire::ResultCode::Refused) {
-            error = "the validator refused the request: " + r->reason + " (an older build without light-mode puzzles?)";
-            return std::nullopt;
-        }
+    const auto m = request(wire::PuzzleRequest{after}, [](const wire::Message& x) {
+        const auto* r = std::get_if<wire::SubmissionResult>(&x);
+        return std::holds_alternative<wire::PuzzlePage>(x) || queryRefusal(x) != nullptr || (r && r->code == wire::ResultCode::Refused);
+    }, timeout_s, error);
+    if (!m) return std::nullopt;
+    if (const auto* r = queryRefusal(*m)) {
+        error = std::string("the validator answered ") + resultName(r->code) + ": " + r->reason;
+        return std::nullopt;
     }
-    if (error.empty()) error = "no answer within " + std::to_string(static_cast<int>(timeout_s)) + " s";
-    return std::nullopt;
+    if (const auto* r = std::get_if<wire::SubmissionResult>(&*m)) {
+        error = "the validator refused the request: " + r->reason + " (an older build without light-mode puzzles?)";
+        return std::nullopt;
+    }
+    return std::get<wire::PuzzlePage>(*m);
 }
 
-std::optional<wire::CashPage> Connection::cashPage(const wire::CashRequest& request, double timeout_s, std::string& error) {
+std::optional<wire::CashPage> Connection::cashPage(const wire::CashRequest& cash_request, double timeout_s, std::string& error) {
     error.clear();
-    if (!send(request, error)) return std::nullopt;
-    const double until = seconds() + timeout_s;
-    wire::Message m;
-    while (receive(m, std::max(0.0, until - seconds()), error)) {
-        if (const auto* p = std::get_if<wire::CashPage>(&m); p && p->what == request.what) return *p;
-        if (const auto* r = std::get_if<wire::SubmissionResult>(&m); r && (r->submission == Hash256{} || r->code == wire::ResultCode::Refused)) {
-            error = std::string("the validator answered ") + resultName(r->code) + ": " + r->reason;
-            return std::nullopt;
-        }
+    const auto m = request(cash_request, [&](const wire::Message& x) {
+        const auto* p = std::get_if<wire::CashPage>(&x);
+        const auto* r = std::get_if<wire::SubmissionResult>(&x);
+        return (p && p->what == cash_request.what) || (r && (r->submission == Hash256{} || r->code == wire::ResultCode::Refused));
+    }, timeout_s, error);
+    if (!m) return std::nullopt;
+    if (const auto* r = std::get_if<wire::SubmissionResult>(&*m)) {
+        error = std::string("the validator answered ") + resultName(r->code) + ": " + r->reason;
+        return std::nullopt;
     }
-    if (error.empty()) error = "no answer within " + std::to_string(static_cast<int>(timeout_s)) + " s";
-    return std::nullopt;
+    return std::get<wire::CashPage>(*m);
 }
 
 // The whole account: asks again from the last holding while the answer is truncated. The pages are
@@ -461,7 +569,12 @@ std::optional<wire::Account> Connection::account(const Address& address, double 
         const auto& last = all->holdings.back();
         std::string page_error;
         const auto next = accountPage(address, wire::AccountCursor{last.ring, last.asset, last.index}, timeout_s, page_error);
-        if (!next) break;
+        if (!next) {
+            // A validator without cursors refuses the request: keep the first page, marked truncated, as before.
+            if (page_error.rfind("the validator answered", 0) == 0) break;
+            error = "page " + std::to_string(page + 1) + " of the account did not come: " + page_error;
+            return std::nullopt;
+        }
         all->height = next->height;
         all->tip = next->tip;
         all->nonce = next->nonce;

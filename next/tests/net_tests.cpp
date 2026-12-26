@@ -1745,6 +1745,143 @@ void walletTest(const std::string& binary, std::uint16_t base) {
     std::cout << "net wallet: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
 }
 
+// A relay that behaves like the founder's line (2026-12-26): it passes the wallet's requests on but, when told,
+// holds back the validator's answers, without closing the connection. Several connections at once.
+class StallRelay {
+public:
+    enum class Mode { Pass, EveryOther, Always, FirstBigSend };
+    StallRelay(std::uint16_t port, std::uint16_t target) : target_(target) {
+        listen_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        const int one = 1;
+        ::setsockopt(listen_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(port);
+        ::inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+        require(::bind(listen_, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && ::listen(listen_, 16) == 0, "the relay listens");
+        accepter_ = std::thread([this] { acceptLoop(); });
+    }
+    ~StallRelay() {
+        stop_ = true;
+        accepter_.join();
+        for (auto& t : pipes_) t.join();
+        ::close(listen_);
+    }
+    void mode(Mode m) { mode_ = m; first_big_done_ = false; }
+    int connections() const { return connections_; }
+    int stalled() const { return stalled_; }
+
+private:
+    void acceptLoop() {
+        while (!stop_) {
+            pollfd p{listen_, POLLIN, 0};
+            if (::poll(&p, 1, 100) <= 0) continue;
+            const int c = ::accept4(listen_, nullptr, nullptr, SOCK_CLOEXEC);
+            if (c < 0) continue;
+            const int n = ++connections_;
+            pipes_.emplace_back([this, c, n] { pipe(c, n); });
+        }
+    }
+    void pipe(int client, int number) {
+        const int server = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(target_);
+        ::inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+        if (::connect(server, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { ::close(client); ::close(server); return; }
+        bool hold = mode_ == Mode::Always || (mode_ == Mode::EveryOther && number % 2 == 1);
+        if (hold) ++stalled_;
+        std::size_t sent = 0;
+        while (!stop_) {
+            pollfd p[2] = {{client, POLLIN, 0}, {server, POLLIN, 0}};
+            if (::poll(p, 2, 100) <= 0) continue;
+            std::uint8_t buf[65536];
+            if (p[0].revents) {
+                const ssize_t n = ::recv(client, buf, sizeof buf, 0);
+                if (n <= 0) break;
+                sendAll(server, Bytes(buf, buf + n));
+                sent += static_cast<std::size_t>(n);
+                if (mode_ == Mode::FirstBigSend && !hold && sent > 1000 && !first_big_done_.exchange(true)) {
+                    hold = true;
+                    ++stalled_;
+                }
+            }
+            if (p[1].revents) {
+                const ssize_t n = ::recv(server, buf, sizeof buf, 0);
+                if (n <= 0) break;
+                if (!hold) sendAll(client, Bytes(buf, buf + n));  // held: read and dropped, the client gets nothing
+            }
+        }
+        ::close(client);
+        ::close(server);
+    }
+    std::uint16_t target_;
+    int listen_{-1};
+    std::atomic<bool> stop_{false}, first_big_done_{false};
+    std::atomic<Mode> mode_{Mode::Pass};
+    std::atomic<int> connections_{0}, stalled_{0};
+    std::thread accepter_;
+    std::vector<std::thread> pipes_;
+};
+
+// The wallet on a line that stalls: every command gets its answer on a fresh connection, a balance never comes
+// with pages missing, and a transfer whose answer was lost is sent again without paying twice.
+void stallTest(const std::string& binary, std::uint16_t base) {
+    const double t0 = seconds();
+    Net net(binary, base, "test-stall", 3, publicNet());
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    const std::string key = newMinerKey(net, "alice");
+    Proc miner = startMiner(net, key, "miner", {0, 1, 2}, "127.0.0.2");
+    require(net.waitHeight(6, 180, allOf(net)), "the miner earns rewards (height 6)");
+    const std::uint16_t relay_port = static_cast<std::uint16_t>(base + 9);
+    StallRelay relay(relay_port, net.publicPort(1));
+    const std::string via = "127.0.0.1:" + std::to_string(relay_port);
+    const std::string direct = "127.0.0.1:" + std::to_string(net.publicPort(2));
+    auto wallet = [&](std::vector<std::string> args, const std::string& connect, const std::string& name) {
+        args.insert(args.end(), {"--network", net.network, "--connect", connect});
+        const std::string out = net.root + "/" + name + ".txt";
+        const double start = seconds();
+        const int rc = runTool(g_wallet, args, out, 120);
+        return std::make_tuple(rc, slurp(out), seconds() - start);
+    };
+    const std::string alice = addressOf(net, key);
+    // Every other connection gets no answers; the relay is the only validator listed.
+    relay.mode(StallRelay::Mode::EveryOther);
+    {
+        const auto [rc, out, took] = wallet({"balance", "--address", alice}, via, "stall-balance");
+        require(rc == 0 && out.find("holding: prime ") != std::string::npos && out.find("asking again on a fresh connection") != std::string::npos,
+                "the balance comes on a fresh connection:\n" + out);
+        require(took < 20, "and soon (" + std::to_string(took) + " s)");
+        std::cout << "  balance over a stalling line: " << took << " s, " << relay.stalled() << " connection(s) held\n";
+    }
+    {   // The relay first and it never answers; a direct validator second answers after the stall.
+        relay.mode(StallRelay::Mode::Always);
+        const auto [rc, out, took] = wallet({"balance", "--address", alice}, via + "," + direct, "stall-next");
+        require(rc == 0 && out.find("holding: prime ") != std::string::npos && out.find("from " + via) != std::string::npos,
+                "after the stall the next validator answers:\n" + out);
+        std::cout << "  the next validator after a stall: " << took << " s\n";
+    }
+    // The answer to a transfer is lost: the wallet sends the same bytes again and is told it is waiting.
+    relay.mode(StallRelay::Mode::FirstBigSend);
+    const std::string bob = addressOf(net, newMinerKey(net, "bob"));
+    {
+        const auto [rc, out, took] = wallet({"transfer", "--yes", "--key", key, "--to", bob, "--amount", "1000u", "--fee", "1u", "--wait", "90"},
+                                            via, "stall-transfer");
+        require(rc == 0 && out.find("asking again on a fresh connection") != std::string::npos && out.find("included by height") != std::string::npos,
+                "a transfer whose answer stalled is sent again and included:\n" + out);
+        std::cout << "  transfer whose answer was lost: " << took << " s\n";
+    }
+    relay.mode(StallRelay::Mode::Pass);
+    stopProc(miner);
+    const auto [rcb, bal, tb] = wallet({"balance", "--address", bob}, direct, "stall-bob");
+    (void)tb;
+    std::size_t n = 0;
+    for (std::size_t at = bal.find("holding: prime "); at != std::string::npos; at = bal.find("holding: prime ", at + 1)) ++n;
+    require(rcb == 0 && n == 1 && bal.find(" 1000\n") != std::string::npos, "Bob was paid once, not twice:\n" + bal);
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net stall: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
+}
+
 // ---------------------------------------------------------------- cash step 5: cash in the wallet, end to end
 
 // A bank buys notes a customer asked for; the customer pays a shop's request, hands the shop a note offline,
@@ -3658,6 +3795,7 @@ int main(int argc, char** argv) {
         else if (mode == "backoff") backoffTest(binary, port);
         else if (mode == "wallet") walletTest(binary, port);
         else if (mode == "cash") cashWalletTest(binary, port);
+        else if (mode == "stall") stallTest(binary, port);
         // A3.2 N4
         else if (mode == "catchup") catchupGenesisTest(binary, port);
         else if (mode == "catchup_behind") catchupBehindTest(binary, port);

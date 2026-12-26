@@ -208,9 +208,17 @@ bool connectTo(const std::string& where, Connection& conn, std::string& error) {
     return conn.open(e, opt("bind"), 5, error);
 }
 
+// Every validator listed (--connect A,B,C, or `connect` in wallet.conf): the first that answers, and the
+// next ones after a stall (Connection::openAny).
 bool connect(Connection& conn, std::string& error) {
-    const auto list = connectList();
-    return connectTo(list.empty() ? std::string() : list.front(), conn, error);
+    std::vector<Endpoint> list;
+    for (const auto& where : connectList()) {
+        Endpoint e;
+        if (!parseEndpoint(where, e, error)) return false;
+        list.push_back(e);
+    }
+    if (list.empty()) return connectTo(std::string(), conn, error);
+    return conn.openAny(list, opt("bind"), 5, error);
 }
 
 void print(const wire::Account& a) {

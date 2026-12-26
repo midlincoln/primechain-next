@@ -303,6 +303,7 @@ add_test(NAME next_net_public_caps COMMAND primechain-next-net-tests conncaps ${
 add_test(NAME next_net_public_backoff COMMAND primechain-next-net-tests backoff ${PCNEXT_PUBLIC_ARGS} 19480)
 add_test(NAME next_net_public_wallet COMMAND primechain-next-net-tests wallet ${PCNEXT_PUBLIC_ARGS} 19490)
 add_test(NAME next_net_public_cash COMMAND primechain-next-net-tests cash ${PCNEXT_PUBLIC_ARGS} 19500)  # cash step 5
+add_test(NAME next_net_public_stall COMMAND primechain-next-net-tests stall ${PCNEXT_PUBLIC_ARGS} 19510)  # a line that stalls (2026-12-26)
 set_tests_properties(next_net_public_cash PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
 add_test(NAME next_net_public_mempool COMMAND primechain-next-net-tests mempool)
 # A3.2 N4: catch-up from block files and follower mode. Links 19700 and up, public ports 100 above,
@@ -329,7 +330,7 @@ add_test(NAME next_net_ring_size COMMAND primechain-next-ring-mine-tests size
          ${CMAKE_CURRENT_SOURCE_DIR}/experiments/ring_issuance/a4_vectors.txt)
 set_tests_properties(next_net_state next_net_three next_net_restart next_net_handshake next_net_corrupt
                      next_net_caps next_net_ring_size next_net_public next_net_public_flood next_net_public_limits
-                     next_net_public_caps next_net_public_backoff next_net_public_wallet next_net_public_mempool
+                     next_net_public_caps next_net_public_backoff next_net_public_wallet next_net_public_stall next_net_public_mempool
                      PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
 # A3.2 N5: the local testnet (docs/local-testnet.md): the fault relay, and the simulation's scenarios
 # against real processes (3 validators through the relay, a follower, two reference miners, the wallet),

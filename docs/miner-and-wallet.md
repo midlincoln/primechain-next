@@ -54,6 +54,21 @@ in `~/.primechain-next/wallet.conf` (`query`, `network`, `connect`, `key`, `pass
 `PRIMECHAIN_NEXT_WALLET_CONF` names another file (several wallets on one machine). `--json` output is
 always valid JSON: a memo that is not UTF-8 is escaped (the explorer gives it as `memo_hex`).
 
+**A line that stalls (2026-12-26).** On some home lines a connection to a validator goes quiet for
+seconds, without closing (measured on the founder's line: 5 to 10 s lost on most commands). Every command
+that asks a validator, through `--connect` or `connect` in `wallet.conf`, now waits at most 5 s for data
+(10 s for a submission), then asks again on a fresh connection, up to three times, and says so on stderr.
+List several validators to have the next one asked after a stall: `--connect A:9339,B:9339,C:9339`, or once
+in `wallet.conf`:
+
+    network = pcnext-testnet-6
+    connect = 137.184.129.231:9339,192.81.209.230:9339,134.209.215.17:9339
+
+A submission sent again is the same signed transaction, so it cannot pay twice: if the first copy arrived,
+the wallet reports it as waiting or already in a block. A balance that spans several pages fails as a whole
+when a page cannot be had, instead of showing the pages it got. Test: `ctest -R next_net_public_stall` (a
+relay between the wallet and a validator holds back answers).
+
 | Command | What |
 |---|---|
 | `keygen --key FILE [--plain]` | a hybrid key (ML-DSA-65 + Ed448, `pchy2_`) from 24 words shown once; locked with a passphrase |

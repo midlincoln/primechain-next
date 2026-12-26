@@ -30,6 +30,15 @@ public:
     // `bind_host` (optional): the local source address, e.g. 127.0.0.2 (a client is its address, so
     // tests on one machine use several loopback addresses).
     bool open(const Endpoint& to, const std::string& bind_host, double timeout_s, std::string& error);
+    // Several validators: connects to the first that answers. On a bad line (the founder's, 2026-12-26:
+    // connections stall for seconds with no data and no close) every request below waits at most
+    // `stall_s` for data; then it opens a fresh connection, to the next validator in the list, and asks
+    // again, at most kTries times. A request that is not safe to repeat is not repeated (see submit).
+    bool openAny(const std::vector<Endpoint>& to, const std::string& bind_host, double timeout_s, std::string& error);
+    static constexpr int kTries = 3;
+    double stall_s = 5;   // no data for this long while an answer is due: the connection stalled
+    bool quiet = false;   // no note on stderr when a request is asked again
+    int retries() const { return retries_; }  // fresh connections made after a stall, in all
     void close();
     bool connected() const { return fd_ >= 0; }
     int fd() const { return fd_; }  // for poll() over several connections (pipeline-mine)
@@ -41,10 +50,13 @@ public:
     bool receive(wire::Message& out, double timeout_s, std::string& error);
 
     // Request and reply. submit() waits for the SUBMISSION_RESULT naming this submission (sha3 of its
-    // body); results for other submissions that arrive meanwhile are skipped.
+    // body); results for other submissions that arrive meanwhile are skipped. After a stall it sends the
+    // same signed bytes again: a copy is the same transaction, so it cannot pay twice. If the resend finds
+    // the first copy waiting, the result is Accepted, with a reason that says so.
     std::optional<wire::Status> status(double timeout_s, std::string& error);
     std::optional<wire::SubmissionResult> submit(const wire::Message& submission, double timeout_s, std::string& error);
-    // The whole account, page by page (ACCOUNT answers hold at most wire::kMaxHoldings).
+    // The whole account, page by page (ACCOUNT answers hold at most wire::kMaxHoldings). A page that
+    // cannot be had fails the whole answer: a balance is never shown with pages missing.
     std::optional<wire::Account> account(const Address& address, double timeout_s, std::string& error);
     std::optional<wire::Account> accountPage(const Address& address, const std::optional<wire::AccountCursor>& after,
                                              double timeout_s, std::string& error);
@@ -54,7 +66,19 @@ public:
     std::optional<wire::CashPage> cashPage(const wire::CashRequest& request, double timeout_s, std::string& error);
 
 private:
+    // One request with the retries above. `answer` says whether a message is the answer; the caller
+    // reads it. Busy answers are asked again after a second.
+    template <class Answer>
+    std::optional<wire::Message> request(const wire::Message& message, Answer answer, double timeout_s, std::string& error,
+                                         int* attempts = nullptr);
+    bool reconnect(std::string& error);  // the next validator of the list, after a stall
     int fd_{-1};
+    std::vector<Endpoint> endpoints_;
+    std::size_t current_{0};
+    std::string bind_;
+    double open_timeout_{5};
+    int retries_{0};
+    double stall_limit_{0};  // set by request(): receive() gives up after this long with no data
     Endpoint endpoint_;
     wire::Context context_;
     Bytes buffer_;
