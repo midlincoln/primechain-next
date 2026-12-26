@@ -2326,7 +2326,7 @@ decided above, in `next/src/engine_cash.cpp`, with the hashes and tree in `next/
     target, and uses the same note again.
   - **Test:** `ctest -R next_net_public_cash`: three validators, a bank, a customer and a shop, all of the
     above with real proofs, the refusals, and a recovery from the key.
-- **Claims on a closed kind (decided, founder, 2026-12-26: all seven points; built, not on a testnet yet).** They replace
+- **Claims on a closed kind (decided, founder, 2026-12-26: all seven points; built; drill passed on testnet 6 the same day).** They replace
   the presentation window of "Freezing a kind", which was written for blind signatures. With proofs, whoever
   can forge a spend could also forge any number of presentations, and holders would share the vault with them.
   1. **An automatic freeze stops every kind.** All kinds rest on the same proofs. A CashFreeze vote still stops
