@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Builds site/puzzles.html: a learning path (left) and the discrete log topic with its live puzzles.
 
-Usage: make_puzzles_page.py PUZZLES.json
+Usage: make_puzzles_page.py PUZZLES.json EARLIER.json
 PUZZLES.json is the output of `primechain-next-wallet puzzles --json` (or the published puzzles.json); it gives
-the values built into the page, which the page then refreshes from /puzzles.json once a minute.
+the values built into the page, which the page then refreshes from /puzzles.json once a minute. EARLIER.json is
+the same from the testnet where the puzzles solved before a reset were won (they stay on the page as they were).
 """
 import hashlib
 import html
@@ -17,19 +18,27 @@ DOCS = ROOT + "/docs/puzzles"
 
 t = open(SITE + "/_template.html").read()
 data = json.load(open(sys.argv[1]))
+earlier = json.load(open(sys.argv[2]))
 
-# Puzzle numbers, explanation files and notes; the rest comes from the chain.
+# Puzzle numbers, IDs, explanation files and notes; the rest comes from the chain. A reset reopens the open
+# puzzles under new IDs with new targets; the solved ones keep their ID from the testnet they were won on.
+EARLIER_NET = "testnet 5"
 CORRECTION = '<p class="ex"><strong>Correction.</strong> The text above says rho or baby-step giant-step take minutes to hours, and that is true for those generic methods, but it misses index calculus, which works in any prime field: PARI/GP\'s <code>znlog</code> finds x in about 0.3 s. So at 64 bits every puzzle mod p is easy, safe prime or not. (The text stays as it is, since its hash is on chain.) Thanks to the solver for pointing this out.</p>\n'
 META = [
     (1, "c67f95ba1cf4599b4be10faf9ddc66c4241bba31081f2c3812bd18159147136b", "dl-01-smooth.txt", "smooth group order", ""),
     (2, "d4830b30d1435d6ca70c05bb3d333cb8f320416776d60369f64e0c6dfff2463c", "dl-02-safe.txt", "safe prime", CORRECTION),
     (3, "9dc3ac0fcd77fc624f8b45d3edfb3a63a001a8c8ee8bbc6fbf1ed95a52c02d9b", "dl-03-safe96.txt", "safe prime", ""),
     (4, "b36bd4bf60ad66383fccd0a8a2fd6f84f7a1ca91e348b74c56e6b88e031081d2", "dl-04-safe128.txt", "safe prime", ""),
-    (5, "f799e2d459ecfac9c4063c37de61073198bd5c58afe6301b1cc71b5eadffb6d7", "dl-05-safe160.txt", "safe prime", ""),
-    (6, "e19bb92aba8f4b67b4cf05d2363bf191c300e18a730730c920035fb2a0274567", "dl-06-safe192.txt", "safe prime", ""),
-    (7, "c2da5a6f9a9dbada347a0f06041664f1594c310d72fcb068ead14c90f8ab2b47", "dl-07-safe256.txt", "safe prime", ""),
+    (5, "367866cd2b6983d56d4619e21ceb02468ac5b81be0b7b211cfa9b8cd278c8321", "dl-05-safe160.txt", "safe prime", ""),
+    (6, "51581462bc04d4b4598b65252b3422e60e7dc45aae18af01f57347d6f742af26", "dl-06-safe192.txt", "safe prime", ""),
+    (7, "adc690c534791250381b0cb7cefff70a71eb46b3da1fc5415c3e9a27631fb17f", "dl-07-safe256.txt", "safe prime", ""),
 ]
 byid = {z["id"]: z for z in data["puzzles"]}
+EARLIER = {}  # puzzles solved on the earlier testnet: shown as they ended there
+for z in earlier["puzzles"]:
+    if z["id"] not in byid and z["status"] == "solved" and z["check"] == "discrete-log":
+        byid[z["id"]] = z
+        EARLIER[z["id"]] = True
 for n, pid, fname, _, _ in META:
     text = open(DOCS + "/" + fname, "rb").read()
     if pid not in byid:
@@ -59,6 +68,8 @@ side = sidebar("puzzles.html", {"dh": '\n  <span class="sub"><a href="#ladder">P
 
 
 def status_text(z):
+    if z["id"] in EARLIER:
+        return f"<strong>solved on {EARLIER_NET}</strong>: opened at block {z['opened']}, won at block {z['settled']}"
     if z["status"] == "solved":
         return f"<strong>solved</strong>: opened at block {z['opened']}, won at block {z['settled']}"
     if z["status"] == "open":
@@ -95,17 +106,18 @@ def ladder():
         winner = f"<code>{z['winner'][:14]}…</code>" if z.get("winner") else "none yet"
         rows.append(f'<tr><td><a href="#puzzle-{n}">{n}</a></td><td>{z["bits"]} bits, {kind}</td>'
                     f'<td>{z["prize"].rstrip("0").rstrip(".")} P</td>'
-                    f'<td data-pz="{pid}" data-f="short">{z["status"]}</td><td data-pz="{pid}" data-f="who">{winner}</td></tr>')
+                    f'<td data-pz="{pid}" data-f="short">{z["status"] + (" (" + EARLIER_NET + ")" if pid in EARLIER else "")}</td><td data-pz="{pid}" data-f="who">{winner}</td></tr>')
     return """
 <h3 id="ladder">All puzzles</h3>
 <p>Puzzles 3 to 7 are a ladder: the same problem with p growing from 96 to 256 bits, so each rung shows how the work grows. Measured with PARI/GP's <code>znlog</code> on one core: 64 bits 0.4 s, 80 bits 2 s, 96 bits 11 s, 112 bits 52 s, about 4.5 times more for every 16 bits.</p>
+<p>Testnet 6 (25 December 2026) reopened the puzzles still open on testnet 5, with the same prizes and texts but new targets h, so they have new puzzle IDs. Puzzles 1 to 4 were solved on testnet 5 and stay here as they ended.</p>
 <div style="overflow-x: auto"><table class="ladder">
 <tr><th>Puzzle</th><th>Size</th><th>Prize</th><th>Status</th><th>Winner</th></tr>
 """ + "\n".join(rows) + "\n</table></div>\n"
 
 
 def tools():
-    opts = "".join(f'<option value="{pid}">Puzzle {n} ({byid[pid]["bits"]} bits)</option>' for n, pid, _, _, _ in META)
+    opts = "".join(f'<option value="{pid}">Puzzle {n} ({byid[pid]["bits"]} bits)</option>' for n, pid, _, _, _ in META if pid not in EARLIER)
     return f"""
 <h3 id="tools">Check an answer, look up an address</h3>
 <p>Both run in your browser; nothing is sent anywhere.</p>
@@ -238,6 +250,7 @@ article = '''<div class="article">
 <script>
 var PZ_BUILT = ''' + json.dumps(data, separators=(",", ":")).replace("</", "<\\/") + ''';
 var PZ_NUM = ''' + json.dumps({pid: n for n, pid, _, _, _ in META}) + ''';
+var PZ_EARLIER = ''' + json.dumps({"network": EARLIER_NET, "puzzles": [byid[i] for i in EARLIER]}, separators=(",", ":")) + ''';
 </script>
 <script src="copy.js"></script>
 <script src="puzzles.js"></script>

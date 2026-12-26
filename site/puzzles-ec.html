@@ -144,7 +144,7 @@
 <p>Baby-step giant-step stores about √n points, so the browser stops at 36 bits. With PARI/GP any size up to about 60 bits is quick to try (the page shows the commands with each puzzle). Watch how the time grows: four more bits double the work.</p>
 
 <h2 id="onchain">On-chain puzzles</h2>
-<p>Puzzles with prizes on testnet 5, opened by a validator vote and claimed with the wallet, as for <a href="puzzles.html#ladder">the discrete log puzzles</a>. The chain picked P from a block hash when each puzzle opened, so nobody knew k, and it checks a claim by computing kG. Only generic methods work on a good curve, so here each 16 bits mean 256 times the work. One of them is not a good curve.</p>
+<p>Puzzles with prizes on testnet 6 (reopened from testnet 5 on 25 December 2026 with new targets P), opened by a validator vote and claimed with the wallet, as for <a href="puzzles.html#ladder">the discrete log puzzles</a>. The chain picked P from a block hash when each puzzle opened, so nobody knew k, and it checks a claim by computing kG. Only generic methods work on a good curve, so here each 16 bits mean 256 times the work. One of them is not a good curve.</p>
 <p id="ec-live" class="small">Live data loads when the page opens (from /puzzles.json, about once a minute).</p>
 <div id="ec-onchain"></div>
 <div class="ex"><h4>Is k a solution?</h4>

@@ -147,9 +147,12 @@
       out.textContent = "An address looks like pcpq1_ or pchy2_ followed by 40 hex digits.";
       return;
     }
-    var won = current.puzzles.filter(function (z) { return z.winner === a; }).sort(byNumber);
+    var earlier = (typeof PZ_EARLIER === "undefined") ? [] : PZ_EARLIER.puzzles;
+    var won = current.puzzles.concat(earlier.filter(function (z) { return !current.puzzles.some(function (q) { return q.id === z.id; }); }))
+      .filter(function (z) { return z.winner === a; }).sort(byNumber);
     if (!won.length) {
-      out.textContent = "This address has not won a puzzle on " + current.network + " (data at block " + current.height + ").";
+      out.textContent = "This address has not won a puzzle on " + current.network + " (data at block " + current.height + ")" +
+        (earlier.length ? " or " + PZ_EARLIER.network : "") + ".";
       return;
     }
     var sum = 0, ul = el("ul");
