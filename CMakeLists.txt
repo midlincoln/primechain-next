@@ -133,8 +133,15 @@ if(PRIMECHAIN_WITHOUT_PLONKY3)
 else()
     find_program(PRIMECHAIN_CARGO cargo HINTS $ENV{HOME}/.cargo/bin)
     if(NOT PRIMECHAIN_CARGO)
-        message(FATAL_ERROR "Rust (cargo 1.85 or later) is needed for the second cash verifier; install it, or "
+        message(FATAL_ERROR "Rust (rustc and cargo 1.88 or later) is needed for the second cash verifier; install it, or "
                             "configure with -DPRIMECHAIN_WITHOUT_PLONKY3=ON for a build that is not a validator")
+    endif()
+    # postcard 1.2.0 (third_party/rust-vendor) needs Rust 1.88 (outside reviewer 1, 2026-12-26).
+    execute_process(COMMAND ${PRIMECHAIN_CARGO} --version OUTPUT_VARIABLE PRIMECHAIN_CARGO_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
+    string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" PRIMECHAIN_CARGO_VERSION "${PRIMECHAIN_CARGO_VERSION}")
+    if(PRIMECHAIN_CARGO_VERSION VERSION_LESS 1.88)
+        message(FATAL_ERROR "Rust ${PRIMECHAIN_CARGO_VERSION} is too old for the second cash verifier: it needs rustc and cargo 1.88 "
+                            "or later (rustup update), or configure with -DPRIMECHAIN_WITHOUT_PLONKY3=ON for a build that is not a validator")
     endif()
     set(PRIMECHAIN_RUST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/next/rust/cash-verifier)
     set(PRIMECHAIN_RUST_LIB ${CMAKE_CURRENT_BINARY_DIR}/rust/release/libprimechain_cash_verifier.a)
@@ -162,6 +169,9 @@ add_test(NAME next_stark_unit COMMAND primechain-stark-tests unit)
 add_test(NAME next_stark_vectors COMMAND primechain-stark-tests vectors ${PRIMECHAIN_STARK_VECTORS})
 add_test(NAME next_stark_tamper COMMAND primechain-stark-tests tamper ${PRIMECHAIN_STARK_VECTORS} 200)
 add_test(NAME next_stark_both COMMAND primechain-stark-tests both ${PRIMECHAIN_STARK_VECTORS} 400)
+if(PRIMECHAIN_WITHOUT_PLONKY3)  # nothing to compare with (outside reviewer 1)
+    set_tests_properties(next_stark_both PROPERTIES DISABLED TRUE)
+endif()
 set_tests_properties(next_stark_vectors next_stark_tamper next_stark_both PROPERTIES TIMEOUT 600)
 # Cash step 3, part 1: the circuit's hashes and a kind's tree (next/include/primechain_next/cash.hpp).
 add_executable(primechain-cash-tests next/tests/cash_tests.cpp)

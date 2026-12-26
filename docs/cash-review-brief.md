@@ -75,9 +75,17 @@ not asking for a review of Plonky3 itself, only of how we use it.
    particular: everything that should enter the Fiat-Shamir transcript does; every width and
    count is checked, since the Merkle sponge has no padding; the hiding budget; the verifier key,
    which is made from a published seed so anyone can remake it.
-3. **The security level.** About 104 bits under the usual FRI conjecture, and 65 bits proven, for
-   proofs of 120 to 150 KB. We say so openly. Is this a reasonable choice for cash with limits on
-   it, and are the parameters right for that level?
+3. **The security level.** Two estimates for the proof system alone, both from Plonky3's own estimator
+   (`uni-stark/src/security.rs` over `p3-security`, `conjectured_security_report` and
+   `proven_security_report`, at the pinned commit), run on our one configuration: 128 trace rows
+   (256 with hiding), blow-up 4, 50 queries, 16 bits of query grinding, hiding FRI with 4 random
+   codewords, BabyBear with its degree-4 extension, Keccak-256 commitments
+   (`experiments/stark_cash/pc_spend_circuit.rs`, line 285). About **104 bits** under the FRI
+   conjecture the estimator calls conjectured (as in ethSTARK), and **65 bits** proven, in the list
+   decoding regime; the proof is about 150 KB. We have not checked the estimator ourselves. These are
+   estimates for one component, not a statement that the whole system is secure: they say nothing
+   about the circuit, our verifier, the transcript, the hashes or zero knowledge. Is this a reasonable
+   choice for cash with limits on it, and are the parameters right for that level?
 4. **Zero knowledge.** Plonky3's documentation warns that hiding commitments alone do not make a
    whole system zero knowledge. Is our configuration zero knowledge for this statement?
 5. **The two verifiers.** They share the design of the proof system, not code, so a flaw in the
@@ -92,6 +100,12 @@ not asking for a review of Plonky3 itself, only of how we use it.
    only after trying to spend it.
 
 ## Known gaps
+
+- **Outside reviewer 1 (2026-12-26)** found four faults in tests, governance and reporting, and none in the
+  accounting they traced; they did not run the Rust verifier, the network tests or any attack. Their
+  report covers no proof soundness, privacy or strength, and recommends keeping cash on the testnet.
+  Fixed since: the comparison test that could pass with nothing compared, a cash series vote out of order,
+  the Rust version (1.88), and the verifier counters, which now name their direction.
 
 - The every-byte flip test of the specification (a flipped bit at each byte of a proof, about an
   hour) has not been run yet. Flips at many positions, about 600 damaged proofs, have been run.

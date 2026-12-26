@@ -126,6 +126,17 @@ bool Engine::checkCashProposal(const GovernanceProposal& p, std::string& error) 
         const auto& s = p.cash_series;
         if (s.series == 0) { error = "governance: cash series count from 1"; return false; }
         if (cash_series_.count(s.series)) { error = "governance: that cash series is already open"; return false; }
+        // Outside reviewer 1 (2026-12-26): a vote for a later number used to be scheduled and then vanish at
+        // activation. One series at a time, the next number only.
+        for (const auto& [effective, q] : scheduled_)
+            if (q.kind == GovernanceKind::CashSeriesOpen) {
+                error = "governance: cash series " + std::to_string(q.cash_series.series) + " is voted and waits for its notice; vote the next one after it opens";
+                return false;
+            }
+        if (s.series != cash_series_.size() + 1) {
+            error = "governance: the next cash series is " + std::to_string(cash_series_.size() + 1);
+            return false;
+        }
         if (s.role != CashRole::Value && s.role != CashRole::Stamp) { error = "governance: unknown cash role"; return false; }
         if (s.denominations.empty() || s.denominations.size() > kMaxCashDenominations) {
             error = "governance: a cash series has 1 to 8 denominations";
@@ -388,9 +399,10 @@ bool Engine::cashProofAccepted(const CashTx& t, std::string& error) const {
     if (it == cash_cache_->proofs.end()) { error = "the spend's proof is not here"; return false; }
     std::array<std::uint32_t, stark::kSpendPublicValues> pv{};
     std::copy(t.public_values.begin(), t.public_values.end(), pv.begin());
-    bool disagreed = false;
-    const auto r = stark::verifySpendBoth(it->second, pv, disagreed);
+    bool disagreed = false, failed = false;
+    const auto r = stark::verifySpendBoth(it->second, pv, disagreed, failed);
     if (disagreed) ++cash_cache_->disagreements;
+    if (failed) ++cash_cache_->plonky3_failures;
     if (!r.accepted) { error = "the spend proof is refused: " + r.reason; return false; }
     cash_cache_->verified.insert(id);
     return true;

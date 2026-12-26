@@ -2161,7 +2161,7 @@ void cashWalletTest(const std::string& binary, std::uint16_t base) {
     ok(wallet("shop", {"cash"}), "the list says so", "CLOSED for good: 3 claimed; each note gets 0.001000 P");
     stopProc(miner);
     for (std::size_t i = 0; i < 3; ++i) {
-        require(net.status(i).count("cash_verifiers") && net.status(i).at("cash_verifiers").find("disagreements=0") != std::string::npos, "both verifiers agree");
+        require(net.status(i).count("cash_verifiers") && net.status(i).at("cash_verifiers").find("ours_accepted_plonky3_refused=0 plonky3_failed=0") != std::string::npos, "both verifiers agree");
         net.stop(i);
     }
     std::cout << "net cash: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";

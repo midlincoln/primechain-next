@@ -24,12 +24,13 @@ VerifyResult verifySpendPlonky3(const std::vector<std::uint8_t>& proof,
 #endif
 
 VerifyResult verifySpendBoth(const std::vector<std::uint8_t>& proof,
-                             const std::array<std::uint32_t, kSpendPublicValues>& public_values, bool& disagreed) {
-    disagreed = false;
+                             const std::array<std::uint32_t, kSpendPublicValues>& public_values, bool& disagreed, bool& failed) {
+    disagreed = failed = false;
     const VerifyResult ours = verifySpend(proof, public_values);
     if (!ours.accepted || !havePlonky3()) return ours;
     const VerifyResult theirs = verifySpendPlonky3(proof, public_values);
-    disagreed = !theirs.accepted;
+    failed = !theirs.accepted && theirs.reason == "Plonky3's verifier failed on it";
+    disagreed = !theirs.accepted && !failed;
     return theirs;
 }
 

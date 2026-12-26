@@ -115,7 +115,9 @@ void tampering(const std::string& dir, unsigned flips) {
 
 // Our verifier and Plonky3's must give the same answer on everything here.
 void both(const std::string& dir, unsigned flips) {
-    if (!havePlonky3()) { std::printf("  this build has no Plonky3 verifier: nothing to compare\n"); return; }
+    // Outside reviewer 1 (2026-12-26): this used to pass with nothing compared. CMake leaves the test out of a
+    // build without Plonky3; run by hand there, it fails.
+    check(havePlonky3(), "this build has Plonky3's verifier to compare with (it was built with PRIMECHAIN_WITHOUT_PLONKY3)");
     struct Sample { std::string name; bool good; };
     for (const Sample& s : {Sample{"honest", true}, {"redeem", true}, {"chain_refresh", true}, {"chain_redeem", true}, {"forged", false}}) {
         const auto proof = readFile(dir + "/" + s.name + ".proof");
@@ -162,8 +164,8 @@ void both(const std::string& dir, unsigned flips) {
     std::vector<std::uint8_t> junk(150000);
     for (auto& x : junk) x = static_cast<std::uint8_t>(rng());
     check(!verifySpend(junk, pub).accepted && !verifySpendPlonky3(junk, pub).accepted, "random bytes: both refuse");
-    bool disagreed = true;
-    check(verifySpendBoth(honest, pub, disagreed).accepted && !disagreed, "the check a validator makes accepts the honest proof");
+    bool disagreed = true, failed = true;
+    check(verifySpendBoth(honest, pub, disagreed, failed).accepted && !disagreed && !failed, "the check a validator makes accepts the honest proof");
 }
 }  // namespace
 

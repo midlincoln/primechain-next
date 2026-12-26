@@ -4259,6 +4259,28 @@ struct CashTestAccess {
                     "300 units for four notes: 75 each");
             refused(sim, claim(4, holder), "nothing is left", "a late claim on an empty vault");
         });
+        scenario("claims with a rounding remainder", [&](Engine& sim) {  // outside reviewer 1, 2026-12-26
+            fill(sim, 200, 3);
+            CashKindState& k = sim.cash_kinds_.at(cid);
+            k.frozen = true;
+            close(sim);
+            const auto start = sim.height_ + 1;
+            require(seal(sim, {claim(0, holder), claim(1, holder), claim(2, holder), claim(3, holder)}), "seal for rounding");
+            block(sim);
+            for (std::uint32_t i = 0; i < 3; ++i)
+                require(sim.applyCash(claim(i, holder), error), "claim for rounding");
+            while (sim.height_ + 1 < start + 200) block(sim);
+            block(sim);
+            require(k.closing->rate == Amount(66) && k.closing->paid == 3 &&
+                    sim.balance(holder, a) == Amount(198) && sim.mainBalance(vault) == Amount(2) &&
+                    k.closing->left == Amount(2), "three equal payouts leave two units");
+            refused(sim, claim(3, holder), "nothing is left", "remainder cannot fund another share");
+            const Amount before = sim.mainBalance(fed);
+            while (sim.height_ + 1 <= start + 701) block(sim);
+            require(k.closing->done && k.closing->left == Amount{} && sim.mainBalance(vault) == Amount{} &&
+                    sim.mainBalance(fed) == *before.add(Amount(2)) && k.lots_head == k.lots_tail,
+                    "the Fed fund receives exactly the rounding remainder");
+        });
         scenario("claim limits", [&](Engine& sim) {
             fill(sim, 500, 0);
             CashKindState& k = sim.cash_kinds_.at(cid);
@@ -4362,8 +4384,18 @@ void cashTests(const std::string& vectors) {
     require(!vote(series(0, CashRole::Value, {1000})) && error.find("count from 1") != std::string::npos, "series 0 refused: " + error);
     require(!vote(series(1, CashRole::Value, {1000, 1000})) && error.find("increasing") != std::string::npos, "denominations increase: " + error);
     require(!vote(series(1, CashRole::Value, {})) && error.find("1 to 8") != std::string::npos, "a series has a denomination: " + error);
+    // One series at a time, the next number only (outside reviewer 1, 2026-12-26: a vote for series 2 before
+    // series 1 was put in a block, used a sequence number, and then nothing opened).
+    require(!vote(series(2, CashRole::Stamp, {10})) && error.find("the next cash series is 1") != std::string::npos,
+            "series 2 before series 1 is refused: " + error);
     require(vote(series(1, CashRole::Value, {100, 1000, 10000})), "open value series 1: " + error);
+    mineDecided(*e, miners);
+    require(e->cashSeries().empty() && !vote(series(2, CashRole::Stamp, {10})) && error.find("waits for its notice") != std::string::npos,
+            "series 2 waits until series 1 is open: " + error);
     for (int i = 0; i < 6 && e->cashSeries().empty(); ++i) mineDecided(*e, miners);
+    require(e->cashSeries().size() == 1, "series 1 opened");
+    require(!vote(series(3, CashRole::Stamp, {10})) && error.find("the next cash series is 2") != std::string::npos,
+            "series 3 before series 2 is refused: " + error);
     require(vote(series(2, CashRole::Stamp, {10})), "open stamp series 2: " + error);
     for (int i = 0; i < 6 && e->cashSeries().size() < 2; ++i) mineDecided(*e, miners);
     require(e->cashSeries().size() == 2 && e->cashKinds().size() == 4, "two series, four kinds");

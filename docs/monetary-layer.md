@@ -2300,8 +2300,11 @@ decided above, in `next/src/engine_cash.cpp`, with the hashes and tree in `next/
   own; it counts only if both accept. Plonky3's is a Rust library behind one C function
   (`next/rust/cash-verifier`), built offline from the copies in `third_party/`. About 0.1 s a spend for
   the two on a validator. `next_stark_both` compares them on the vectors and on some 600 damaged proofs
-  and public values. The status line `cash_verifiers: 2 disagreements=0` counts proofs that ours accepted
-  and Plonky3's refused: any such proof is a fault to report. A build without Rust
+  and public values. The status line `cash_verifiers: 2 ours_accepted_plonky3_refused=0 plonky3_failed=0` (two names since outside
+  reviewer 1, 2026-12-26) counts proofs that ours accepted
+  and Plonky3's refused, and those Plonky3's failed on (an internal error): any such proof is a fault to report.
+  Plonky3's is not asked about a proof ours refuses (that would let anyone make every validator check twice for
+  nothing), so a zero shows one direction only; `next_stark_both` compares both directions offline. A build without Rust
   (`-DPRIMECHAIN_WITHOUT_PLONKY3=ON`) can mine, follow and use a wallet, but refuses to validate.
 - **Cash in the wallet, step 5 (decided, founder, 2026-12-25; built, not on a testnet yet):**
   1. **Notes come from the wallet's key.** Note number i of a kind is made from the secret key, the network,

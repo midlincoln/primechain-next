@@ -13,9 +13,12 @@ bool havePlonky3();
 VerifyResult verifySpendPlonky3(const std::vector<std::uint8_t>& proof,
                                 const std::array<std::uint32_t, kSpendPublicValues>& public_values);
 
-// Both, ours first (it refuses a malformed proof while reading it). `disagreed` is set when ours
-// accepts and Plonky3's refuses: a fault in one of them, for the operator to report.
+// Both, ours first (it refuses a malformed proof while reading it). Plonky3's is not asked about a proof ours
+// refuses: anyone could make every validator do the second check for nothing. So only one direction is seen
+// here: `disagreed` when ours accepts and Plonky3's refuses, `failed` when Plonky3's fails (an internal
+// error, not a refusal). Either is a fault to report. The other direction is compared offline
+// (next_stark_both).
 VerifyResult verifySpendBoth(const std::vector<std::uint8_t>& proof,
-                             const std::array<std::uint32_t, kSpendPublicValues>& public_values, bool& disagreed);
+                             const std::array<std::uint32_t, kSpendPublicValues>& public_values, bool& disagreed, bool& failed);
 
 }  // namespace primechain_next::stark
