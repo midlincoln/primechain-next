@@ -135,14 +135,21 @@ void both(const std::string& dir, unsigned flips) {
     }
     const auto honest = readFile(dir + "/honest.proof");
     const auto pub = readPublic(dir + "/honest.public");
-    unsigned accepted = 0;
-    for (std::size_t k = 0; k < kSpendPublicValues; ++k)
-        for (std::uint32_t v : {(pub[k] + 1) % detail::kP, detail::kP, pub[k] + detail::kP, 0xffffffffu}) {
-            auto p = pub;
-            p[k] = v;
-            accepted += verifySpend(honest, p).accepted + verifySpendPlonky3(honest, p).accepted;
-        }
-    check(accepted == 0, "every public value, 4 changes each: both refuse");
+    // Every public value, four changes each, on a refresh and on a redemption. The two modes bind
+    // different parts of the statement (out is the new note's commitment in one and the payee in the
+    // other), so the sweep on the refresh alone leaves the redemption's half untested.
+    for (const std::string& sample : {std::string("honest"), std::string("redeem")}) {
+        const auto proof = readFile(dir + "/" + sample + ".proof");
+        const auto base = readPublic(dir + "/" + sample + ".public");
+        unsigned accepted = 0;
+        for (std::size_t k = 0; k < kSpendPublicValues; ++k)
+            for (std::uint32_t v : {(base[k] + 1) % detail::kP, detail::kP, base[k] + detail::kP, 0xffffffffu}) {
+                auto p = base;
+                p[k] = v;
+                accepted += verifySpend(proof, p).accepted + verifySpendPlonky3(proof, p).accepted;
+            }
+        check(accepted == 0, sample + ": every public value, 4 changes each: both refuse");
+    }
     std::mt19937_64 rng(4);
     unsigned ours = 0, theirs = 0;
     for (unsigned n = 0; n < flips; ++n) {

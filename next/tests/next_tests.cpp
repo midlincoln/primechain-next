@@ -7,6 +7,7 @@
 #include "primechain_next/keyfile.hpp"
 #include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
+#include "primechain_next/stark_spend.hpp"
 #include "primechain_next/wire.hpp"
 
 #include <algorithm>
@@ -4618,6 +4619,38 @@ void cashTests(const std::string& vectors) {
         wrong = refresh;
         wrong.public_values[0] ^= 1;  // a root never recorded
         require(!e->submitCash(wrong, refresh_proof, error) && error.find("last 100") != std::string::npos, "unknown root refused: " + error);
+
+        // Since the spender no longer proves it knows the new note's opening (2026-12-25), a refresh can
+        // add a leaf that opens to any kind at all. Nothing is made from that, but only because two
+        // checks hold together, one in each place. Both are below, in order.
+        //
+        // The circuit's half: the spent note's own denomination and series are inside the proof, and the
+        // circuit ties them to the public ones, so a leaf whose opening names another kind cannot be
+        // spent against the tree it sits in.
+        for (const std::size_t at : {primechain_next::stark::kPubValueDenom, primechain_next::stark::kPubValueSeries,
+                                     primechain_next::stark::kPubStampDenom, primechain_next::stark::kPubStampSeries}) {
+            auto p = refresh.public_values;
+            p[at] += 1;
+            require(!primechain_next::stark::verifySpend(refresh_proof, p).accepted,
+                    "the note's own kind is bound inside the proof: public value " + std::to_string(at) + " changed, refused");
+        }
+        // The chain's half: the public denomination and series name the kind, and the kind names the
+        // vault, so the root must be one of that kind's own. A root of another kind is recent and real,
+        // and would otherwise let a leaf planted in a cheap tree be spent as a dear one.
+        const auto& value_roots = e->cashKinds().at({1, 1000}).roots;
+        const auto& stamp_roots = e->cashKinds().at({2, 10}).roots;
+        require(!value_roots.empty() && !stamp_roots.empty() && value_roots.back() != stamp_roots.back(),
+                "the two kinds have recorded roots, and they differ");
+        wrong = refresh;
+        for (std::size_t i = 0; i < 8; ++i) wrong.public_values[i] = stamp_roots.back()[i];  // the stamp kind's root as the value root
+        const bool took_value_root = e->submitCash(wrong, refresh_proof, error);  // called before the message is built
+        require(!took_value_root && error.find("last 100") != std::string::npos,
+                "a recent root of another kind, as the value root, refused: " + error);
+        wrong = refresh;
+        for (std::size_t i = 0; i < 8; ++i) wrong.public_values[8 + i] = value_roots.back()[i];  // and as the stamp root
+        const bool took_stamp_root = e->submitCash(wrong, refresh_proof, error);
+        require(!took_stamp_root && error.find("last 100") != std::string::npos,
+                "a recent root of another kind, as the stamp root, refused: " + error);
     }
     const Amount fed0 = e->mainBalance(fedFundAddress());
     require(e->submitCash(refresh, refresh_proof, error), "refresh: " + error);
