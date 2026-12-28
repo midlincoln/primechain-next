@@ -1,0 +1,247 @@
+#include "primechain_next/curvework.hpp"
+
+#include "primechain_next/crypto.hpp"
+
+#include <set>
+#include <utility>
+
+namespace primechain::next::curvework {
+namespace {
+
+constexpr std::size_t kMaxFactors = 64;
+constexpr unsigned kMinBits = 32;
+constexpr unsigned kMaxBits = 512;
+
+Integer modq(const Integer& v, const Integer& q) {
+    Integer r;
+    mpz_mod(r.get_mpz_t(), v.get_mpz_t(), q.get_mpz_t());
+    return r;
+}
+
+// H(seed, tag, index): SHA3-256 blocks of seed || tag || index (8 bytes, big-endian) || k,
+// concatenated big-endian until at least `bits` + 64 bits are available.
+Integer derive(const Seed& seed, const std::string& tag, std::uint64_t index, unsigned bits) {
+    const unsigned blocks = (bits + 64 + 255) / 256;
+    Integer out = 0;
+    for (unsigned k = 0; k < blocks; ++k) {
+        std::vector<std::uint8_t> in(seed.begin(), seed.end());
+        in.insert(in.end(), tag.begin(), tag.end());
+        for (int s = 7; s >= 0; --s) in.push_back(static_cast<std::uint8_t>(index >> (8 * s)));
+        in.push_back(static_cast<std::uint8_t>(k));
+        const primechain::Hash256 hsh = primechain::crypto::sha3_256(in);
+        for (std::uint8_t byte : hsh) out = out * 256 + byte;
+    }
+    return out;
+}
+
+// ---------- BPSW ----------
+bool strongProbablePrimeBase2(const Integer& n) {
+    Integer d = n - 1;
+    unsigned s = 0;
+    while (mpz_even_p(d.get_mpz_t())) { d /= 2; ++s; }
+    Integer x, two = 2;
+    mpz_powm(x.get_mpz_t(), two.get_mpz_t(), d.get_mpz_t(), n.get_mpz_t());
+    const Integer n1 = n - 1;
+    if (x == 1 || x == n1) return true;
+    for (unsigned r = 1; r < s; ++r) {
+        x = modq(x * x, n);
+        if (x == n1) return true;
+        if (x == 1) return false;
+    }
+    return false;
+}
+
+Integer half(const Integer& v, const Integer& n) {  // v / 2 mod n, v in [0, n)
+    Integer w = v;
+    if (mpz_odd_p(w.get_mpz_t())) w += n;
+    return w / 2;
+}
+
+bool strongLucasProbablePrime(const Integer& n) {
+    if (mpz_perfect_square_p(n.get_mpz_t())) return false;
+    long D = 5;
+    for (;;) {
+        Integer Dz = D;
+        const int j = mpz_jacobi(Dz.get_mpz_t(), n.get_mpz_t());
+        if (j == -1) break;
+        if (j == 0 && mpz_cmpabs_ui(n.get_mpz_t(), static_cast<unsigned long>(D < 0 ? -D : D)) != 0) return false;
+        D = D > 0 ? -(D + 2) : -(D - 2);
+    }
+    const long P = 1;
+    const long Qs = (1 - D) / 4;
+    const Integer Dm = modq(Integer(D), n), Qm = modq(Integer(Qs), n), Pm = modq(Integer(P), n);
+    Integer d = n + 1;
+    unsigned s = 0;
+    while (mpz_even_p(d.get_mpz_t())) { d /= 2; ++s; }
+    Integer U = 1, V = Pm, Qk = Qm;
+    const size_t nb = mpz_sizeinbase(d.get_mpz_t(), 2);
+    for (size_t i = nb - 1; i-- > 0;) {
+        U = modq(U * V, n);
+        V = modq(V * V - 2 * Qk, n);
+        Qk = modq(Qk * Qk, n);
+        if (mpz_tstbit(d.get_mpz_t(), i)) {
+            const Integer U2 = half(modq(Pm * U + V, n), n);
+            const Integer V2 = half(modq(Dm * U + Pm * V, n), n);
+            U = U2; V = V2;
+            Qk = modq(Qk * Qm, n);
+        }
+    }
+    if (U == 0 || V == 0) return true;
+    for (unsigned r = 1; r < s; ++r) {
+        V = modq(V * V - 2 * Qk, n);
+        if (V == 0) return true;
+        Qk = modq(Qk * Qk, n);
+    }
+    return false;
+}
+
+// ---------- curve arithmetic, Jacobian coordinates (Z = 0 is the point at infinity) ----------
+struct Jac { Integer X, Y, Z; };
+
+struct Curve {
+    Integer q, a;
+    Jac dbl(const Jac& p) const {
+        if (p.Z == 0 || p.Y == 0) return {0, 1, 0};
+        const Integer XX = modq(p.X * p.X, q), YY = modq(p.Y * p.Y, q), YYYY = modq(YY * YY, q);
+        const Integer ZZ = modq(p.Z * p.Z, q);
+        const Integer S = modq(4 * p.X * YY, q);
+        const Integer M = modq(3 * XX + a * modq(ZZ * ZZ, q), q);
+        const Integer X3 = modq(M * M - 2 * S, q);
+        const Integer Y3 = modq(M * (S - X3) - 8 * YYYY, q);
+        const Integer Z3 = modq(2 * p.Y * p.Z, q);
+        return {X3, Y3, Z3};
+    }
+    Jac add(const Jac& p, const Jac& r) const {
+        if (p.Z == 0) return r;
+        if (r.Z == 0) return p;
+        const Integer Z1Z1 = modq(p.Z * p.Z, q), Z2Z2 = modq(r.Z * r.Z, q);
+        const Integer U1 = modq(p.X * Z2Z2, q), U2 = modq(r.X * Z1Z1, q);
+        const Integer S1 = modq(p.Y * r.Z * Z2Z2, q), S2 = modq(r.Y * p.Z * Z1Z1, q);
+        if (U1 == U2) return S1 == S2 ? dbl(p) : Jac{0, 1, 0};
+        const Integer H = modq(U2 - U1, q), R = modq(S2 - S1, q);
+        const Integer HH = modq(H * H, q), HHH = modq(H * HH, q), V = modq(U1 * HH, q);
+        const Integer X3 = modq(R * R - HHH - 2 * V, q);
+        const Integer Y3 = modq(R * (V - X3) - S1 * HHH, q);
+        const Integer Z3 = modq(p.Z * r.Z * H, q);
+        return {X3, Y3, Z3};
+    }
+    Jac mul(const Jac& p, const Integer& k) const {
+        Jac acc{0, 1, 0};
+        const size_t nb = mpz_sizeinbase(k.get_mpz_t(), 2);
+        for (size_t i = nb; i-- > 0;) {
+            acc = dbl(acc);
+            if (mpz_tstbit(k.get_mpz_t(), i)) acc = add(acc, p);
+        }
+        return acc;
+    }
+};
+
+}  // namespace
+
+Seed blockSeed(const std::string& network_id, const Hash256& anchor, const Address& provider) {
+    std::vector<std::uint8_t> in;
+    auto put = [&in](const std::string& v) {
+        for (int s = 3; s >= 0; --s) in.push_back(static_cast<std::uint8_t>(v.size() >> (8 * s)));
+        in.insert(in.end(), v.begin(), v.end());
+    };
+    put("primechain-next curve work v1");
+    put(network_id);
+    in.insert(in.end(), anchor.begin(), anchor.end());
+    put(provider);
+    return primechain::crypto::sha3_256(in);
+}
+
+bool isProbablePrime(const Integer& n) {
+    if (n < 2) return false;
+    static const unsigned long small[] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71};
+    for (unsigned long p : small) {
+        if (n == p) return true;
+        if (mpz_divisible_ui_p(n.get_mpz_t(), p)) return false;
+    }
+    return strongProbablePrimeBase2(n) && strongLucasProbablePrime(n);
+}
+
+Integer fieldPrime(const Seed& seed, unsigned bits) {
+    Integer x = derive(seed, "q", 0, bits);
+    Integer top;
+    mpz_ui_pow_ui(top.get_mpz_t(), 2, bits);
+    x = modq(x, top);
+    mpz_setbit(x.get_mpz_t(), bits - 1);
+    if (mpz_even_p(x.get_mpz_t())) x += 1;
+    while (!isProbablePrime(x)) x += 2;
+    return x;
+}
+
+void curveCoefficients(const Seed& seed, std::uint64_t index, const Integer& q, Integer& a, Integer& b) {
+    const unsigned bits = static_cast<unsigned>(mpz_sizeinbase(q.get_mpz_t(), 2));
+    a = modq(derive(seed, "a", index, bits), q);
+    b = modq(derive(seed, "b", index, bits), q);
+}
+
+bool checkItem(const Seed& seed, const Integer& q, const Item& item, std::string& error) {
+    const std::string at = "item " + std::to_string(item.index) + ": ";
+    Integer a, b;
+    curveCoefficients(seed, item.index, q, a, b);
+    if (modq(4 * a * a * a + 27 * b * b, q) == 0) { error = at + "singular curve"; return false; }
+    if (item.x < 0 || item.x >= q || item.y < 0 || item.y >= q) { error = at + "point out of range"; return false; }
+    if (modq(item.y * item.y - (item.x * item.x * item.x + a * item.x + b), q) != 0) {
+        error = at + "point not on the curve";
+        return false;
+    }
+    // Hasse bound: |t| <= floor(sqrt(4q))
+    Integer w;
+    Integer fourq = 4 * q;
+    mpz_sqrt(w.get_mpz_t(), fourq.get_mpz_t());
+    if (item.trace < 0 || item.trace > w) { error = at + "trace outside the Hasse bound"; return false; }
+    const Integer t = item.traceNegative ? Integer(-item.trace) : item.trace;
+    if (item.traceNegative && item.trace == 0) { error = at + "negative zero trace"; return false; }
+    const Integer N = q + 1 - t;
+    if (item.factors.empty() || item.factors.size() > kMaxFactors) { error = at + "bad factor count"; return false; }
+    Integer prod = 1;
+    for (std::size_t i = 0; i < item.factors.size(); ++i) {
+        const Factor& f = item.factors[i];
+        if (f.exponent == 0 || (i > 0 && f.prime <= item.factors[i - 1].prime)) {
+            error = at + "factors not ascending";
+            return false;
+        }
+        if (!isProbablePrime(f.prime)) { error = at + "factor " + f.prime.get_str() + " is not prime"; return false; }
+        Integer pe;
+        mpz_pow_ui(pe.get_mpz_t(), f.prime.get_mpz_t(), f.exponent);
+        prod *= pe;
+        if (prod > N) { error = at + "factors exceed the group order"; return false; }
+    }
+    if (prod != N) { error = at + "factors do not multiply to q + 1 - t"; return false; }
+    const Curve c{q, a};
+    const Jac P{item.x, item.y, 1};
+    if (c.mul(P, N).Z != 0) { error = at + "[N]P is not the identity"; return false; }
+    // order of P from the factorization
+    Integer o = N;
+    for (const Factor& f : item.factors) {
+        for (std::uint32_t k = 0; k < f.exponent; ++k) {
+            const Integer cand = o / f.prime;
+            if (c.mul(P, cand).Z == 0) o = cand; else break;
+        }
+    }
+    // exactly one multiple of the order in [q + 1 - w, q + 1 + w]
+    const Integer lo = q + 1 - w, hi = q + 1 + w;
+    Integer above = hi / o, below = (lo - 1) / o;
+    if (above - below != 1) { error = at + "the order of P does not pin down the group order"; return false; }
+    return true;
+}
+
+bool checkBlock(const Seed& seed, const Params& params, const std::vector<Item>& items, std::string& error) {
+    if (params.bits < kMinBits || params.bits > kMaxBits) { error = "field size out of range"; return false; }
+    if (items.size() != params.count) { error = "wrong number of items"; return false; }
+    const Integer q = fieldPrime(seed, params.bits);
+    std::set<std::uint64_t> indices;
+    std::set<std::pair<bool, Integer>> traces;
+    for (const Item& it : items) {
+        if (!indices.insert(it.index).second) { error = "repeated curve index " + std::to_string(it.index); return false; }
+        const bool neg = it.traceNegative && it.trace != 0;
+        if (!traces.insert({neg, it.trace}).second) { error = "repeated trace (same isogeny class)"; return false; }
+        if (!checkItem(seed, q, it, error)) return false;
+    }
+    return true;
+}
+
+}  // namespace primechain::next::curvework

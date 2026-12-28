@@ -64,6 +64,7 @@ add_library(primechain_next_shared
     next/src/mining.cpp
     next/src/pratt.cpp
     next/src/ec.cpp
+    next/src/curvework.cpp
     next/src/cash.cpp
 )
 # T1b: hybrid keys call ML-DSA-65 key generation from a seed directly.
@@ -181,6 +182,14 @@ set_target_properties(primechain-cash-tests PROPERTIES CXX_STANDARD 20 CXX_STAND
 target_link_libraries(primechain-cash-tests PRIVATE primechain_next_shared)
 target_compile_options(primechain-cash-tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME next_cash_tree COMMAND primechain-cash-tests)
+# Curve work (docs/curve-work.md): the checker for extra work on elliptic curves, not yet wired into blocks.
+add_executable(primechain-curvework-tests next/tests/curvework_tests.cpp)
+set_target_properties(primechain-curvework-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(primechain-curvework-tests PRIVATE primechain_next_shared)
+target_compile_options(primechain-curvework-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME next_curvework_unit COMMAND primechain-curvework-tests unit)
+add_test(NAME next_curvework_vectors COMMAND primechain-curvework-tests vectors)
+add_test(NAME next_curvework_refusals COMMAND primechain-curvework-tests refusals)
 add_executable(primechain-next-tests next/tests/next_tests.cpp)
 set_target_properties(primechain-next-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(primechain-next-tests PRIVATE primechain_next)
