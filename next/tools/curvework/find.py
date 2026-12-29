@@ -44,6 +44,8 @@ def field_prime(seed, bits):
         x += 1
     while not pari.ispseudoprime(x):
         x += 2
+        if x >= 1 << bits:
+            x = (1 << (bits - 1)) + 1
     return x
 
 

@@ -78,6 +78,17 @@ void unit() {
     anchor[31] ^= 1;
     CHECK(fieldSeed("pcnext-testnet-8", anchor) != f);
     CHECK(curveSeed("pcnext-testnet-8", anchor, "pc1example") != c);
+    // the field prime stays inside its size: this seed starts at 15 for 4 bits and walks past 16,
+    // so it wraps to 9 and finds 11
+    const Seed wrap = seedFromHex("749fcb387f731e0251778c71adb5d66174ca7f8e7dd0d21f16f5ddf240b7db89");
+    CHECK(fieldPrime(wrap, 4) == 11);
+    for (unsigned bits : {4u, 5u, 6u, 8u, 12u, 16u, 32u, 64u, 128u})
+        for (int k = 0; k < 40; ++k) {
+            Seed sk = wrap;
+            sk[0] = static_cast<std::uint8_t>(k);
+            const Integer q = fieldPrime(sk, bits);
+            CHECK(mpz_sizeinbase(q.get_mpz_t(), 2) == bits && isProbablePrime(q));
+        }
 }
 
 void vectors() {
@@ -132,6 +143,11 @@ void refusals() {
         expectRefused(v, [](auto& it, auto&, auto&, auto&) { it[3].index = it[0].index; }, "repeated index");
         expectRefused(v, [](auto& it, auto&, auto&, auto&) { it.pop_back(); }, "too few items");
         expectRefused(v, [](auto&, auto& p, auto&, auto&) { p.bits += 1; }, "another field size");
+        // huge exponents on the largest factor: refused before the power is computed, in any memory
+        for (std::uint32_t e : {1000000u, 50000000u, 1u << 31, 0xffffffffu})
+            expectRefused(v, [e](auto& it, auto&, auto&, auto&) { it[0].factors.back().exponent = e; }, "huge exponent");
+        // a "factor" larger than N
+        expectRefused(v, [](auto& it, auto&, auto&, auto& q) { it[0].factors.back().prime = q * q; }, "factor larger than N");
         // the items of one miner under another miner's curve seed (same height, same field): copied
         expectRefused(v, [](auto&, auto&, auto& c, auto&) { c[0] ^= 1; }, "items copied into another miner's submission");
         // the right curves in another field

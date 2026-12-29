@@ -180,7 +180,14 @@ Integer fieldPrime(const Seed& field_seed, unsigned bits) {
     x = modq(x, top);
     mpz_setbit(x.get_mpz_t(), bits - 1);
     if (mpz_even_p(x.get_mpz_t())) x += 1;
-    while (!isProbablePrime(x)) x += 2;
+    // Walk upward, and past 2^bits start again at 2^(bits-1) + 1, so q always has exactly `bits` bits
+    // (a prime is always found: there is one between 2^(bits-1) and 2^bits).
+    Integer bottom;
+    mpz_ui_pow_ui(bottom.get_mpz_t(), 2, bits - 1);
+    while (!isProbablePrime(x)) {
+        x += 2;
+        if (x >= top) x = bottom + 1;
+    }
     return x;
 }
 
@@ -214,6 +221,15 @@ bool checkItem(const Seed& curve_seed, const Integer& q, const Item& item, std::
         const Factor& f = item.factors[i];
         if (f.exponent == 0 || f.prime < 2 || (i > 0 && f.prime <= item.factors[i - 1].prime)) {
             error = at + "factors not ascending";
+            return false;
+        }
+        // Bound the power before computing it: f.prime >= 2^(pbits - 1), so if (pbits - 1) * exponent
+        // reaches N's bit length, f.prime^exponent is already larger than N. Without this, an exponent
+        // near 2^31 on a large factor asks GMP for gigabytes and the process dies.
+        if (f.prime > N) { error = at + "factors exceed the group order"; return false; }
+        const std::uint64_t pbits = mpz_sizeinbase(f.prime.get_mpz_t(), 2);
+        if ((pbits - 1) * std::uint64_t{f.exponent} >= mpz_sizeinbase(N.get_mpz_t(), 2)) {
+            error = at + "factor exponent too large";
             return false;
         }
         Integer pe;

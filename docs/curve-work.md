@@ -19,8 +19,9 @@ certificates and curves by conductor) are at github.com/kaito-zero/primechain-ma
 
 1. The field. `fieldSeed(network_id, anchor)` is SHA3-256 of a domain tag, the network and the anchor
    (the tip the block builds on), with the strings length-prefixed. `fieldPrime(field_seed, bits)` is
-   the least BPSW prime at or above (H mod 2^bits) with the top bit set, H being SHA3 output expanded
-   from the seed. There is no address in it, so every miner at one height works in the same field: a
+   the first BPSW prime walking up from (H mod 2^bits) with the top bit set, H being SHA3 output
+   expanded from the seed; past 2^bits the walk starts again at 2^(bits-1) + 1, so q always has exactly
+   the agreed size and a height can never get a field its own checker refuses. There is no address in it, so every miner at one height works in the same field: a
    validator derives q once per height and keeps it, and no miner can draw an easier field than
    another. The anchor is not known until the previous block is final, so no work can be done ahead
    of time.
@@ -41,7 +42,11 @@ For each item (`checkItem`):
 
 - the curve for the index is not singular, and P is on it;
 - the trace is inside the Hasse bound |t| <= 2 sqrt(q);
-- the factors are BPSW primes, strictly ascending, and multiply to N;
+- the factors are BPSW primes, strictly ascending, and multiply to N. No factor may exceed N, and an
+  exponent is refused before the power is computed when (bit length of the factor - 1) times the
+  exponent reaches the bit length of N, since the power would then exceed N. Without that bound an
+  exponent near 2^31 on a large factor makes GMP ask for gigabytes and kills the validator, whichever
+  submission it is checking;
 - [N]P is the identity, and the order of P, worked out from the factorization, has exactly one
   multiple in [q + 1 - 2 sqrt(q), q + 1 + 2 sqrt(q)]. That multiple is then the group order, so the
   trace is proven without counting points.
@@ -84,8 +89,12 @@ a few seconds of a miner and up to about 30 ms of a validator, once per height.
   `fieldPrime` matches PARI's prime for each seed.
 - `next_curvework_refusals`: on every vector, a wrong trace, a flipped trace sign, a point off the
   curve, a point used with another index, a changed exponent, a composite factor, a repeated trace, a
-  repeated index, a missing item, another field size, the items under another miner's curve seed and
-  the items in another field are each refused.
+  repeated index, a missing item, another field size, the items under another miner's curve seed,
+  the items in another field, exponents of 10^6, 5 x 10^7, 2^31 and 2^32 - 1 on the largest factor and
+  a factor larger than N are each refused. The group runs in about 50 ms under a 500 MB memory cap;
+  without the exponent bound it dies there with GMP's allocation failure.
+- The field prime keeps its size: a seed that walks past 2^4 wraps and gives 11, and 360 other seeds
+  from 4 to 128 bits all give a prime of exactly the asked size.
 
 ## Open questions
 

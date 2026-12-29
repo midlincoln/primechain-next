@@ -57,7 +57,8 @@ Seed curveSeed(const std::string& network_id, const Hash256& anchor, const Addre
 
 // Deterministic BPSW primality test.
 bool isProbablePrime(const Integer& n);
-// The field prime for a field seed: the least BPSW prime >= (H mod 2^bits) | 2^(bits-1).
+// The field prime for a field seed: the first BPSW prime walking up from (H mod 2^bits) | 2^(bits-1),
+// wrapping to 2^(bits-1) + 1 past 2^bits, so it always has exactly `bits` bits (bits >= 2).
 Integer fieldPrime(const Seed& field_seed, unsigned bits);
 // The curve with this index in a miner's list: a and b in [0, q).
 void curveCoefficients(const Seed& curve_seed, std::uint64_t index, const Integer& q, Integer& a, Integer& b);
