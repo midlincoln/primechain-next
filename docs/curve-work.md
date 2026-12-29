@@ -17,15 +17,18 @@ certificates and curves by conductor) are at github.com/kaito-zero/primechain-ma
 
 ## What a miner does
 
-1. The seed. `blockSeed(network_id, anchor, provider)` is SHA3-256 of a domain tag, the network, the
-   anchor (the tip the block builds on) and the miner's address, with the strings length-prefixed.
-   The anchor is not known until the previous block is final, so no work can be done ahead of time.
-   The address means items found by one miner do not check under another miner's seed, so they
+1. The field. `fieldSeed(network_id, anchor)` is SHA3-256 of a domain tag, the network and the anchor
+   (the tip the block builds on), with the strings length-prefixed. `fieldPrime(field_seed, bits)` is
+   the least BPSW prime at or above (H mod 2^bits) with the top bit set, H being SHA3 output expanded
+   from the seed. There is no address in it, so every miner at one height works in the same field: a
+   validator derives q once per height and keeps it, and no miner can draw an easier field than
+   another. The anchor is not known until the previous block is final, so no work can be done ahead
+   of time.
+2. The curve list. `curveSeed(network_id, anchor, provider)` is the same with another tag and the
+   miner's address. Items found by one miner do not check under another miner's curve seed, so they
    cannot be copied out of a submission seen on the network.
-2. The field. `fieldPrime(seed, bits)` is the least BPSW prime at or above (H mod 2^bits) with the top
-   bit set, H being SHA3 output expanded from the seed.
-3. The curves. Index i gives a curve y^2 = x^3 + a x + b over F_q, with a and b derived from the seed
-   and i. There is no end to the list.
+3. The curves. Index i gives a curve y^2 = x^3 + a x + b over F_q, with a and b derived from the curve
+   seed and i. There is no end to the list.
 4. The items. The miner counts points on curves (SEA point counting) until it has `count` items with
    distinct traces. An item is the index, the trace t, a point P and the factorization of
    N = q + 1 - t.
@@ -43,9 +46,16 @@ For each item (`checkItem`):
   multiple in [q + 1 - 2 sqrt(q), q + 1 + 2 sqrt(q)]. That multiple is then the group order, so the
   trace is proven without counting points.
 
-For the block (`checkBlock`): the right number of items, no index twice, no trace twice (distinct
-traces are distinct isogeny classes over F_q, so one counted curve cannot be offered several times
-through isogenous copies).
+For the submission (`checkBlock`, given the height's q): q has the agreed size, the right number of
+items, no index twice, no trace twice (distinct traces are distinct isogeny classes over F_q, so one
+counted curve cannot be offered several times through isogenous copies).
+
+The cheap conditions come first: the block-level ones for all items, then within an item the curve,
+the Hasse bound and the product of the factors, and only then BPSW on the factors and the scalar
+multiplications. That refuses most malformed items cheaply, but an item can be right up to the last
+scalar multiplication, so the full cost can always be forced. Hence the rule for the engine: check
+the curve work only for the submission that is going to be used, never for every submission that
+arrives.
 
 The checker needs only GMP and SHA3, which the validator already links.
 
@@ -53,7 +63,7 @@ The checker needs only GMP and SHA3, which the validator already links.
 
 Checking, from `primechain-curvework-tests bench` (one core):
 
-| field bits | check per item | field prime per block |
+| field bits | check per item | field prime per height |
 | --- | --- | --- |
 | 64 | 0.43 ms | 0.05 ms |
 | 128 | 1.04 ms | 0.11 ms |
@@ -61,23 +71,28 @@ Checking, from `primechain-curvework-tests bench` (one core):
 
 Finding 4 items with PARI's SEA on one core: about 2.8 s at 128 bits, about 4.6 s at 160 bits.
 
-So a block with 4 items at 128 bits asks a few seconds of a miner and about 4 ms of each validator.
+These are from a fast machine. On a single core validator with the chain running beside it, an item
+at 128 bits has measured 4.6 to 6.8 ms and the field prime about 0.8 ms, so a block with 4 items asks
+a few seconds of a miner and up to about 30 ms of a validator, once per height.
 
 ## Tests
 
-- `next_curvework_unit`: BPSW against base 2 strong pseudoprimes and strong Lucas pseudoprimes, and a
-  fixed vector for the block seed, which changes with each of its inputs.
+- `next_curvework_unit`: BPSW against base 2 strong pseudoprimes and strong Lucas pseudoprimes; fixed
+  vectors for both seeds; two miners at one height share the field seed but not the curve seed; each
+  input changes the seeds that depend on it.
 - `next_curvework_vectors`: 12 blocks from PARI (3 each at 32, 64, 128 and 192 bits) are accepted, and
   `fieldPrime` matches PARI's prime for each seed.
 - `next_curvework_refusals`: on every vector, a wrong trace, a flipped trace sign, a point off the
   curve, a point used with another index, a changed exponent, a composite factor, a repeated trace, a
-  repeated index, a missing item and another field size are each refused.
+  repeated index, a missing item, another field size, the items under another miner's curve seed and
+  the items in another field are each refused.
 
 ## Open questions
 
 1. Where the items go. The natural place is the closing prime's submission, since the block's miner is
    the one paid, but range submissions are another option.
-2. The parameters: field bits and item count, and whether they should move with the chain height.
+2. The parameters: 128 bits to start with; the item count, and whether either should move with the
+   chain height.
 3. Items are independent, so a miner can find them on several cores at once. This sets an amount of
    work per block, not a sequential delay. More items at a smaller field size make the cost steadier;
    fewer items at a larger size make it harder to parallelize.

@@ -138,16 +138,28 @@ struct Curve {
 
 }  // namespace
 
-Seed blockSeed(const std::string& network_id, const Hash256& anchor, const Address& provider) {
+namespace {
+std::vector<std::uint8_t> seedInput(const std::string& tag, const std::string& network_id, const Hash256& anchor) {
     std::vector<std::uint8_t> in;
     auto put = [&in](const std::string& v) {
         for (int s = 3; s >= 0; --s) in.push_back(static_cast<std::uint8_t>(v.size() >> (8 * s)));
         in.insert(in.end(), v.begin(), v.end());
     };
-    put("primechain-next curve work v1");
+    put(tag);
     put(network_id);
     in.insert(in.end(), anchor.begin(), anchor.end());
-    put(provider);
+    return in;
+}
+}  // namespace
+
+Seed fieldSeed(const std::string& network_id, const Hash256& anchor) {
+    return primechain::crypto::sha3_256(seedInput("primechain-next curve field v1", network_id, anchor));
+}
+
+Seed curveSeed(const std::string& network_id, const Hash256& anchor, const Address& provider) {
+    auto in = seedInput("primechain-next curve list v1", network_id, anchor);
+    for (int s = 3; s >= 0; --s) in.push_back(static_cast<std::uint8_t>(provider.size() >> (8 * s)));
+    in.insert(in.end(), provider.begin(), provider.end());
     return primechain::crypto::sha3_256(in);
 }
 
@@ -161,8 +173,8 @@ bool isProbablePrime(const Integer& n) {
     return strongProbablePrimeBase2(n) && strongLucasProbablePrime(n);
 }
 
-Integer fieldPrime(const Seed& seed, unsigned bits) {
-    Integer x = derive(seed, "q", 0, bits);
+Integer fieldPrime(const Seed& field_seed, unsigned bits) {
+    Integer x = derive(field_seed, "q", 0, bits);
     Integer top;
     mpz_ui_pow_ui(top.get_mpz_t(), 2, bits);
     x = modq(x, top);
@@ -172,16 +184,16 @@ Integer fieldPrime(const Seed& seed, unsigned bits) {
     return x;
 }
 
-void curveCoefficients(const Seed& seed, std::uint64_t index, const Integer& q, Integer& a, Integer& b) {
+void curveCoefficients(const Seed& curve_seed, std::uint64_t index, const Integer& q, Integer& a, Integer& b) {
     const unsigned bits = static_cast<unsigned>(mpz_sizeinbase(q.get_mpz_t(), 2));
-    a = modq(derive(seed, "a", index, bits), q);
-    b = modq(derive(seed, "b", index, bits), q);
+    a = modq(derive(curve_seed, "a", index, bits), q);
+    b = modq(derive(curve_seed, "b", index, bits), q);
 }
 
-bool checkItem(const Seed& seed, const Integer& q, const Item& item, std::string& error) {
+bool checkItem(const Seed& curve_seed, const Integer& q, const Item& item, std::string& error) {
     const std::string at = "item " + std::to_string(item.index) + ": ";
     Integer a, b;
-    curveCoefficients(seed, item.index, q, a, b);
+    curveCoefficients(curve_seed, item.index, q, a, b);
     if (modq(4 * a * a * a + 27 * b * b, q) == 0) { error = at + "singular curve"; return false; }
     if (item.x < 0 || item.x >= q || item.y < 0 || item.y >= q) { error = at + "point out of range"; return false; }
     if (modq(item.y * item.y - (item.x * item.x * item.x + a * item.x + b), q) != 0) {
@@ -200,17 +212,18 @@ bool checkItem(const Seed& seed, const Integer& q, const Item& item, std::string
     Integer prod = 1;
     for (std::size_t i = 0; i < item.factors.size(); ++i) {
         const Factor& f = item.factors[i];
-        if (f.exponent == 0 || (i > 0 && f.prime <= item.factors[i - 1].prime)) {
+        if (f.exponent == 0 || f.prime < 2 || (i > 0 && f.prime <= item.factors[i - 1].prime)) {
             error = at + "factors not ascending";
             return false;
         }
-        if (!isProbablePrime(f.prime)) { error = at + "factor " + f.prime.get_str() + " is not prime"; return false; }
         Integer pe;
         mpz_pow_ui(pe.get_mpz_t(), f.prime.get_mpz_t(), f.exponent);
         prod *= pe;
         if (prod > N) { error = at + "factors exceed the group order"; return false; }
     }
     if (prod != N) { error = at + "factors do not multiply to q + 1 - t"; return false; }
+    for (const Factor& f : item.factors)  // BPSW only once the product is right
+        if (!isProbablePrime(f.prime)) { error = at + "factor " + f.prime.get_str() + " is not prime"; return false; }
     const Curve c{q, a};
     const Jac P{item.x, item.y, 1};
     if (c.mul(P, N).Z != 0) { error = at + "[N]P is not the identity"; return false; }
@@ -229,18 +242,20 @@ bool checkItem(const Seed& seed, const Integer& q, const Item& item, std::string
     return true;
 }
 
-bool checkBlock(const Seed& seed, const Params& params, const std::vector<Item>& items, std::string& error) {
+bool checkBlock(const Seed& curve_seed, const Integer& q, const Params& params, const std::vector<Item>& items,
+                std::string& error) {
     if (params.bits < kMinBits || params.bits > kMaxBits) { error = "field size out of range"; return false; }
+    if (mpz_sizeinbase(q.get_mpz_t(), 2) != params.bits) { error = "the field prime is not of the agreed size"; return false; }
     if (items.size() != params.count) { error = "wrong number of items"; return false; }
-    const Integer q = fieldPrime(seed, params.bits);
     std::set<std::uint64_t> indices;
     std::set<std::pair<bool, Integer>> traces;
-    for (const Item& it : items) {
+    for (const Item& it : items) {  // the cheap block-level conditions for every item first
         if (!indices.insert(it.index).second) { error = "repeated curve index " + std::to_string(it.index); return false; }
         const bool neg = it.traceNegative && it.trace != 0;
         if (!traces.insert({neg, it.trace}).second) { error = "repeated trace (same isogeny class)"; return false; }
-        if (!checkItem(seed, q, it, error)) return false;
     }
+    for (const Item& it : items)
+        if (!checkItem(curve_seed, q, it, error)) return false;
     return true;
 }
 

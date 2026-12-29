@@ -60,56 +60,63 @@ void unit() {
     // strong Lucas pseudoprimes with Selfridge parameters (caught by the base 2 half)
     for (unsigned long c : {5459ul, 5777ul, 10877ul, 16109ul, 18971ul, 22499ul}) CHECK(!isProbablePrime(Integer(c)));
     CHECK(isProbablePrime(Integer("170141183460469231731687303715884105727")));   // 2^127 - 1
-    // the block seed: a fixed vector (next/tools/curvework/find.py seed), and each input changes it
+    // the seeds: fixed vectors (next/tools/curvework/find.py seed), and what each depends on
     primechain::Hash256 anchor{};
     for (int i = 0; i < 32; ++i) anchor[i] = static_cast<std::uint8_t>(i);
-    const Seed s = blockSeed("pcnext-testnet-8", anchor, "pc1example");
-    CHECK(s == seedFromHex("52096348f0ecd4e143816d123e0fa872f4ddccd588ec3f968e3c1ba4bcebbd67"));
-    CHECK(blockSeed("pcnext-testnet-9", anchor, "pc1example") != s);
-    CHECK(blockSeed("pcnext-testnet-8", anchor, "pc1other") != s);
+    const Seed f = fieldSeed("pcnext-testnet-8", anchor);
+    const Seed c = curveSeed("pcnext-testnet-8", anchor, "pc1example");
+    CHECK(f == seedFromHex("c1daddc88f4ce278ba1f6e29b17de53eac130c6f2b67411ef92e7ecee07c1bec"));
+    CHECK(c == seedFromHex("40130aee98b752114c9fbbfb5da8893af4dd71329c02094c6e43f5ff3a983f97"));
+    CHECK(curveSeed("pcnext-testnet-8", anchor, "pc1other") ==
+          seedFromHex("9ad1475e24c24518e28f50f1b2ab8bd1988534ef2ab78c7f14c577bb12a29135"));
+    CHECK(f != c);  // the two tags keep them apart even with an empty address
+    CHECK(fieldSeed("pcnext-testnet-8", anchor) != curveSeed("pcnext-testnet-8", anchor, ""));
+    CHECK(fieldSeed("pcnext-testnet-9", anchor) != f);
+    CHECK(curveSeed("pcnext-testnet-9", anchor, "pc1example") != c);
+    CHECK(curveSeed("pcnext-testnet-8", anchor, "pc1other") != c);
+    CHECK(curveSeed("pcnext-testnet-", anchor, "8pc1example") != c);  // length prefixes
     anchor[31] ^= 1;
-    CHECK(blockSeed("pcnext-testnet-8", anchor, "pc1example") != s);
-    // length prefixes: moving a byte from the network to the address gives another seed
-    anchor[31] ^= 1;
-    CHECK(blockSeed("pcnext-testnet-", anchor, "8pc1example") != s);
-    CHECK(!isProbablePrime(Integer("170141183460469231731687303715884105729")));
+    CHECK(fieldSeed("pcnext-testnet-8", anchor) != f);
+    CHECK(curveSeed("pcnext-testnet-8", anchor, "pc1example") != c);
 }
 
 void vectors() {
     for (const Vec& v : kVectors) {
-        const Seed seed = seedFromHex(v.seedHex);
-        CHECK(fieldPrime(seed, v.bits) == Integer(v.q));
+        CHECK(fieldPrime(seedFromHex(v.fieldSeedHex), v.bits) == Integer(v.q));
         std::string error;
-        const bool ok = checkBlock(seed, Params{v.bits, 4}, itemsOf(v), error);
+        const bool ok = checkBlock(seedFromHex(v.curveSeedHex), Integer(v.q), Params{v.bits, 4}, itemsOf(v), error);
         if (!ok) std::printf("vector %u bits: %s\n", v.bits, error.c_str());
         CHECK(ok);
     }
 }
 
-void expectRefused(const Vec& v, const std::function<void(std::vector<Item>&, Params&)>& tamper, const char* what) {
+void expectRefused(const Vec& v, const std::function<void(std::vector<Item>&, Params&, Seed&, Integer&)>& tamper,
+                   const char* what) {
     std::vector<Item> items = itemsOf(v);
     Params params{v.bits, 4};
-    tamper(items, params);
+    Seed curves = seedFromHex(v.curveSeedHex);
+    Integer q(v.q);
+    tamper(items, params, curves, q);
     std::string error;
-    const bool ok = checkBlock(seedFromHex(v.seedHex), params, items, error);
+    const bool ok = checkBlock(curves, q, params, items, error);
     if (ok) std::printf("not refused: %s\n", what);
     CHECK(!ok);
 }
 
 void refusals() {
     for (const Vec& v : kVectors) {
-        expectRefused(v, [](auto& it, auto&) { it[0].trace += 2; }, "wrong trace");
-        expectRefused(v, [](auto& it, auto&) { it[1].traceNegative = !it[1].traceNegative; }, "trace sign flipped");
-        expectRefused(v, [](auto& it, auto&) { it[0].y += 1; }, "point off the curve");
-        expectRefused(v, [](auto& it, auto&) { it[2].index += 1000; }, "point used with another curve");
-        expectRefused(v, [](auto& it, auto&) { it[0].factors.back().exponent += 1; }, "factor exponent changed");
+        expectRefused(v, [](auto& it, auto&, auto&, auto&) { it[0].trace += 2; }, "wrong trace");
+        expectRefused(v, [](auto& it, auto&, auto&, auto&) { it[1].traceNegative = !it[1].traceNegative; }, "trace sign flipped");
+        expectRefused(v, [](auto& it, auto&, auto&, auto&) { it[0].y += 1; }, "point off the curve");
+        expectRefused(v, [](auto& it, auto&, auto&, auto&) { it[2].index += 1000; }, "point used with another curve");
+        expectRefused(v, [](auto& it, auto&, auto&, auto&) { it[0].factors.back().exponent += 1; }, "factor exponent changed");
         // a composite "factor": merge the first two distinct primes that appear once
         {
             std::vector<Item> probe = itemsOf(v);
             for (std::size_t k = 0; k < probe.size(); ++k) {
                 auto& fs = probe[k].factors;
                 if (fs.size() >= 2 && fs[0].exponent == 1 && fs[1].exponent == 1) {
-                    expectRefused(v, [k](auto& it, auto&) {
+                    expectRefused(v, [k](auto& it, auto&, auto&, auto&) {
                         auto& f = it[k].factors;
                         Factor merged{f[0].prime * f[1].prime, 1};
                         f.erase(f.begin(), f.begin() + 2);
@@ -121,10 +128,18 @@ void refusals() {
                 }
             }
         }
-        expectRefused(v, [](auto& it, auto&) { it[3] = it[2]; it[3].index += 1; }, "repeated trace");
-        expectRefused(v, [](auto& it, auto&) { it[3].index = it[0].index; }, "repeated index");
-        expectRefused(v, [](auto& it, auto&) { it.pop_back(); }, "too few items");
-        expectRefused(v, [](auto&, auto& p) { p.bits += 1; }, "another field size");
+        expectRefused(v, [](auto& it, auto&, auto&, auto&) { it[3] = it[2]; it[3].index += 1; }, "repeated trace");
+        expectRefused(v, [](auto& it, auto&, auto&, auto&) { it[3].index = it[0].index; }, "repeated index");
+        expectRefused(v, [](auto& it, auto&, auto&, auto&) { it.pop_back(); }, "too few items");
+        expectRefused(v, [](auto&, auto& p, auto&, auto&) { p.bits += 1; }, "another field size");
+        // the items of one miner under another miner's curve seed (same height, same field): copied
+        expectRefused(v, [](auto&, auto&, auto& c, auto&) { c[0] ^= 1; }, "items copied into another miner's submission");
+        // the right curves in another field
+        expectRefused(v, [&v](auto&, auto&, auto&, auto& q) {
+            Seed other = seedFromHex(v.fieldSeedHex);
+            other[0] ^= 1;
+            q = fieldPrime(other, v.bits);
+        }, "another field prime");
     }
 }
 
@@ -134,7 +149,7 @@ void bench() {
         int n = 0;
         for (const Vec& v : kVectors) {
             if (v.bits != bits) continue;
-            const Seed seed = seedFromHex(v.seedHex);
+            const Seed seed = seedFromHex(v.curveSeedHex);
             const Integer q(v.q);
             const std::vector<Item> items = itemsOf(v);
             const int reps = 50;
@@ -148,10 +163,10 @@ void bench() {
             n += reps * static_cast<int>(items.size());
         }
         const auto t1 = std::chrono::steady_clock::now();
-        const Seed s0 = seedFromHex(kVectors[0].seedHex);
+        const Seed s0 = seedFromHex(kVectors[0].fieldSeedHex);
         for (int r = 0; r < 20; ++r) (void)fieldPrime(s0, bits);
         const double fp = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / 20;
-        std::printf("bits %3u: check %.3f ms per item (%d checks), field prime %.3f ms per block\n", bits, total / n, n, fp);
+        std::printf("bits %3u: check %.3f ms per item (%d checks), field prime %.3f ms per height\n", bits, total / n, n, fp);
     }
 }
 
