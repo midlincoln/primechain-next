@@ -1971,7 +1971,11 @@ void Daemon::mine(std::uint64_t now) {
     if (key != mine_key_ || !submission_) {
         mine_key_ = key;
         // The same small-number mining as the reference miner (shared library, mining.hpp).
-        const mining::ChainView view{config_.network_id, e.tip(), e.chainFrontier(), e.acceptedFrontier()};
+        // Curve work with the built-in finder only (fields up to 62 bits): an external finder takes seconds
+        // and would hold up the event loop, so above that the dev miner leaves primes to external miners.
+        const mining::ChainView view{config_.network_id, e.tip(), e.chainFrontier(), e.acceptedFrontier(),
+                                     static_cast<std::uint64_t>(e.parameter(Param::CurveWorkBits)),
+                                     static_cast<std::uint64_t>(e.parameter(Param::CurveWorkItems))};
         std::string error;
         const auto work = mining::nextWork(view, miner_.public_key, miner_.secret_key, config_.dev_miner_chunk, error);
         if (!work) { logLine("dev miner: " + error); return; }
@@ -2005,6 +2009,8 @@ wire::Status Daemon::statusMessage() const {
     s.build = std::string(buildCommit()).substr(0, 64);
     s.chain_frontier = e.chainFrontier();
     s.accepted_frontier = e.acceptedFrontier();
+    s.curve_bits = static_cast<std::uint64_t>(e.parameter(Param::CurveWorkBits));
+    s.curve_items = static_cast<std::uint64_t>(e.parameter(Param::CurveWorkItems));
     // A3.2 N4: a follower knows the open block only from its upstream validator. Its accepted frontier is
     // reported when the upstream is at the follower's own verified tip (advice for the miner: ranges are
     // checked by the validators whatever it says).

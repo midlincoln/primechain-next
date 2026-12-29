@@ -44,9 +44,11 @@ int usage() {
                  "  mine --network ID --key FILE --connect HOST:PORT [--connect HOST:PORT ...]\n"
                  "       [--bind ADDR] [--chunk N (1,000)] [--period-ms MS (200)] [--seconds S] [--height H]\n"
                  "       [--passphrase-file FILE]       for a locked key file (else PRIMECHAIN_NEXT_WALLET_PASSPHRASE)\n"
+                 "       [--curve-finder CMD]           curve work above 62 bits, e.g.\n"
+                 "                                        \"python3 next/tools/curvework/find.py find\" (docs/curve-work.md)\n"
                  "                                        mine ranges and primes, submitting on the public port\n"
                  "  pipeline-mine --network ID --key FILE --connect HOST:PORT [--connect HOST:PORT ...]\n"
-                 "       [--chunk N (1,000)] [--status-ms MS (60)] [--seconds S] [--passphrase-file FILE]\n"
+                 "       [--chunk N (1,000)] [--status-ms MS (60)] [--seconds S] [--passphrase-file FILE] [--curve-finder CMD]\n"
                  "                                        as mine, but polls every validator at once and sends the\n"
                  "                                        range and the closing prime back to back (one round trip)\n"
                  "  ring-mine --network ID --key FILE --connect HOST:PORT --query PATH --vectors FILE\n"
@@ -68,6 +70,12 @@ bool parse(int argc, char** argv, Args& a) {
         else a.options[k.substr(2)] = argv[++i];
     }
     return true;
+}
+
+// Curve work: an external finder if --curve-finder is given, else the built-in one (small fields only).
+mining::CurveFinder curveFinder(const Args& a) {
+    const auto it = a.options.find("curve-finder");
+    return it == a.options.end() ? mining::CurveFinder{} : mining::externalCurveFinder(it->second);
 }
 
 std::uint64_t number(const Args& a, const std::string& key, std::uint64_t fallback) {
@@ -105,6 +113,7 @@ int mine(const Args& a) {
         endpoints.push_back(e);
     }
     const std::uint64_t chunk = number(a, "chunk", 1000), period = number(a, "period-ms", 200);
+    const mining::CurveFinder finder = curveFinder(a);
     const std::uint64_t until_height = number(a, "height", 0);
     const double deadline = a.options.count("seconds") ? seconds() + static_cast<double>(number(a, "seconds", 0)) : 0;
     const Address address = addressOfKey(key.public_key);
@@ -146,8 +155,9 @@ int mine(const Args& a) {
             sleepMs(period);
             continue;
         }
-        const mining::ChainView view{network, status->tip, status->chain_frontier, status->accepted_frontier};
-        const auto work = mining::nextWork(view, key.public_key, key.secret_key, chunk, error);
+        const mining::ChainView view{network, status->tip, status->chain_frontier, status->accepted_frontier,
+                                     status->curve_bits, status->curve_items};
+        const auto work = mining::nextWork(view, key.public_key, key.secret_key, chunk, error, finder);
         if (!work) { std::cerr << "mine: " << error << "\n"; return 1; }
         const bool prime = std::holds_alternative<PrimeSubmission>(*work);
         const wire::Message m = std::visit([](const auto& x) { return wire::Message(x); }, *work);
@@ -311,6 +321,7 @@ int pipelineMine(const Args& a) {
     const std::string pass_file = a.options.count("passphrase-file") ? a.options.at("passphrase-file") : "";
     if (!loadKey(key_path, pass_file, key, error, true)) { std::cerr << "pipeline-mine: " << error << "\n"; return 1; }
     const std::uint64_t chunk = number(a, "chunk", 1000), status_ms = number(a, "status-ms", 60);
+    const mining::CurveFinder finder = curveFinder(a);
     const double deadline = a.options.count("seconds") ? seconds() + static_cast<double>(number(a, "seconds", 0)) : 0;
     constexpr int kInFlight = 2;
 
@@ -347,10 +358,10 @@ int pipelineMine(const Args& a) {
     std::uint64_t height = 0;
 
     auto submit = [&](Peer& peer, const wire::Status& s) {
-        mining::ChainView view{network, s.tip, s.chain_frontier, s.accepted_frontier};
+        mining::ChainView view{network, s.tip, s.chain_frontier, s.accepted_frontier, s.curve_bits, s.curve_items};
         std::vector<mining::Work> works;
         while (works.size() < 2) {
-            auto work = mining::nextWork(view, key.public_key, key.secret_key, chunk, error);
+            auto work = mining::nextWork(view, key.public_key, key.secret_key, chunk, error, finder);
             if (!work) { std::cerr << "pipeline-mine: " << error << "\n"; return false; }
             works.push_back(*work);
             if (std::holds_alternative<PrimeSubmission>(*work)) break;
@@ -459,7 +470,8 @@ int status(const Args& a) {
     if (!s) { std::cerr << "status: " << error << "\n"; return 1; }
     std::cout << "height: " << s->height << "\ntip: " << hex(s->tip) << "\nchain_frontier: " << s->chain_frontier.get_str()
               << "\naccepted_frontier: " << s->accepted_frontier.get_str() << "\ninstance: " << s->instance.h << " "
-              << s->instance.k << "\nround: " << s->round << "\nbuild: " << s->build << "\n";
+              << s->instance.k << "\nround: " << s->round << "\nbuild: " << s->build << "\ncurve_work: " << s->curve_items
+              << " items at " << s->curve_bits << " bits\n";
     return 0;
 }
 

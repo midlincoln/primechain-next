@@ -883,6 +883,41 @@ bool Engine::checkPrimeArithmetic(const Integer& p, const Integer& witness, cons
     return checkPratt(p, witness, factors, steps, error);  // D2 revised: self-contained
 }
 
+bool Engine::checkCurveWork(const Address& provider, const std::vector<curvework::Item>& items, std::string& error) const {
+    const u128 count = parameter(Param::CurveWorkItems);
+    if (items.size() != count) {  // cheap, and covers "off": no items while [100] is 0
+        error = "curve work: " + std::to_string(items.size()) + " items, the chain asks for " + std::to_string(static_cast<std::uint64_t>(count));
+        return false;
+    }
+    if (count == 0) return true;
+    CurveMemo& m = *curve_memo_;
+    const u128 bits = parameter(Param::CurveWorkBits);
+    if (m.tip != tip_ || m.bits != bits || m.q == 0) {  // a new height: derive its field once
+        m.tip = tip_;
+        m.bits = bits;
+        m.q = curvework::fieldPrime(curvework::fieldSeed(policy_.network_id, tip_), static_cast<unsigned>(bits));
+        m.results.clear();
+    }
+    Writer w;
+    w.text("primechain-next/curve-work-check");
+    w.text(provider);
+    w.varint(static_cast<std::uint64_t>(count));
+    w.bytes(encodeCurveItems(items));
+    const Hash256 key = sha3(w.data());
+    if (const auto it = m.results.find(key); it != m.results.end()) {
+        error = it->second;
+        return error.empty();
+    }
+    std::string why;
+    const curvework::Params params{static_cast<unsigned>(bits), static_cast<std::uint32_t>(count)};
+    const bool ok = curvework::checkBlock(curvework::curveSeed(policy_.network_id, tip_, provider), m.q, params, items, why);
+    ++m.checks;
+    if (m.results.size() >= 4096) m.results.clear();  // bounded; a flood only costs rechecks
+    m.results[key] = ok ? std::string() : "curve work: " + why;
+    error = m.results[key];
+    return ok;
+}
+
 bool Engine::validatePrime(const PrimeSubmission& s, std::string& error) const {
     if (s.version != kVersion1) { error = "unsupported prime version"; return false; }
     if (s.network_id != policy_.network_id) { error = "wrong network"; return false; }
@@ -946,6 +981,7 @@ std::optional<Block> Engine::closeBlock(const PrimeSubmission& prime, std::strin
     accepted.witness = prime.witness;
     accepted.factors = prime.factors;
     accepted.steps = prime.steps;
+    accepted.curve_items = prime.curve_items;
     accepted.provider = prime.provider;
     accepted.submission_hash = submissionHash(prime);  // covers the signature bytes
     PrimeContents candidates;
@@ -978,6 +1014,7 @@ std::optional<Block> Engine::closeAccepted(const AcceptedPrime& accepted, const 
                                            std::string& error) {
     if (accepted.version != kVersion1 || accepted.provider.empty()) { error = "invalid accepted prime"; return std::nullopt; }
     if (!checkPrimeArithmetic(accepted.prime, accepted.witness, accepted.factors, accepted.steps, error)) return std::nullopt;
+    if (!checkCurveWork(accepted.provider, accepted.curve_items, error)) return std::nullopt;
     // A3.2 N2: at most [8] transfers in a block, and as many governance transactions, ring commits and
     // ring payees (each list on its own); and the block's contents must leave its prime value sendable
     // in a validator message ([72] minus kValueMessageOverhead). Strict (a proposed or replayed block):
@@ -2140,6 +2177,7 @@ AcceptedPrime Engine::acceptedFrom(const PrimeSubmission& prime) {
     accepted.witness = prime.witness;
     accepted.factors = prime.factors;
     accepted.steps = prime.steps;
+    accepted.curve_items = prime.curve_items;
     accepted.provider = prime.provider;
     accepted.submission_hash = submissionHash(prime);  // covers the signature bytes
     return accepted;
@@ -2208,9 +2246,11 @@ bool Engine::submitPrime(const PrimeSubmission& s, std::string& error) {
 }
 
 std::optional<PrimeSubmission> Engine::bestPendingPrime() const {
+    // The first prime whose cheap checks pass and then whose curve work passes: curve work is checked
+    // only for the submission about to be used, one at a time, and a refused one is remembered for the tip.
     std::string ignored;
     for (const auto& p : pending_primes_)
-        if (validatePrime(p, ignored)) return p;
+        if (validatePrime(p, ignored) && checkCurveWork(p.provider, p.curve_items, ignored)) return p;
     return std::nullopt;
 }
 

@@ -132,6 +132,8 @@ const std::vector<ParamSpec> kSpecs = {
     {Param::TransactionPieces, "pieces the transfers of a block list", 1000, 1000000, 2000},
     {Param::ValidatorPay, "pay per validator per epoch", 0, kMaxMoney, 500000},  // capped by kPayShareBp of the fund's income
     {Param::ValidatorWorkBp, "blocks signed to be paid, share of the epoch (bp)", 1, kBp, 5000},
+    {Param::CurveWorkBits, "curve work: field size (bits)", 32, 256, 128},
+    {Param::CurveWorkItems, "curve work: items per closing prime", 0, 16, 0},  // a network turns it on (genesis or vote)
 };
 
 u128 at(const ParameterValues& v, Param id) { return v.at(static_cast<std::uint32_t>(id)); }

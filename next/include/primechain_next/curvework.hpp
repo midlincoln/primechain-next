@@ -29,9 +29,12 @@ namespace primechain::next::curvework {
 
 using Seed = std::array<std::uint8_t, 32>;
 
+constexpr std::size_t kMaxItemFactors = 64;  // factors of N in one item, at most
+
 struct Factor {
     Integer prime;
     std::uint32_t exponent{1};
+    bool operator==(const Factor&) const = default;
 };
 
 struct Item {
@@ -40,6 +43,7 @@ struct Item {
     bool traceNegative{false};
     Integer x, y;             // the point P
     std::vector<Factor> factors;  // N = q + 1 - t, primes strictly ascending
+    bool operator==(const Item&) const = default;
 };
 
 struct Params {
@@ -71,5 +75,20 @@ bool checkItem(const Seed& curve_seed, const Integer& q, const Item& item, std::
 // weapon if anyone can make a validator check it for free.
 bool checkBlock(const Seed& curve_seed, const Integer& q, const Params& params, const std::vector<Item>& items,
                 std::string& error);
+
+// Finding items, for miners. Validators never call these.
+//
+// A built-in finder for fields of at most kSmallFinderBits bits (baby-step giant-step on a point's
+// order, Pollard rho for N), enough for tests and test networks. Larger fields need SEA point
+// counting: an external finder such as next/tools/curvework/find.py.
+constexpr unsigned kSmallFinderBits = 62;
+// `count` items with distinct traces from the start of the miner's curve list; false with an error
+// if q has more than kSmallFinderBits bits.
+bool findItemsSmall(const Seed& curve_seed, const Integer& q, std::uint32_t count, std::vector<Item>& out,
+                    std::string& error);
+// Reads the item lines of find.py's output ("item INDEX t T x X y Y N p^e p^e ..."); other lines
+// are ignored. False with an error on a malformed item line.
+bool parseFinderOutput(const std::string& text, std::vector<Item>& out, std::string& error);
+std::string toHex(const Seed& seed);
 
 }  // namespace primechain::next::curvework

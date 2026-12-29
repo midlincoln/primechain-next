@@ -262,6 +262,8 @@ struct BodyWriter {
         w.text(s.build);
         w.integer(s.chain_frontier);
         w.integer(s.accepted_frontier);
+        w.varint(s.curve_bits);
+        w.varint(s.curve_items);
     }
     void operator()(const AccountRequest& a) const { w.text(a.address); }
     void operator()(const PuzzleRequest& q) const { w.hash(q.after); }
@@ -507,7 +509,8 @@ bool decodeTyped(Type type, const Bytes& body, Message& out, const Limits& limit
         Status s;
         if (!r.varint(s.protocol_version) || !r.hash(s.genesis) || !r.varint(s.height) || !r.hash(s.tip) ||
             !r.varint(s.instance.h) || !r.varint(s.instance.k) || !r.varint(s.round) || !r.text(s.build, kMaxBuild) ||
-            !r.integer(s.chain_frontier) || !r.integer(s.accepted_frontier))
+            !r.integer(s.chain_frontier) || !r.integer(s.accepted_frontier) || !r.varint(s.curve_bits) ||
+            !r.varint(s.curve_items))
             return fail("bad status");
         return finish(std::move(s));
     }

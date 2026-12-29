@@ -64,6 +64,46 @@ bool readPratt(Reader& r, Integer& witness, std::vector<Integer>& factors, std::
     return true;
 }
 
+
+// Curve work items (docs/curve-work.md). The encoding is canonical: a zero trace has no sign, and an
+// exponent fits 32 bits and is at least 1, so each list of items has one encoding.
+void writeCurveItems(Writer& w, const std::vector<curvework::Item>& items) {
+    w.varint(items.size());
+    for (const auto& it : items) {
+        w.varint(it.index);
+        w.integer(it.trace);
+        w.varint(it.traceNegative && it.trace != 0 ? 1 : 0);
+        w.integer(it.x);
+        w.integer(it.y);
+        w.varint(it.factors.size());
+        for (const auto& f : it.factors) {
+            w.integer(f.prime);
+            w.varint(f.exponent);
+        }
+    }
+}
+
+bool readCurveItems(Reader& r, std::vector<curvework::Item>& items) {
+    std::uint64_t count = 0;
+    if (!r.varint(count) || count > kMaxCurveItems || count > r.remaining()) return false;
+    items.resize(count);
+    for (auto& it : items) {
+        std::uint64_t sign = 0, factors = 0;
+        if (!r.varint(it.index) || !r.integer(it.trace) || !r.varint(sign) || sign > 1 || (sign == 1 && it.trace == 0) ||
+            !r.integer(it.x) || !r.integer(it.y) || !r.varint(factors) || factors > curvework::kMaxItemFactors ||
+            factors > r.remaining())
+            return false;
+        it.traceNegative = sign == 1;
+        it.factors.resize(factors);
+        for (auto& f : it.factors) {
+            std::uint64_t e = 0;
+            if (!r.integer(f.prime) || !r.varint(e) || e == 0 || e > 0xffffffffull) return false;
+            f.exponent = static_cast<std::uint32_t>(e);
+        }
+    }
+    return true;
+}
+
 void writePrimeFields(Writer& w, const PrimeSubmission& p) {
     w.varint(kPrimeTag);
     w.varint(p.version);
@@ -71,6 +111,7 @@ void writePrimeFields(Writer& w, const PrimeSubmission& p) {
     w.hash(p.anchor);
     w.integer(p.prime);
     writePratt(w, p.witness, p.factors, p.steps);
+    writeCurveItems(w, p.curve_items);
     w.text(p.provider);
     w.bytes(p.public_key);
 }
@@ -261,7 +302,7 @@ bool readRange(Reader& r, RangeSubmission& out, const Limits& l, bool with_signa
 
 bool readPrime(Reader& r, PrimeSubmission& out, const Limits& l) {
     return expectTag(r, kPrimeTag, out.version) && r.text(out.network_id, l.max_text) && r.hash(out.anchor) &&
-           r.integer(out.prime) && readPratt(r, out.witness, out.factors, out.steps) &&
+           r.integer(out.prime) && readPratt(r, out.witness, out.factors, out.steps) && readCurveItems(r, out.curve_items) &&
            r.text(out.provider, l.max_text) && r.bytes(out.public_key, l.max_key_bytes) &&
            r.bytes(out.signature, l.max_signature_bytes);
 }
@@ -326,8 +367,8 @@ bool readValidator(Reader& r, ValidatorRecord& v, const Limits& l) {
 
 bool readAcceptedPrime(Reader& r, AcceptedPrime& out, const Limits& l) {
     return expectTag(r, kAcceptedPrimeTag, out.version) && r.integer(out.prime) &&
-           readPratt(r, out.witness, out.factors, out.steps) && r.text(out.provider, l.max_text) &&
-           r.hash(out.submission_hash);
+           readPratt(r, out.witness, out.factors, out.steps) && readCurveItems(r, out.curve_items) &&
+           r.text(out.provider, l.max_text) && r.hash(out.submission_hash);
 }
 
 bool readKey(Reader& r, KeyRecord& out, const Limits& l) {
@@ -661,6 +702,12 @@ bool decodeStrict(const Bytes& data, T& out, const Limits& limits, std::string& 
 
 }  // namespace
 
+Bytes encodeCurveItems(const std::vector<curvework::Item>& items) {
+    Writer w;
+    writeCurveItems(w, items);
+    return w.data();
+}
+
 Bytes rangeSigningPayload(const RangeSubmission& range) {
     Writer w;
     w.text("primechain-next/range-submission");
@@ -738,6 +785,7 @@ Bytes encode(const AcceptedPrime& prime) {
     w.varint(prime.version);
     w.integer(prime.prime);
     writePratt(w, prime.witness, prime.factors, prime.steps);
+    writeCurveItems(w, prime.curve_items);
     w.text(prime.provider);
     w.hash(prime.submission_hash);
     return w.data();

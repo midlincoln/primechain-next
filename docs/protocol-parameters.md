@@ -61,6 +61,8 @@ so far. The rest is designed or planned.
 | 96 | operating reserve: epochs of pay and dividends the Fed fund keeps on top of the lending core | to be set | monetary-layer, "The Fed tax and infrastructure pay" |
 | 97 | pieces the chain's payments move per block: for bank transactions, and as many again for its own steps (a piece: one asset from one address to another) | 1,000; bounds 100 – 10⁶ | monetary-layer, "Payments in pieces" |
 | 98 | pieces the transfers of a block list; each other kind of transaction at most half as many | 2,000; bounds 1,000 – 10⁶, at least parameter 6 | monetary-layer, "Payments in pieces" |
+| 99 | curve work: size of the height's field prime, the same for every miner at one height (built 2026-12-29: code id 86, in bits) | 128; bounds 32 to 256 | curve-work |
+| 100 | curve work: items in each closing prime's submission; 0 turns curve work off (built 2026-12-29: code id 87) | 4 on networks that use it (genesis line `parameter 87 4`); the code's starting value is 0; bounds 0 to 16 | curve-work |
 | | **Transfers** | | |
 | 5 | **minimum fee per piece** (micro-units), paid by transfers, notes, bank transactions, cash buys and seals, ring and puzzle commits (what a piece is: monetary-layer.md, "Payments in pieces") | 10 (0.00001 P, as the cash stamp; founder, 2026-12-27); bounds 0 – 10,000 (0.01 P): more needs a new version of the program | D16, engine, votable |
 | 6 | outputs per transfer, at most | 1,000 | D16, engine |

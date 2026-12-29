@@ -2,13 +2,17 @@
 
 #include "primechain_next/crypto.hpp"
 
+#include <map>
+#include <optional>
 #include <set>
+#include <sstream>
+#include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 namespace primechain::next::curvework {
 namespace {
 
-constexpr std::size_t kMaxFactors = 64;
 constexpr unsigned kMinBits = 32;
 constexpr unsigned kMaxBits = 512;
 
@@ -215,7 +219,7 @@ bool checkItem(const Seed& curve_seed, const Integer& q, const Item& item, std::
     const Integer t = item.traceNegative ? Integer(-item.trace) : item.trace;
     if (item.traceNegative && item.trace == 0) { error = at + "negative zero trace"; return false; }
     const Integer N = q + 1 - t;
-    if (item.factors.empty() || item.factors.size() > kMaxFactors) { error = at + "bad factor count"; return false; }
+    if (item.factors.empty() || item.factors.size() > kMaxItemFactors) { error = at + "bad factor count"; return false; }
     Integer prod = 1;
     for (std::size_t i = 0; i < item.factors.size(); ++i) {
         const Factor& f = item.factors[i];
@@ -272,6 +276,235 @@ bool checkBlock(const Seed& curve_seed, const Integer& q, const Params& params, 
     }
     for (const Item& it : items)
         if (!checkItem(curve_seed, q, it, error)) return false;
+    return true;
+}
+
+}  // namespace primechain::next::curvework
+
+// ---------------------------------------------------------------- finding items (miners only)
+
+namespace primechain::next::curvework {
+namespace {
+
+using u64 = std::uint64_t;
+__extension__ using u128m = unsigned __int128;
+
+u64 mulmod(u64 a, u64 b, u64 m) { return static_cast<u64>(static_cast<u128m>(a) * b % m); }
+u64 addmod(u64 a, u64 b, u64 m) { const u64 s = a + b; return s >= m || s < a ? s - m : s; }
+u64 submod(u64 a, u64 b, u64 m) { return a >= b ? a - b : a + (m - b); }
+u64 powmod(u64 b, u64 e, u64 m) {
+    u64 r = 1 % m;
+    for (b %= m; e; e >>= 1, b = mulmod(b, b, m))
+        if (e & 1) r = mulmod(r, b, m);
+    return r;
+}
+u64 invmod(u64 a, u64 m) { return powmod(a, m - 2, m); }  // m prime
+
+bool isPrime64(u64 n) {
+    if (n < 2) return false;
+    for (u64 p : {2ull, 3ull, 5ull, 7ull, 11ull, 13ull, 17ull, 19ull, 23ull, 29ull, 31ull, 37ull}) {
+        if (n == p) return true;
+        if (n % p == 0) return false;
+    }
+    u64 d = n - 1;
+    unsigned s = 0;
+    while ((d & 1) == 0) { d >>= 1; ++s; }
+    for (u64 a : {2ull, 3ull, 5ull, 7ull, 11ull, 13ull, 17ull, 19ull, 23ull, 29ull, 31ull, 37ull}) {
+        u64 x = powmod(a, d, n);
+        if (x == 1 || x == n - 1) continue;
+        bool composite = true;
+        for (unsigned r = 1; r < s && composite; ++r) {
+            x = mulmod(x, x, n);
+            if (x == n - 1) composite = false;
+        }
+        if (composite) return false;
+    }
+    return true;
+}
+
+u64 gcd64(u64 a, u64 b) { while (b) { const u64 t = a % b; a = b; b = t; } return a; }
+
+u64 rho(u64 n) {  // a nontrivial factor of an odd composite n
+    for (u64 c = 1;; ++c) {
+        u64 x = 2, y = 2, d = 1;
+        auto f = [&](u64 v) { return addmod(mulmod(v, v, n), c, n); };
+        while (d == 1) {
+            x = f(x);
+            y = f(f(y));
+            d = gcd64(x > y ? x - y : y - x, n);
+        }
+        if (d != n) return d;
+    }
+}
+
+void factor64(u64 n, std::map<u64, std::uint32_t>& out) {
+    if (n == 1) return;
+    for (u64 p : {2ull, 3ull, 5ull, 7ull, 11ull, 13ull}) while (n % p == 0) { ++out[p]; n /= p; }
+    if (n == 1) return;
+    if (isPrime64(n)) { ++out[n]; return; }
+    const u64 d = rho(n);
+    factor64(d, out);
+    factor64(n / d, out);
+}
+
+struct Aff { u64 x, y; bool inf; };
+
+struct SmallCurve {
+    u64 q, a;
+    Aff add(const Aff& P, const Aff& Q) const {
+        if (P.inf) return Q;
+        if (Q.inf) return P;
+        u64 l;
+        if (P.x == Q.x) {
+            if (addmod(P.y, Q.y, q) == 0) return {0, 0, true};
+            l = mulmod(addmod(mulmod(3, mulmod(P.x, P.x, q), q), a, q), invmod(mulmod(2, P.y, q), q), q);
+        } else {
+            l = mulmod(submod(Q.y, P.y, q), invmod(submod(Q.x, P.x, q), q), q);
+        }
+        const u64 x3 = submod(submod(mulmod(l, l, q), P.x, q), Q.x, q);
+        return {x3, submod(mulmod(l, submod(P.x, x3, q), q), P.y, q), false};
+    }
+    Aff mul(Aff P, u64 k) const {
+        Aff r{0, 0, true};
+        for (; k; k >>= 1, P = add(P, P))
+            if (k & 1) r = add(r, P);
+        return r;
+    }
+};
+
+u64 sqrtmod(u64 n, u64 p) {  // Tonelli-Shanks, n a square mod the odd prime p
+    if (n == 0) return 0;
+    u64 Q = p - 1, S = 0;
+    while ((Q & 1) == 0) { Q >>= 1; ++S; }
+    u64 z = 2;
+    while (powmod(z, (p - 1) / 2, p) != p - 1) ++z;
+    u64 M = S, c = powmod(z, Q, p), t = powmod(n, Q, p), R = powmod(n, (Q + 1) / 2, p);
+    while (t != 1) {
+        u64 i = 0, tt = t;
+        while (tt != 1) { tt = mulmod(tt, tt, p); ++i; }
+        u64 b = c;
+        for (u64 j = 0; j + 1 < M - i; ++j) b = mulmod(b, b, p);
+        M = i; c = mulmod(b, b, p); t = mulmod(t, c, p); R = mulmod(R, b, p);
+    }
+    return R;
+}
+
+// The multiples of P's order in [lo, hi] by baby-step giant-step: m with [m]P = O.
+std::optional<u64> killer(const SmallCurve& c, const Aff& P, u64 lo, u64 hi) {
+    const u64 width = hi - lo + 1;
+    u64 s = 1;
+    while (s * s < width) ++s;
+    std::unordered_map<u64, u64> baby;  // x of [j]P -> j, j in [0, s]
+    Aff J{0, 0, true};
+    baby.reserve(s + 1);
+    for (u64 j = 0; j <= s; ++j) {
+        if (J.inf) { if (j > 0) return j; } else baby.emplace(J.x, j);
+        J = c.add(J, P);
+    }
+    const Aff G = c.mul(P, s);
+    Aff R = c.mul(P, lo);
+    for (u64 i = 0; i * s <= width + s; ++i) {
+        const u64 base = lo + i * s;
+        if (R.inf) return base;
+        const auto it = baby.find(R.x);
+        if (it != baby.end()) {  // [base]P = +-[j]P
+            for (u64 m : {base - it->second, base + it->second})
+                if (m > 0 && c.mul(P, m).inf) return m;
+        }
+        R = c.add(R, G);
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::string toHex(const Seed& seed) { return primechain::crypto::toHex(seed); }
+
+bool findItemsSmall(const Seed& curve_seed, const Integer& q, std::uint32_t count, std::vector<Item>& out,
+                    std::string& error) {
+    out.clear();
+    if (q < 5 || mpz_sizeinbase(q.get_mpz_t(), 2) > kSmallFinderBits) {
+        error = "the built-in curve finder handles fields of at most " + std::to_string(kSmallFinderBits) +
+                " bits; use an external finder (next/tools/curvework/find.py)";
+        return false;
+    }
+    const u64 qq = q.get_ui();
+    Integer wz;
+    Integer fourq = 4 * q;
+    mpz_sqrt(wz.get_mpz_t(), fourq.get_mpz_t());
+    const u64 w = wz.get_ui(), lo = qq + 1 - w, hi = qq + 1 + w;
+    std::set<std::pair<bool, Integer>> traces;
+    for (std::uint64_t index = 0; out.size() < count; ++index) {
+        Integer az, bz;
+        curveCoefficients(curve_seed, index, q, az, bz);
+        const u64 a = az.get_ui(), b = bz.get_ui();
+        if (addmod(mulmod(4, mulmod(a, mulmod(a, a, qq), qq), qq), mulmod(27, mulmod(b, b, qq), qq), qq) == 0) continue;
+        const SmallCurve c{qq, a};
+        // points from x = index-derived starts; the first few that pin the order down
+        std::optional<u64> N;
+        for (u64 x = 1 + index % 97, tries = 0; tries < 64 && !N; ++x) {
+            const u64 rhs = addmod(addmod(mulmod(x, mulmod(x, x, qq), qq), mulmod(a, x, qq), qq), b, qq);
+            if (rhs != 0 && powmod(rhs, (qq - 1) / 2, qq) != 1) continue;
+            ++tries;
+            const Aff P{x, sqrtmod(rhs, qq), false};
+            const auto m = killer(c, P, lo, hi);
+            if (!m) continue;
+            std::map<u64, std::uint32_t> f;
+            factor64(*m, f);
+            u64 o = *m;
+            for (const auto& [p, e] : f)
+                for (std::uint32_t k = 0; k < e && c.mul(P, o / p).inf; ++k) o /= p;
+            if (hi / o - (lo - 1) / o != 1) continue;  // the order does not pin N down: another point
+            const u64 n = hi / o * o;
+            Item it;
+            it.index = index;
+            const Integer t = q + 1 - Integer(std::to_string(n));
+            it.traceNegative = t < 0;
+            it.trace = t < 0 ? Integer(-t) : t;
+            it.x = Integer(std::to_string(P.x));
+            it.y = Integer(std::to_string(P.y));
+            std::map<u64, std::uint32_t> fn;
+            factor64(n, fn);
+            for (const auto& [p, e] : fn) it.factors.push_back({Integer(std::to_string(p)), e});
+            if (!traces.insert({it.traceNegative && it.trace != 0, it.trace}).second) break;  // same class: next curve
+            N = n;
+            out.push_back(std::move(it));
+        }
+    }
+    return true;
+}
+
+bool parseFinderOutput(const std::string& text, std::vector<Item>& out, std::string& error) {
+    out.clear();
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        std::istringstream in(line);
+        std::string word;
+        if (!(in >> word) || word != "item") continue;
+        Item it;
+        std::string kt, kx, ky, kn, t, x, y;
+        if (!(in >> it.index >> kt >> t >> kx >> x >> ky >> y >> kn) || kt != "t" || kx != "x" || ky != "y" || kn != "N") {
+            error = "malformed finder line: " + line;
+            return false;
+        }
+        try {
+            const Integer tv(t);
+            it.traceNegative = tv < 0;
+            it.trace = tv < 0 ? Integer(-tv) : tv;
+            it.x = Integer(x);
+            it.y = Integer(y);
+            for (std::string pe; in >> pe;) {
+                const auto hat = pe.find('^');
+                if (hat == std::string::npos) throw std::invalid_argument(pe);
+                it.factors.push_back({Integer(pe.substr(0, hat)), static_cast<std::uint32_t>(std::stoul(pe.substr(hat + 1)))});
+            }
+        } catch (const std::exception&) {
+            error = "malformed finder line: " + line;
+            return false;
+        }
+        out.push_back(std::move(it));
+    }
     return true;
 }
 

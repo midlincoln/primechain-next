@@ -124,6 +124,13 @@ PrimeSubmission makePrime(const Engine& e, const Miner& m, std::uint64_t p) {
     s.prime = p;
     require(pratt::certify(s), "pratt certificate");
     s.provider = m.address;
+    if (const auto count = static_cast<std::uint32_t>(e.parameter(Param::CurveWorkItems)); count > 0) {  // curve work
+        const auto bits = static_cast<unsigned>(e.parameter(Param::CurveWorkBits));
+        const Integer q = curvework::fieldPrime(curvework::fieldSeed(s.network_id, s.anchor), bits);
+        std::string error;
+        require(curvework::findItemsSmall(curvework::curveSeed(s.network_id, s.anchor, s.provider), q, count, s.curve_items, error),
+                "curve work: " + error);
+    }
     if (!e.hasKey(m.address)) s.public_key = m.key.public_key;
     s.signature = sign(m, primeSigningPayload(s));
     return s;
@@ -1406,6 +1413,7 @@ void parameterTests() {
     policy.min_fee_micro_units = 1;
     policy.governance_notice = 3;
     policy.epoch_length = 1000;
+    policy.parameters[pid(Param::CurveWorkBits)] = 32;  // voting every parameter up turns curve work on, at 33 bits
     std::vector<Val> vals;
     Genesis genesis;
     for (int i = 0; i < 3; ++i) {
@@ -1462,7 +1470,8 @@ void parameterTests() {
         require(e.parameters().changeCount() == parameterSpecs().size(), "one history entry per change");
         for (const auto& s : parameterSpecs())
             require(e.parameterAt(s.id, 1) == defaultParameters().at(pid(s.id)) || pid(s.id) == pid(Param::GovernanceNotice) ||
-                        pid(s.id) == pid(Param::EpochLength) || pid(s.id) == pid(Param::MinFee),
+                        pid(s.id) == pid(Param::EpochLength) || pid(s.id) == pid(Param::MinFee) ||
+                        pid(s.id) == pid(Param::CurveWorkBits),
                     "past values unchanged");
         require(e.parameterAt(Param::GovernanceNotice, 1) == 3 && e.parameterAt(Param::EpochLength, 1) == 1000 && e.parameterAt(Param::MinFee, 1) == 1, "genesis values kept");
         // R6 rule 4: a ring takes its terms from the table in force at its opening block (B3.3).
@@ -5460,6 +5469,92 @@ void promiseTests() {
 // Validator pay (founder, 2026-12-28): a fixed voted pay for each validator that signed its share of the epoch,
 // all together at most half of the fund's income, never from promised money, and the same after a restart.
 // A validator that signed two votes for one step is removed by the proof alone (founder, 2026-12-28).
+// Curve work (docs/curve-work.md): items in the closing prime, checked only for the prime about to be
+// used, once per tip, and kept in the block.
+void curveWorkTests() {
+    std::string error;
+    TestPolicy policy;
+    policy.parameters[pid(Param::CurveWorkItems)] = 2;
+    policy.parameters[pid(Param::CurveWorkBits)] = 32;
+    const Miner A = newMiner(), B = newMiner();
+    Engine e(policy);
+    mineTo(e, 60, {A, B});  // every closing prime carries two items (makePrime finds them)
+    require(e.height() > 5 && e.blocks().back().prime && e.blocks().back().prime->curve_items.size() == 2,
+            "blocks carry their curve work");
+
+    const std::uint64_t p = nextPrime(e.chainFrontier().get_ui());
+    submit(e, makeRange(e, A, e.chainFrontier().get_ui() + 1, p - 1));
+    while (e.decideNextRange()) {}
+    const PrimeSubmission good = makePrime(e, A, p);
+    require(good.curve_items.size() == 2, "the miner found two items");
+    auto resign = [&](PrimeSubmission s, const Miner& m) {
+        s.provider = m.address;
+        s.public_key = e.hasKey(m.address) ? Bytes{} : m.key.public_key;
+        s.signature = sign(m, primeSigningPayload(s));
+        return s;
+    };
+    auto refused = [&](const PrimeSubmission& s, const std::string& want, const std::string& what) {
+        std::string why;
+        require(!e.buildPrimeContents(s, why) && why.find(want) != std::string::npos, what + " refused: " + why);
+    };
+    {
+        auto s = good;
+        s.curve_items.clear();
+        refused(resign(s, A), "curve work: 0 items", "a prime without curve work");
+        s = good;
+        s.curve_items.push_back(s.curve_items.front());
+        refused(resign(s, A), "curve work: 3 items", "a prime with too many items");
+        refused(resign(good, B), "curve work", "another miner's items, signed by B");
+        s = good;
+        s.curve_items[1].trace += 2;
+        refused(resign(s, A), "curve work", "a changed trace");
+        s = good;
+        const Integer q33 = curvework::fieldPrime(curvework::fieldSeed(s.network_id, s.anchor), 33);
+        require(curvework::findItemsSmall(curvework::curveSeed(s.network_id, s.anchor, A.address), q33, 2, s.curve_items, error),
+                "items in a 33 bit field");
+        refused(resign(s, A), "curve work", "items in another field");
+        s = good;  // the exponent bound reaches the engine too
+        s.curve_items[0].factors.back().exponent = 1u << 31;
+        refused(resign(s, A), "exponent too large", "a huge exponent");
+    }
+
+    // Nothing is checked on arrival; the proposer checks the prime it picks, and each result is kept.
+    auto bad = good;
+    bad.curve_items[0].y += 1;
+    bad = resign(bad, B);
+    const std::uint64_t before = e.curveWorkChecks();
+    require(e.submitPrime(bad, error) && e.submitPrime(good, error), "both primes queued: " + error);
+    require(e.curveWorkChecks() == before, "curve work is not checked on arrival");
+    const auto pick = e.bestPendingPrime();
+    require(pick && pick->provider == A.address, "the proposer skips the prime whose curve work fails");
+    const std::uint64_t picked = e.curveWorkChecks();
+    require(picked - before == 2, "each queued prime checked once until one passes");
+    require(e.bestPendingPrime() && e.curveWorkChecks() == picked, "asked again: no new check");
+    const auto contents = e.buildPrimeContents(good, error);
+    require(contents && e.checkPrimeValue(good, *contents, error), "the value checks: " + error);
+    require(e.curveWorkChecks() == picked, "building and checking the value reuse the result");
+
+    const auto block = e.closeBlock(good, error);
+    require(block && block->prime && block->prime->curve_items == good.curve_items, "the block keeps the items: " + error);
+    auto replayed = Engine::replay(policy, e.blocks(), error);
+    require(replayed && replayed->stateRoot() == e.stateRoot() && replayed->tip() == e.tip(),
+            "a replay checks every block's curve work again: " + error);
+    auto broken = e.blocks();
+    broken.back().prime->curve_items[0].x += 1;
+    require(!Engine::replay(policy, broken, error), "a stored block with changed curve work does not replay");
+
+    // The encoding: items round trip; too many items and a zero exponent are refused.
+    PrimeSubmission back;
+    require(decode(encode(good), back, policy.limits, error) && back.curve_items == good.curve_items, "items round trip: " + error);
+    auto many = good;
+    many.curve_items.assign(kMaxCurveItems + 1, good.curve_items.front());
+    require(!decode(encode(many), back, policy.limits, error), "more than 16 items refused by the decoder");
+    auto zero = good;
+    zero.curve_items[0].factors[0].exponent = 0;
+    require(!decode(encode(zero), back, policy.limits, error), "a zero exponent refused by the decoder");
+    std::cout << "curve work: PASS (" << e.height() << " blocks, " << e.curveWorkChecks() << " item sets checked)\n";
+}
+
 void doubleVoteTests() {
     namespace fs = std::filesystem;
     std::string tmpl = (fs::temp_directory_path() / "pcnext-double-XXXXXX").string();
@@ -5767,6 +5862,7 @@ int main(int argc, char** argv) {
         else if (mode == "banks_real") banksRealTests();
         else if (mode == "pay") payTests();
         else if (mode == "doublevote") doubleVoteTests();
+        else if (mode == "curvework") curveWorkTests();
         else if (mode == "pieces") { pieceTests(); promiseTests(); }
         else if (mode == "certificates") certificateTests();
         else if (mode == "puzzles") puzzleTests();

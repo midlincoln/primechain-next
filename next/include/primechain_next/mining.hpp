@@ -7,6 +7,8 @@
 // on are refused: trial division is the reference algorithm for divisors, not a fast one.
 #include "primechain_next/model.hpp"
 
+#include <functional>
+
 #include <optional>
 #include <variant>
 
@@ -25,12 +27,25 @@ struct ChainView {
     Hash256 tip{};
     Integer chain_frontier{0};
     Integer accepted_frontier{0};
+    std::uint64_t curve_bits{0};   // curve work for the open block (STATUS, parameters [99] and [100])
+    std::uint64_t curve_items{0};
 };
+
+// Finds `count` curve work items in the field q (from field_seed) on the miner's curve list (curve_seed).
+using CurveFinder = std::function<bool(const curvework::Seed& field_seed, const curvework::Seed& curve_seed,
+                                       const Integer& q, unsigned bits, std::uint32_t count,
+                                       std::vector<curvework::Item>& out, std::string& error)>;
+// The built-in finder (fields of at most curvework::kSmallFinderBits bits).
+CurveFinder smallCurveFinder();
+// An external finder: runs `command FIELD_HEX CURVE_HEX BITS COUNT` and reads find.py's output, e.g.
+// "python3 next/tools/curvework/find.py find".
+CurveFinder externalCurveFinder(const std::string& command);
 
 using Work = std::variant<RangeSubmission, PrimeSubmission>;
 // The next submission, signed with the miner's key: a range from accepted_frontier + 1 of at most
-// `chunk` composites (never past the next prime), or the next prime when the gap is covered.
+// `chunk` composites (never past the next prime), or the next prime when the gap is covered. A prime
+// carries view.curve_items items from `finder` (the built-in one if empty), checked before signing.
 std::optional<Work> nextWork(const ChainView& view, const Bytes& public_key, const Bytes& secret_key,
-                             std::uint64_t chunk, std::string& error);
+                             std::uint64_t chunk, std::string& error, const CurveFinder& finder = {});
 
 }  // namespace primechain::next::mining

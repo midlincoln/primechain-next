@@ -167,6 +167,7 @@ public:
     // D20: the value in force for the next block (height() + 1), or for any block height.
     u128 parameter(Param id) const { return params_.value(id, height_ + 1); }
     u128 parameterAt(Param id, std::uint64_t height) const { return params_.value(id, height); }
+    std::uint64_t curveWorkChecks() const { return curve_memo_->checks; }  // item sets checked so far
     const ParameterTable& parameters() const { return params_; }
     std::size_t pendingGovernanceCount() const { return pending_governance_.size(); }
     std::size_t scheduledChanges() const { return scheduled_.size(); }
@@ -440,6 +441,11 @@ private:
                      std::string& error) const;
     bool checkPrimeArithmetic(const Integer& prime, const Integer& witness, const std::vector<Integer>& factors,
                               const std::vector<PrattStep>& steps, std::string& error) const;
+    // Curve work (docs/curve-work.md) of the closing prime for height_ + 1: [100] items under the miner's
+    // curve seed, in the height's field of [99] bits. Called only for a submission about to be used (the
+    // proposer's pick, a proposed or decided value), never on arrival. Results are kept per tip, so the
+    // same items are checked once however many times the value is looked at.
+    bool checkCurveWork(const Address& provider, const std::vector<curvework::Item>& items, std::string& error) const;
     bool checkTransferForm(const Transfer& t, std::string& error) const;
     bool applyTransfer(const Transfer& t, std::string& error);  // state checks, then apply
     bool registerKey(const Address& address, const Bytes& key, std::string& error);
@@ -620,6 +626,16 @@ private:
     Block sealBlock(const Integer& prime, const std::optional<AcceptedPrime>& accepted, const Bytes& signers = {});
 
     Policy policy_;
+    // Curve work results for the current tip: the height's field prime and each checked set of items.
+    // Shared by the copies a dry run makes; a result depends only on its key, so sharing it is safe.
+    struct CurveMemo {
+        Hash256 tip{};
+        u128 bits{0};
+        Integer q;
+        std::map<Hash256, std::string> results;  // key -> "" (passed) or the reason refused
+        std::uint64_t checks{0};                 // item sets actually checked (for tests)
+    };
+    std::shared_ptr<CurveMemo> curve_memo_ = std::make_shared<CurveMemo>();
     std::vector<ValidatorRecord> validators_;
     std::map<Hash256, std::uint64_t> banned_;  // consensus-key hash -> the block that proved its double vote; for good
     std::uint64_t height_{0};

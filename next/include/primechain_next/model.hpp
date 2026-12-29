@@ -1,6 +1,7 @@
 #pragma once
 // Data model for the PrimeChain Next main chain (design decisions D2, D4, D9, D10, D12).
 #include "primechain_next/codec.hpp"
+#include "primechain_next/curvework.hpp"
 
 #include <array>
 #include <map>
@@ -72,7 +73,12 @@ struct PrimeSubmission {
     Address provider;
     Bytes public_key;
     Bytes signature;
+    std::vector<curvework::Item> curve_items;  // curve work (docs/curve-work.md): [100] items, empty while it is off
 };
+
+// Curve work in a submission and in a block: at most this many items (the hard bound of [100]), each
+// with at most curvework::kMaxItemFactors factors.
+constexpr std::size_t kMaxCurveItems = 16;
 
 // A miner key registered for the first time in a block. Each key is stored once in the chain's
 // lifetime; later submissions by the same address may omit the key.
@@ -92,6 +98,7 @@ struct AcceptedPrime {
     std::vector<PrattStep> steps;
     Address provider;
     Hash256 submission_hash{};
+    std::vector<curvework::Item> curve_items;  // the curve work, kept as evidence like the certificate
 };
 
 // The accepted part of a range submission, as stored in a block. Range signatures are
@@ -727,6 +734,7 @@ Bytes encode(const RangeSubmission& range);
 Bytes encode(const PrimeSubmission& prime);
 Bytes encode(const AcceptedRange& range);
 Bytes encode(const AcceptedPrime& prime);
+Bytes encodeCurveItems(const std::vector<curvework::Item>& items);  // as inside a prime submission
 Bytes encode(const KeyRecord& key);
 Bytes encode(const Transfer& transfer);
 Bytes encode(const ValidatorRecord& record);

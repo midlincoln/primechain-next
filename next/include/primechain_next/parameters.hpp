@@ -112,6 +112,9 @@ enum class Param : std::uint32_t {
     // Validator pay (monetary-layer.md, "Pay, like a salary"; built 2026-12-28)
     ValidatorPay = 84,             // [94] per validator per epoch, from the Fed fund; all pay together at most half its income
     ValidatorWorkBp = 85,          // [95] share of the epoch's blocks a validator must have signed to be paid
+    // Curve work (docs/curve-work.md; 2026-12-29): items on elliptic curves in each closing prime's submission
+    CurveWorkBits = 86,            // [99] size of the height's field prime, in bits
+    CurveWorkItems = 87,           // [100] items per closing prime; 0 turns curve work off
 };
 
 // A3.2 N2: room kept in a validator message ([72]) for a proposal's or decision's own fields around

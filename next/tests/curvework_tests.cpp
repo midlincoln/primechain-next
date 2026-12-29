@@ -1,6 +1,6 @@
 // Tests for curve work (docs/curve-work.md): BPSW, the block seed, field primes, accepted blocks
 // from PARI vectors, refusals of tampered items, and check timings.
-//   primechain-curvework-tests unit | vectors | refusals | bench
+//   primechain-curvework-tests unit | vectors | refusals | finder | bench
 #include "primechain_next/curvework.hpp"
 
 #include <chrono>
@@ -89,6 +89,48 @@ void unit() {
             const Integer q = fieldPrime(sk, bits);
             CHECK(mpz_sizeinbase(q.get_mpz_t(), 2) == bits && isProbablePrime(q));
         }
+}
+
+void finder() {
+    // the built-in finder: items it finds pass the checker, at several sizes up to its limit
+    for (unsigned bits : {32u, 40u, 48u, 56u, 62u})
+        for (int k = 0; k < 3; ++k) {
+            primechain::Hash256 anchor{};
+            anchor[0] = static_cast<std::uint8_t>(bits);
+            anchor[1] = static_cast<std::uint8_t>(k);
+            const Integer q = fieldPrime(fieldSeed("finder-test", anchor), bits);
+            const Seed c = curveSeed("finder-test", anchor, "pc1miner");
+            std::vector<Item> items;
+            std::string error;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool found = findItemsSmall(c, q, 4, items, error);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            CHECK(found);
+            const bool ok = found && checkBlock(c, q, Params{bits, 4}, items, error);
+            if (!ok) std::printf("finder %u bits: %s\n", bits, error.c_str());
+            CHECK(ok);
+            if (k == 0) std::printf("finder: 4 items at %u bits in %.1f ms\n", bits, ms);
+        }
+    {  // above its limit it says so
+        std::vector<Item> items;
+        std::string error;
+        const Integer q = fieldPrime(Seed{}, 64);
+        CHECK(!findItemsSmall(Seed{}, q, 1, items, error) && error.find("external finder") != std::string::npos);
+    }
+    // find.py's output reads back into the same items (the first 128 bit vector, written as find.py writes it)
+    const Vec& v = kVectors[6];
+    std::string text = "q " + std::string(v.q) + "\n";
+    for (const auto& [idx, t, x, y, fac] : v.items) {
+        text += "item " + std::to_string(idx) + " t " + t + " x " + x + " y " + y + " N";
+        for (const auto& [p, e] : fac) text += " " + p + "^" + std::to_string(e);
+        text += "\n";
+    }
+    std::vector<Item> read;
+    std::string error;
+    CHECK(parseFinderOutput(text, read, error) && read.size() == 4);
+    CHECK(checkBlock(seedFromHex(v.curveSeedHex), Integer(v.q), Params{v.bits, 4}, read, error));
+    CHECK(!parseFinderOutput("item 1 t 5 x 2 y\n", read, error));
+    CHECK(!parseFinderOutput("item 1 t 5 x 2 y 3 N 7^x\n", read, error));
 }
 
 void vectors() {
@@ -193,6 +235,7 @@ int main(int argc, char** argv) {
     if (mode == "unit") unit();
     else if (mode == "vectors") vectors();
     else if (mode == "refusals") refusals();
+    else if (mode == "finder") finder();
     else if (mode == "bench") bench();
     else { std::printf("unknown mode %s\n", mode.c_str()); return 2; }
     if (failures) { std::printf("%d failure(s)\n", failures); return 1; }

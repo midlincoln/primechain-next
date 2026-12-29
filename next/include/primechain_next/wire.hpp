@@ -223,6 +223,9 @@ struct Status {
     // A3.2 N3: what a miner needs to build the next range or prime (main-chain integers, at most 64 bytes)
     Integer chain_frontier{0};       // the last prime on the chain
     Integer accepted_frontier{0};    // the last composite accepted in the open block
+    // Curve work for the open block (docs/curve-work.md): parameters [99] and [100] at its height
+    std::uint64_t curve_bits{0};
+    std::uint64_t curve_items{0};
     bool operator==(const Status&) const = default;
 };
 

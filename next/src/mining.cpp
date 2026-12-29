@@ -6,6 +6,9 @@
 #include "primechain_next/keys.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstdio>
+#include <memory>
 
 namespace primechain::next::mining {
 
@@ -44,8 +47,31 @@ std::uint64_t primitiveRoot(std::uint64_t p) {
     }
 }
 
+CurveFinder smallCurveFinder() {
+    return [](const curvework::Seed&, const curvework::Seed& curve_seed, const Integer& q, unsigned, std::uint32_t count,
+              std::vector<curvework::Item>& out, std::string& error) {
+        return curvework::findItemsSmall(curve_seed, q, count, out, error);
+    };
+}
+
+CurveFinder externalCurveFinder(const std::string& command) {
+    return [command](const curvework::Seed& field_seed, const curvework::Seed& curve_seed, const Integer&, unsigned bits,
+                     std::uint32_t count, std::vector<curvework::Item>& out, std::string& error) {
+        // only hex and decimal digits are added to the command
+        const std::string line = command + " " + curvework::toHex(field_seed) + " " + curvework::toHex(curve_seed) + " " +
+                                 std::to_string(bits) + " " + std::to_string(count);
+        std::unique_ptr<FILE, int (*)(FILE*)> pipe(popen(line.c_str(), "r"), pclose);
+        if (!pipe) { error = "cannot run the curve finder: " + command; return false; }
+        std::string text;
+        std::array<char, 4096> buf{};
+        for (std::size_t n; (n = std::fread(buf.data(), 1, buf.size(), pipe.get())) > 0;) text.append(buf.data(), n);
+        if (pclose(pipe.release()) != 0) { error = "the curve finder failed: " + command; return false; }
+        return curvework::parseFinderOutput(text, out, error);
+    };
+}
+
 std::optional<Work> nextWork(const ChainView& view, const Bytes& public_key, const Bytes& secret_key,
-                             std::uint64_t chunk, std::string& error) {
+                             std::uint64_t chunk, std::string& error, const CurveFinder& finder) {
     if (view.chain_frontier < 0 || view.chain_frontier >= kLargest || view.accepted_frontier < view.chain_frontier ||
         view.accepted_frontier >= kLargest) {
         error = "the frontier is beyond the reference miner's small-number arithmetic (2^50)";
@@ -61,6 +87,20 @@ std::optional<Work> nextWork(const ChainView& view, const Bytes& public_key, con
         s.anchor = view.tip;
         s.prime = p;
         if (!pratt::certify(s)) { error = "no Pratt certificate for " + std::to_string(p); return std::nullopt; }
+        if (view.curve_items > 0) {  // curve work (docs/curve-work.md)
+            const unsigned bits = static_cast<unsigned>(view.curve_bits);
+            const auto field_seed = curvework::fieldSeed(view.network_id, view.tip);
+            const auto curve_seed = curvework::curveSeed(view.network_id, view.tip, provider);
+            const Integer q = curvework::fieldPrime(field_seed, bits);
+            const auto count = static_cast<std::uint32_t>(view.curve_items);
+            const CurveFinder& find = finder ? finder : smallCurveFinder();
+            if (!find(field_seed, curve_seed, q, bits, count, s.curve_items, error)) return std::nullopt;
+            std::string why;
+            if (!curvework::checkBlock(curve_seed, q, curvework::Params{bits, count}, s.curve_items, why)) {
+                error = "the curve finder's items do not check: " + why;
+                return std::nullopt;
+            }
+        }
         s.provider = provider;
         s.public_key = public_key;
         auto sig = signWithKey(secret_key, primeSigningPayload(s), error);
