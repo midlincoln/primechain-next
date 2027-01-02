@@ -35,7 +35,10 @@
 <p>These steps are for Ubuntu 24.04 (64-bit) and similar systems such as Xubuntu or Debian. You need about 1 GB of free memory, 500 MB of disk, and up to an hour for the build on an old PC.</p>
 <p><strong>Paste one block at a time</strong> into a terminal and wait for it to finish. Every command here is a short line, because some terminals and connections break long pasted lines.</p>
 <pre class="cmd"><code>sudo apt update
-sudo apt install -y git cmake g++ libssl-dev libgmp-dev pari-gp</code></pre>
+sudo apt install -y git cmake g++ libssl-dev libgmp-dev
+sudo apt install -y pari-gp pari-seadata</code></pre>
+
+<p>PARI (the last line) finds the curves that each block asks for. The miner needs it; the wallet uses it only for some puzzles.</p>
 <h2 id="build">2. Download and build</h2>
 
 <p>This downloads the source code from GitHub (with the signature library it needs) and builds only the wallet and the miner.</p>
@@ -85,13 +88,19 @@ echo &quot;passphrase-file = $HOME/primechain.pass&quot; &gt;&gt; ~/.primechain-
 <p>You should see the puzzles and <em>from two validators, the same</em>. If nothing happens for a minute, press Ctrl+C and try again (see <a href="#trouble">if something goes wrong</a>).</p>
 <h2 id="mine">6. Mine a little, for the deposit</h2>
 
-<p>A claim needs a deposit of 0.1 P, returned when the answer is right. You get primes by mining:</p>
+<p>A claim needs a deposit of 0.1 P, returned when the answer is right. You get primes by mining. First see whether your computer is ready:</p>
+<pre class="cmd"><code>primechain-next-miner curve-check --bits 192</code></pre>
+
+<p>It should say <em>PARI: ready</em>, and how long a block's curves would take on your computer. Then mine:</p>
 <pre class="cmd"><code>K=&quot;--key $HOME/primechain.key --passphrase-file $HOME/primechain.pass&quot;
 C=&quot;--connect 192.81.209.230:9339 --connect 137.184.129.231:9339 --connect 134.209.215.17:9339&quot;
 primechain-next-miner pipeline-mine --network pcnext-testnet-9 $K $C</code></pre>
 
 <ul>
-<li>Most lines say <em>refused (… not anchored to the current tip)</em>: another miner was faster. That is normal. Lines with <em>accepted</em> are yours.</li>
+<li>A line <em>curve work for …</em> means your computer finished a block's curves. When another miner closes the block first, yours drops the work and starts on the next block.</li>
+<li><em>submitted prime … accepted</em>: the validators took your prime. <em>Refused (… not anchored to the current tip)</em>: another miner was a little faster. That is normal.</li>
+<li>The miner uses all processor cores. To leave some free, add <code>--cores 1</code>.</li>
+<li><strong>Did you build it before 2 January 2027?</strong> Get the new version: in <code>~/primechain-next</code> run <code>git pull</code>, then build and install again as in step 2. The old miner cannot close blocks with today's longer curves.</li>
 <li>Stop it with Ctrl+C. It prints a summary.</li>
 </ul>
 <p>See what you hold (in a second terminal, or after stopping the miner):</p>
