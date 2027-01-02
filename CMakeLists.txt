@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.10)
 
 # PrimeChain Next. Everything is under next/; the only outside code is in third_party/: mldsa-native
-# (ML-DSA-65) and LMDB (the state store); plus OpenSSL (SHA3, Ed448, randomness) and GMP (integers).
+# (ML-DSA-65 and ML-DSA-87) and LMDB (the state store); plus OpenSSL (SHA3, Ed448, randomness) and GMP (integers).
 project(primechain_next
     VERSION 0.1.0
     LANGUAGES C CXX
@@ -16,13 +16,13 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mldsa-native/mldsa/mldsa_
     message(FATAL_ERROR "missing mldsa-native submodule; run git submodule update --init")
 endif()
 
-add_library(primechain_mldsa65 STATIC
-    third_party/mldsa-native/mldsa/mldsa_native.c
-)
-target_compile_definitions(primechain_mldsa65 PRIVATE MLD_CONFIG_PARAMETER_SET=65)
-target_include_directories(primechain_mldsa65 PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mldsa-native/mldsa
-)
+# Two parameter sets, one library each (every symbol carries its set's name): 87 in the hybrid keys, 65 in
+# the plain keys (validators' consensus keys, addresses from v1).
+foreach(set 65 87)
+    add_library(primechain_mldsa${set} STATIC third_party/mldsa-native/mldsa/mldsa_native.c)
+    target_compile_definitions(primechain_mldsa${set} PRIVATE MLD_CONFIG_PARAMETER_SET=${set})
+    target_include_directories(primechain_mldsa${set} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mldsa-native/mldsa)
+endforeach()
 
 # The state store's database (docs/state-store-design.md): a pinned copy of LMDB (OpenLDAP Public License 2.8).
 add_library(primechain_lmdb STATIC third_party/lmdb/mdb.c third_party/lmdb/midl.c)
@@ -69,11 +69,12 @@ add_library(primechain_next_shared
     next/src/cash.cpp
     next/src/payment_plan.cpp
 )
-# T1b: hybrid keys call ML-DSA-65 key generation from a seed directly.
-set_source_files_properties(next/src/keys.cpp next/src/crypto.cpp PROPERTIES COMPILE_DEFINITIONS MLD_CONFIG_PARAMETER_SET=65)
+# T1b: hybrid keys call ML-DSA-87 directly (key generation from a seed); crypto.cpp is the plain ML-DSA-65.
+set_source_files_properties(next/src/crypto.cpp PROPERTIES COMPILE_DEFINITIONS MLD_CONFIG_PARAMETER_SET=65)
+set_source_files_properties(next/src/keys.cpp PROPERTIES COMPILE_DEFINITIONS MLD_CONFIG_PARAMETER_SET=87)
 set_target_properties(primechain_next_shared PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(primechain_next_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/include ${PRIMECHAIN_GMPXX_INCLUDE})
-target_link_libraries(primechain_next_shared PUBLIC primechain_stark primechain_mldsa65 OpenSSL::Crypto ${PRIMECHAIN_GMPXX_LIBRARY} ${PRIMECHAIN_GMP_LIBRARY})
+target_link_libraries(primechain_next_shared PUBLIC primechain_stark primechain_mldsa65 primechain_mldsa87 OpenSSL::Crypto ${PRIMECHAIN_GMPXX_LIBRARY} ${PRIMECHAIN_GMP_LIBRARY})
 target_compile_options(primechain_next_shared PRIVATE -Wall -Wextra -Wpedantic)
 add_library(primechain_next
     next/src/assets.cpp
@@ -516,6 +517,11 @@ add_executable(primechain-next-cost-bench EXCLUDE_FROM_ALL next/bench/cost_bench
 set_target_properties(primechain-next-cost-bench PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(primechain-next-cost-bench PRIVATE primechain_next)
 target_compile_options(primechain-next-cost-bench PRIVATE -Wall -Wextra -Wpedantic)
+# ML-DSA-65 against ML-DSA-87 (docs/signature-level.md).
+add_executable(primechain-next-signature-bench EXCLUDE_FROM_ALL next/bench/signature_bench.cpp)
+set_target_properties(primechain-next-signature-bench PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(primechain-next-signature-bench PRIVATE primechain_next_shared)
+target_compile_options(primechain-next-signature-bench PRIVATE -Wall -Wextra -Wpedantic)
 
 option(PRIMECHAIN_BUILD_EXPERIMENTS "Build offline PrimeChain Next experiments" OFF)
 if(PRIMECHAIN_BUILD_EXPERIMENTS)

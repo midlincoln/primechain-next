@@ -582,9 +582,9 @@ bool decode(const Bytes& data, CashSubmission& out, const Limits& limits, std::s
 // The keyless vault of a kind: "pccv1_" + 40 hex.
 Address cashVaultAddress(std::uint32_t series, std::uint32_t denomination);
 // A redemption's payee: public values 32..39 are 20 bits each, the 20 address bytes first byte first;
-// the address is a pchy2_ address. Empty if a value is 2^20 or more.
+// the address is a pchy3_ address. Empty if a value is 2^20 or more.
 std::optional<Address> cashPayee(const std::array<std::uint32_t, kCashPublicValues>& public_values);
-std::array<std::uint32_t, 8> cashPayeeValues(const Address& pchy2_address);  // for wallets; zeros if not pchy2_
+std::array<std::uint32_t, 8> cashPayeeValues(const Address& pchy3_address);  // for wallets; zeros if not pchy3_
 
 // Kind 2: the point P, from hashes of the block and the puzzle (x tried in turn until x^3 + ax + b is a
 // square; y = its root with the parity of a hash bit). The spec must have passed the opening checks.

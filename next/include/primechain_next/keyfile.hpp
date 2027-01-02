@@ -28,7 +28,7 @@ bool readKeyFile(const std::string& path, KeyPair& key, std::string& error);
 // The public key, the parameters and the salt are authenticated data, so none can be swapped.
 bool writeLockedKeyFile(const std::string& path, const KeyPair& key, const std::string& passphrase, std::string& error);
 bool isLockedKeyFile(const std::string& path);
-// The public key of a plain or locked file, with no passphrase.
+// The public key of a plain or locked file, with no passphrase. Refuses a retired key (keys.hpp): it has no address.
 bool readPublicKey(const std::string& path, Bytes& public_key, std::string& error);
 // Reads a plain or a locked file; a locked file needs the passphrase ("wrong passphrase" if it fails).
 bool readAnyKeyFile(const std::string& path, KeyPair& key, const std::string* passphrase, std::string& error);

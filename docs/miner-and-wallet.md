@@ -73,7 +73,8 @@ relay between the wallet and a validator holds back answers).
 
 | Command | What |
 |---|---|
-| `keygen --key FILE [--plain]` | a hybrid key (ML-DSA-65 + Ed448, `pchy2_`) from 24 words shown once; locked with a passphrase |
+| `keygen --key FILE [--plain]` | a hybrid key (ML-DSA-87 + Ed448, `pchy3_`) from 24 words shown once; locked with a passphrase |
+| `renew-key --key OLD --out NEW [--plain]` | the new key of an old `pchy2_` key file: the same 24 words, a new address; OLD is left as it is |
 | `restore --key FILE [--words-file F]` | the same key from the 24 words, with a new passphrase |
 | `lock --key FILE` | add a passphrase to a plain key file (in place, atomically) |
 | `address --key FILE` | the address (no passphrase needed) |

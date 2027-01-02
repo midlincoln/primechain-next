@@ -2829,6 +2829,7 @@ bool Daemon::openObserver(std::string& error) {
         error = "observer_key " + config_.observer_key + ": " + error;
         return false;
     }
+    if (isRetiredHybridKey(key.public_key)) { error = "observer_key " + config_.observer_key + ": " + kRetiredKeyText; return false; }
     observer_ = key;
     OPENSSL_cleanse(key.secret_key.data(), key.secret_key.size());
     // The last complete line gives the last height signed. A torn last line (a crash between write and

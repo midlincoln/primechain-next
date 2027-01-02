@@ -89,7 +89,7 @@ Bytes sign(const Miner& m, const Bytes& payload) {
     return *signature;
 }
 
-// T1b: a miner with a hybrid key (ML-DSA-65 + Ed448) from a fresh seed.
+// T1b: a miner with a hybrid key (ML-DSA-87 + Ed448) from a fresh seed.
 Miner newHybridMiner(const Seed* fixed = nullptr) {
     std::string error;
     Seed seed{};
@@ -2040,9 +2040,14 @@ void keysTests() {
     require(k1->public_key.size() == kHybridPublicKeyBytes && k1->secret_key.size() == kHybridSecretKeyBytes &&
                 isHybridPublicKey(k1->public_key) && isHybridSecretKey(k1->secret_key), "hybrid sizes and tags");
     const Address a1 = addressOfKey(k1->public_key);
-    require(a1.rfind("pchy2_", 0) == 0 && a1.size() == 46 && isUserAddress(a1), "a hybrid address: " + a1);
+    require(a1.rfind("pchy3_", 0) == 0 && a1.size() == 46 && isUserAddress(a1), "a hybrid address: " + a1);
     // Pinned: the derivation is a standard; a change here would orphan every backup.
-    require(a1 == "pchy2_a052e674cd594b45b5f8275419dd5ffd78889fb4", "the pinned address of seed 0x42..: " + a1);
+    require(a1 == "pchy3_a6011fc52a72d0108f415b9201cb3023adaf954d", "the pinned address of seed 0x42..: " + a1);
+    // The same address comes out of Python alone: dilithium-py's ML-DSA-87 key_derive(SHA3-256(label || seed)),
+    // `cryptography`'s Ed448, hashlib. So does the ML-DSA half, by its SHA3-256.
+    require(primechain::next::hex(sha3(Bytes(k1->public_key.begin() + 1, k1->public_key.begin() + 1 + 2592))) ==
+                "eb3cf58a6d8d54cf48176fe46776971a138dee19a9d7f5146d1b3f8a3f63f809",
+            "the ML-DSA-87 public key of seed 0x42.. matches an independent implementation");
     // The Ed448 half, cross-checked outside this code: Python's `cryptography` (41.0.7), Ed448 private key =
     // SHAKE256("primechain-next-key-ed448-v1" || seed, 57 bytes), its raw public key.
     require(primechain::next::hex(Bytes(k1->public_key.end() - 57, k1->public_key.end())) ==
@@ -2054,6 +2059,21 @@ void keysTests() {
     old_format.resize(1 + 1952 + 32);
     require(!isHybridPublicKey(old_format) && !isUserAddress("pchy1_99b7c53852782c62e60462acd33034d0a2195cb9"),
             "the retired Ed25519 format (0x03, pchy1_) is not accepted");
+    // Nor is the second one (testnets up to 9: tag 0x04, ML-DSA-65, pchy2_). A key file that holds it is named
+    // as such, so that no program shows an address nobody can sign for.
+    {
+        old_format.assign(1 + 1952 + 57, 0x11);
+        old_format[0] = 0x04;
+        Bytes old_secret(seed.begin(), seed.end());
+        old_secret.insert(old_secret.begin(), 0x04);
+        require(isRetiredHybridKey(old_format) && isRetiredHybridKey(old_secret) && !isHybridPublicKey(old_format) &&
+                    !isHybridSecretKey(old_secret) && !isUserAddress("pchy2_a052e674cd594b45b5f8275419dd5ffd78889fb4"),
+                "the retired ML-DSA-65 format (0x04, pchy2_) is not accepted");
+        require(!isRetiredHybridKey(k1->public_key) && !isRetiredHybridKey(k1->secret_key), "the present one is not retired");
+        require(!signWithKey(old_secret, Bytes{1}, error) && error.find("renew-key") != std::string::npos,
+                "signing with a retired key names the way out: " + error);
+        require(!verifyWithKey(old_format, Bytes{1}, Bytes(1 + 3309 + 114, 0x04)), "a retired key verifies nothing");
+    }
     // 3. Signatures: both halves must verify.
     const Bytes msg{'p', 'a', 'y', ' ', '1'};
     auto sig = signWithKey(k1->secret_key, msg, error);
@@ -2070,15 +2090,15 @@ void keysTests() {
     bad.assign(sig->begin(), sig->end() - 114);
     require(!verifyWithKey(k1->public_key, msg, bad), "the ML-DSA half alone fails");
     // A half lifted out of a hybrid signature does not pass as a plain signature under the half key.
-    const Bytes ml_pk(k1->public_key.begin() + 1, k1->public_key.begin() + 1953);
-    require(!verifyWithKey(ml_pk, msg, Bytes(sig->begin() + 1, sig->begin() + 3310)), "the halves are domain separated");
+    const Bytes ml_pk(k1->public_key.begin() + 1, k1->public_key.begin() + 1 + 2592);
+    require(!verifyWithKey(ml_pk, msg, Bytes(sig->begin() + 1, sig->begin() + 1 + 4627)), "the halves are domain separated");
     // 4. Plain ML-DSA-65 keys keep working, side by side.
     const Miner plain = newMiner();
     const auto psig = signWithKey(plain.key.private_key, msg, error);
     require(psig && verifyWithKey(plain.key.public_key, msg, *psig) && addressOfKey(plain.key.public_key) == plain.address &&
                 isUserAddress(plain.address), "a plain ML-DSA-65 key signs and verifies as before");
     require(!verifyWithKey(k1->public_key, msg, *psig) && !verifyWithKey(plain.key.public_key, msg, *sig), "no mixing of the two kinds");
-    require(!isUserAddress("pchy2_xyz") && !isUserAddress("pchy1_" + std::string(40, 'a')) && !isUserAddress("pc1_" + std::string(40, 'a')), "other strings are not user addresses");
+    require(!isUserAddress("pchy3_xyz") && !isUserAddress("pchy1_" + std::string(40, 'a')) && !isUserAddress("pc1_" + std::string(40, 'a')), "other strings are not user addresses");
 
     // 5. The engine: a hybrid miner mines, is paid, and sends; a plain key moves its funds to a hybrid address.
     TestPolicy policy;
@@ -4573,7 +4593,7 @@ struct CashTestAccess {
         const cash::Felt net = cash::networkNumber(engine.policy().network_id);
         const CashKindId cid{1, 100};
         const Address vault = cashVaultAddress(1, 100), fed = fedFundAddress();
-        const Address thief = "pchy2_ffffffffffffffffffffffffffffffffffffffff", holder = "pchy2_1111111111111111111111111111111111111111";
+        const Address thief = "pchy3_ffffffffffffffffffffffffffffffffffffffff", holder = "pchy3_1111111111111111111111111111111111111111";
         auto claim = [&](std::uint32_t i, const Address& to) {
             CashTx t;
             t.network_id = engine.policy().network_id;
@@ -4817,7 +4837,7 @@ void cashTests(const std::string& vectors) {
     const Miner& F = miners[0];
     const Miner D = newMiner(), O = newMiner();
     const std::vector<const Miner*> everyone{&F, &D, &O};
-    const Address payee = "pchy2_00112233445566778899aabbccddeeff00112233";
+    const Address payee = "pchy3_00112233445566778899aabbccddeeff00112233";
     std::string error;
     auto e = Engine::open(dir, policy, genesis, error);
     require(e.has_value(), "create store: " + error);

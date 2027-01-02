@@ -353,7 +353,7 @@ class Desk:
             return {"ok": "0", "reason": "the quote expired; ask for a new one"}
         if self.paused():
             return {"ok": "0", "reason": "the desk is paused"}
-        if not customer.startswith(("pcpq1_", "pchy2_")) or len(customer) > 128 or not other_address or len(other_address) > 128:
+        if not customer.startswith(("pcpq1_", "pchy3_")) or len(customer) > 128 or not other_address or len(other_address) > 128:
             return {"ok": "0", "reason": "an order names the customer's prime address and their address on the other chain"}
         if self.db.execute("select 1 from orders where quote_id=?", (quote_id,)).fetchone():
             return {"ok": "0", "reason": "this quote already has an order"}

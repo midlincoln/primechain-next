@@ -1,5 +1,6 @@
 #include "primechain_next/model.hpp"
 
+#include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
 
 #include <algorithm>
@@ -1525,12 +1526,12 @@ std::optional<Address> cashPayee(const std::array<std::uint32_t, kCashPublicValu
     }
     Hash256 d{};
     std::copy(bytes.begin(), bytes.end(), d.begin());
-    return keylessAddress("pchy2_", d);
+    return keylessAddress(kHybridAddressPrefix, d);
 }
 
 std::array<std::uint32_t, 8> cashPayeeValues(const Address& a) {
     std::array<std::uint32_t, 8> out{};
-    if (a.size() != 46 || a.rfind("pchy2_", 0) != 0) return out;
+    if (a.size() != 46 || a.rfind(kHybridAddressPrefix, 0) != 0) return out;
     std::array<std::uint8_t, 20> bytes{};
     for (std::size_t i = 0; i < 20; ++i) {
         auto nib = [&](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };

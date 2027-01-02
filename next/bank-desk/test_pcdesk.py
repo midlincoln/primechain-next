@@ -217,7 +217,7 @@ class OrderTest(unittest.TestCase):
         self.currency_of[qid] = currency
         return qid
 
-    def order(self, qid, customer="pchy2_customer"):
+    def order(self, qid, customer="pchy3_customer"):
         a = self.desk.handle({"op": "order", "quote_id": qid, "customer": customer, "other_address": self.addr[self.currency_of[qid]],
                               "height": str(self.chain.h)})
         self.assertEqual(a["ok"], "1", a)
@@ -238,7 +238,7 @@ class OrderTest(unittest.TestCase):
         self.btc.by_address[a["deposit"]] = [chains.Payment("aa" * 32, 20_000, 1, True)]
         self.desk.watch_once()
         self.assertEqual(self.state(a["order"]), "submitted")
-        self.assertEqual(self.chain.paid, [("pchy2_customer", "aa" * 32, a["order"])])
+        self.assertEqual(self.chain.paid, [("pchy3_customer", "aa" * 32, a["order"])])
         self.chain.states[f"{0:064x}"] = "included"
         self.desk.watch_once()
         self.assertEqual(self.state(a["order"]), "paid")
@@ -247,10 +247,10 @@ class OrderTest(unittest.TestCase):
         # The next order gets the next address; the same quote cannot be ordered twice.
         b = self.order(self.quote(1, pcdesk.MICRO, 2_000))
         self.assertNotEqual(b["deposit"], a["deposit"])
-        self.assertEqual(self.desk.handle({"op": "order", "quote_id": f"{1:064x}", "customer": "pchy2_c", "other_address": self.addr[1],
+        self.assertEqual(self.desk.handle({"op": "order", "quote_id": f"{1:064x}", "customer": "pchy3_c", "other_address": self.addr[1],
                                            "height": "100"})["ok"], "0")
         # A refund address that is not one is refused when ordering.
-        bad = self.desk.handle({"op": "order", "quote_id": self.quote(1, pcdesk.MICRO, 2_000), "customer": "pchy2_c",
+        bad = self.desk.handle({"op": "order", "quote_id": self.quote(1, pcdesk.MICRO, 2_000), "customer": "pchy3_c",
                                 "other_address": "THE_ADDRESS_IT_PRINTED", "height": "100"})
         self.assertIn("not a Bitcoin address", bad["reason"])
 
@@ -343,7 +343,7 @@ class OrderTest(unittest.TestCase):
     def test_orders_refused(self):
         buy = self.quote(1, pcdesk.MICRO, 2_000)
         self.desk.db.execute("update quotes set side='buy' where id=?", (buy,))
-        r = lambda q, h=100: self.desk.handle({"op": "order", "quote_id": q, "customer": "pchy2_c", "other_address": self.addr[1],
+        r = lambda q, h=100: self.desk.handle({"op": "order", "quote_id": q, "customer": "pchy3_c", "other_address": self.addr[1],
                                                "height": str(h)})
         self.assertIn("sells no BTC", r(buy)["reason"])  # no hot wallet
         self.assertIn("expired", r(self.quote(1, pcdesk.MICRO, 2_000, until=50))["reason"])
@@ -363,11 +363,11 @@ class BuyTest(OrderTest):
         self.desk.hot = self.hot
         self.locks = 0
 
-    def buy(self, currency, primes, other, customer="pchy2_customer"):
+    def buy(self, currency, primes, other, customer="pchy3_customer"):
         qid = self.quote(currency, primes, other, until=self.chain.h + 8, side="buy")
         return qid, self.order(qid, customer)
 
-    def lock(self, qid, customer="pchy2_customer", at=None):
+    def lock(self, qid, customer="pchy3_customer", at=None):
         self.locks += 1
         lid = f"{0xC0DE00 + self.locks:064x}"
         self.chain.lock_list.append({"id": lid, "quote": qid, "customer": customer, "stage": "to fill",
@@ -455,7 +455,7 @@ class BuyTest(OrderTest):
         # The hot wallet is short at order time: refused. Short after the lock: the primes go back.
         self.hot.funds["BTC"] = 10_000
         r = self.desk.handle({"op": "order", "quote_id": self.quote(1, 10 * pcdesk.MICRO, 20_000, until=110, side="buy"),
-                              "customer": "pchy2_customer", "other_address": self.addr[1], "height": "100"})
+                              "customer": "pchy3_customer", "other_address": self.addr[1], "height": "100"})
         self.assertIn("cannot send that much", r["reason"])
         self.hot.funds["BTC"] = 10**6
         qid, a = self.buy(1, 10 * pcdesk.MICRO, 20_000)
@@ -468,7 +468,7 @@ class BuyTest(OrderTest):
         self.hot.funds["BTC"] = 10**6
         stray = self.lock(self.quote(1, pcdesk.MICRO, 2_000, side="buy"))
         qid, b = self.buy(1, pcdesk.MICRO, 2_000)
-        other = self.lock(qid, customer="pchy2_someone_else")
+        other = self.lock(qid, customer="pchy3_someone_else")
         qid, c = self.buy(1, pcdesk.MICRO, 2_000)
         late = self.lock(qid, at=self.chain.h + 100)
         qid, d = self.buy(1, pcdesk.MICRO, 2_000)

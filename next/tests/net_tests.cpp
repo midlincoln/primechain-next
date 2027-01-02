@@ -1679,7 +1679,7 @@ void walletTest(const std::string& binary, std::uint16_t base) {
     require(runTool(g_wallet, {"keygen", "--key", bob_key, "--passphrase-file", pass}, net.root + "/bob-keygen.txt") == 0,
             "wallet keygen");
     const std::string bob = addressOf(net, bob_key);
-    require(bob.rfind("pchy2_", 0) == 0 && slurp(bob_key).rfind("PCNXKEY2", 0) == 0, "Bob's key is hybrid and locked: " + bob);
+    require(bob.rfind("pchy3_", 0) == 0 && slurp(bob_key).rfind("PCNXKEY2", 0) == 0, "Bob's key is hybrid and locked: " + bob);
     {
         std::istringstream in(slurp(net.root + "/bob-keygen.txt"));
         std::string tok, words;
@@ -1699,6 +1699,28 @@ void walletTest(const std::string& binary, std::uint16_t base) {
     require(runTool(g_wallet, {"lock", "--key", bob2_key, "--passphrase-file", pass}, net.root + "/bob-lock.txt") == 0 &&
                 slurp(bob2_key).rfind("PCNXKEY2", 0) == 0 && addressOf(net, bob2_key) == bob,
             "lock adds a passphrase and keeps the address:\n" + slurp(net.root + "/bob-lock.txt"));
+    {   // A key file of the retired kind (0x04, pchy2_): no address is shown for it, and renew-key gives Bob's own.
+        KeyPair now, old;
+        std::string error;
+        const std::string phrase = "correct horse", old_plain = net.root + "/old.key", old_locked = net.root + "/old-locked.key";
+        require(readAnyKeyFile(bob_key, now, &phrase, error), "Bob's key: " + error);
+        old.public_key.assign(1 + 1952 + 57, 0x22);
+        old.secret_key = now.secret_key;
+        old.public_key[0] = old.secret_key[0] = 0x04;
+        require(writeKeyFile(old_plain, old, error) && writeLockedKeyFile(old_locked, old, phrase, error), "old key files: " + error);
+        const std::string was = slurp(old_locked);
+        for (const auto& [from, to] : {std::pair{old_plain, std::string("/renewed.key")}, std::pair{old_locked, std::string("/renewed-locked.key")}}) {
+            const auto [rc_address, shown] = wallet({"address", "--key", from}, "old-address");
+            require(rc_address != 0 && shown.find("renew-key") != std::string::npos && shown.find("pcpq1_") == std::string::npos,
+                    "no address for a retired key:\n" + shown);
+            require(runTool(g_wallet, {"renew-key", "--key", from, "--out", net.root + to, "--passphrase-file", pass}, net.root + "/renew.txt") == 0 &&
+                        addressOf(net, net.root + to) == bob && slurp(net.root + to).rfind("PCNXKEY2", 0) == 0,
+                    "renew-key gives the address of the same words, locked:\n" + slurp(net.root + "/renew.txt"));
+        }
+        require(slurp(old_locked) == was, "the old file is left as it was");
+        require(runTool(g_wallet, {"renew-key", "--key", bob_key, "--out", net.root + "/x.key", "--passphrase-file", pass}, net.root + "/renew.txt") != 0,
+                "a present key is not renewed");
+    }
     const std::string alice = addressOf(net, key);
     const auto [rc1, sent] = wallet({"transfer", "--yes", "--key", key, "--to", bob, "--amount", "1000u", "--memo",
                                      "invoice 42", "--wait", "90"},
@@ -2103,7 +2125,7 @@ void cashWalletTest(const std::string& binary, std::uint16_t base) {
     const Amount before = total(payee);
     ok(wallet("shop", {"cash-redeem", "--amount", "1000u", "--to", payee}), "the shop redeems", "redeemed 1 of 1");
     require(total(payee) == *before.add(Amount(1000)), "the payee has the 1,000");
-    refused(wallet("shop", {"cash-redeem", "--amount", "1000u", "--to", "pcnowhere"}), "a bad payee is refused", "must be a pchy2_ address");
+    refused(wallet("shop", {"cash-redeem", "--amount", "1000u", "--to", "pcnowhere"}), "a bad payee is refused", "must be a pchy3_ address");
 
     // The computer is lost, the key is not: the notes and what was spent of them come back.
     fs::copy_file(path("ann"), path("ann2"));
@@ -3097,7 +3119,7 @@ void indexTest(const std::string& binary, std::uint16_t base) {
     {
         const std::string out = net.root + "/observer-key.txt";
         require(runTool(binary, {"observer-key", "--key", net.root + "/observer.key"}, out, 60) == 0 &&
-                    slurp(out).find("observer pchy2_") != std::string::npos,
+                    slurp(out).find("observer pchy3_") != std::string::npos,
                 "observer-key makes a hybrid observer key:\n" + slurp(out));
     }
     const auto follower_port = static_cast<std::uint16_t>(base + 105);

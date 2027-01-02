@@ -22,6 +22,7 @@
 #include "primechain_next/rings_cubic.hpp"
 #include "../bench/quadratic_fields.hpp"
 
+#include <openssl/crypto.h>
 #include <sys/random.h>
 #include <sys/wait.h>
 #include <random>
@@ -47,12 +48,15 @@ namespace {
 
 int usage() {
     std::cerr << "usage: primechain-next-wallet <command> [options]\n"
-                 "  keygen --key FILE [--plain]           a new hybrid key (ML-DSA-65 + Ed448) from 24 backup words,\n"
+                 "  keygen --key FILE [--plain]           a new hybrid key (ML-DSA-87 + Ed448) from 24 backup words,\n"
                  "                                        shown once; the file is locked with a passphrase\n"
                  "                                        (--plain: unlocked, for tests only)\n"
                  "  restore --key FILE [--words-file F]   rebuild the key file from the 24 words (read from the\n"
                  "                                        terminal, standard input or F), with a new passphrase\n"
                  "  lock --key FILE                       add a passphrase to a plain key file\n"
+                 "  renew-key --key OLD --out NEW [--plain]\n"
+                 "                                        from a key of the retired kind (pchy2_) to the new one: the\n"
+                 "                                        same 24 words, a new address; OLD is left as it is\n"
                  "  address --key FILE                    the address of a key (no passphrase needed)\n"
                  "  balance --network ID --connect HOST:PORT (--key FILE | --address ADDR) [--all]\n"
                  "                                        --all: also every watched address, with totals\n"
@@ -1062,8 +1066,9 @@ int rewards() {
     return 0;
 }
 
-// T1b: shows the words once and writes the key file (locked unless --plain).
-bool writeKey(const std::string& path, const Seed& seed, bool plain, std::string& error) {
+// T1b: shows the words once and writes the key file (locked unless --plain), with `known` if the passphrase
+// is known already.
+bool writeKey(const std::string& path, const Seed& seed, bool plain, std::string& error, const std::string* known = nullptr) {
     const auto key = hybridKeyFromSeed(seed, error);
     if (!key) return false;
     const KeyPair k{key->public_key, key->secret_key};
@@ -1071,7 +1076,7 @@ bool writeKey(const std::string& path, const Seed& seed, bool plain, std::string
         std::cerr << "warning: --plain writes an unlocked key file; for tests only\n";
         return writeKeyFile(path, k, error);
     }
-    const auto pass = passphrase(opt("passphrase-file"), true, error);
+    const auto pass = known ? std::optional<std::string>(*known) : passphrase(opt("passphrase-file"), true, error);
     return pass && writeLockedKeyFile(path, k, *pass, error);
 }
 
@@ -1113,12 +1118,35 @@ int restore() {
     return 0;
 }
 
+// A key file of the retired kind holds the seed, and the seed is what the 24 words stand for: this writes the
+// key it has now to a new file, locked with the same passphrase. The old file is only read.
+int renewKey() {
+    std::string error;
+    const auto fail = [&] { std::cerr << "renew-key: " << error << "\n"; return 1; };
+    KeyPair old;
+    std::optional<std::string> pass;
+    if (isLockedKeyFile(opt("key")) && !(pass = passphrase(opt("passphrase-file"), false, error))) return fail();
+    if (!readAnyKeyFile(opt("key"), old, pass ? &*pass : nullptr, error)) return fail();
+    Seed seed{};
+    const bool retired = isRetiredHybridKey(old.secret_key);
+    if (retired) std::copy(old.secret_key.begin() + 1, old.secret_key.end(), seed.begin());
+    OPENSSL_cleanse(old.secret_key.data(), old.secret_key.size());
+    if (!retired) { error = opt("key") + " is not a key of the retired kind (pchy2_)"; return fail(); }
+    const bool written = writeKey(opt("out"), seed, flag("plain"), error, pass ? &*pass : nullptr);
+    OPENSSL_cleanse(seed.data(), seed.size());
+    Bytes pub;
+    if (!written || !readPublicKey(opt("out"), pub, error)) return fail();
+    std::cout << "address: " << addressOfKey(pub) << "\nThe 24 words stay the same. The old address is not valid on this network.\n";
+    return 0;
+}
+
 int lock() {
     std::string error;
     const std::string path = opt("key");
     if (isLockedKeyFile(path)) { std::cerr << "lock: " << path << " is already locked\n"; return 1; }
     KeyPair k;
     if (!readKeyFile(path, k, error)) { std::cerr << "lock: " << error << "\n"; return 1; }
+    if (isRetiredHybridKey(k.public_key)) { std::cerr << "lock: " << path << ": " << kRetiredKeyText << "\n"; return 1; }
     const auto pass = passphrase(opt("passphrase-file"), true, error);
     const std::string tmp = path + ".locking";
     ::unlink(tmp.c_str());
@@ -3982,7 +4010,7 @@ int cashClaim() {
     if (!c.start(true, error) || !c.loadOwn(error)) { std::cerr << "cash-claim: " << error << "\n"; return 2; }
     auto fail = [&](int rc) { std::cerr << "cash-claim: " << error << "\n"; return rc; };
     const Address to = opt("to").empty() ? c.me : opt("to");
-    if (!isUserAddress(to)) { error = "--to must be a pchy2_ or pcpq1_ address"; return fail(64); }
+    if (!isUserAddress(to)) { error = "--to must be a pchy3_ or pcpq1_ address"; return fail(64); }
     auto ask = [&](const cw::Kind& id, std::uint64_t leaf) {
         wire::CashRequest q;
         q.what = wire::CashQuery::Claim;
@@ -4119,7 +4147,7 @@ int cashRedeem() {
     if (!id) { std::cerr << "cash-redeem: " << error << "\n"; return 64; }
     const Address to = opt("to").empty() ? c.me : opt("to");
     const auto out = cashPayeeValues(to);
-    if (out == cash::Digest{}) { std::cerr << "cash-redeem: --to must be a pchy2_ address (yours is " << c.me << ")\n"; return 64; }
+    if (out == cash::Digest{}) { std::cerr << "cash-redeem: --to must be a pchy3_ address (yours is " << c.me << ")\n"; return 64; }
     const std::uint64_t n = number("count", 1);
     if (n < 1 || n > c.freeNotes(*id) + c.record.uses.size()) { std::cerr << "cash-redeem: bad --count\n"; return 64; }
     std::cout << "cash-redeem: " << n << " x " << kindText(*id) << " to " << to << ", one stamp each; the address is public\n";
@@ -4164,6 +4192,7 @@ int main(int argc, char** argv) {
         if (command == "keygen" && !opt("key").empty()) return keygen();
         if (command == "restore" && !opt("key").empty()) return restore();
         if (command == "lock" && !opt("key").empty()) return lock();
+        if (command == "renew-key" && !opt("key").empty() && !opt("out").empty()) return renewKey();
         if (command == "watch") return watch();
         if (command == "address" && !opt("key").empty()) {
             Bytes pub;

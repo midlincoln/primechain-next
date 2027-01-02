@@ -2,6 +2,7 @@
 #include "primechain_next/keyfile.hpp"
 
 #include "primechain_next/crypto.hpp"
+#include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
 
 #include <algorithm>
@@ -220,6 +221,7 @@ bool readPublicKey(const std::string& path, Bytes& public_key, std::string& erro
         if (!readKeyFile(path, k, error)) return false;
         public_key = k.public_key;
         OPENSSL_cleanse(k.secret_key.data(), k.secret_key.size());
+        if (isRetiredHybridKey(public_key)) { error = path + ": " + kRetiredKeyText; return false; }
         return true;
     }
     std::string text;
@@ -232,6 +234,7 @@ bool readPublicKey(const std::string& path, Bytes& public_key, std::string& erro
     const Bytes inner(body.begin() + 8, body.end());
     Reader r(inner, 64);
     if (!r.bytes(public_key, 1u << 16)) { error = "corrupt key file " + path; return false; }
+    if (isRetiredHybridKey(public_key)) { error = path + ": " + kRetiredKeyText; return false; }
     return true;
 }
 

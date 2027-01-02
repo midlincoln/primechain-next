@@ -39,7 +39,7 @@ public final class Check {
         check(Arrays.equals(seed, back), "the words give the same seed back");
 
         String address = PcNext.addressFromSeed(seed);
-        check(address != null && address.startsWith("pchy2_"), "the address is a hybrid address");
+        check(address != null && address.startsWith("pchy3_"), "the address is a hybrid address");
         check(PcNext.addressValid(address), "its own address is valid");
         check(address.equals(PcNext.addressFromSeed(back)), "the restored seed gives the same address");
 
@@ -51,7 +51,7 @@ public final class Check {
         byte[] ks = PcNext.wordsToSeed(known.toString());
         String pinned = PcNext.addressFromSeed(ks);
         System.out.println("  the zero seed's address: " + pinned);
-        check("pchy2_382ee8ca370c8828e8d08c264e4ff284a41f5149".equals(pinned),
+        check("pchy3_c4d9b67cfa1646f96810c6d8b15f46a570b22bdd".equals(pinned),
               "Java reaches the same pinned address as C++");
 
         // Failures arrive as exceptions carrying the reason, not as nulls.
@@ -98,7 +98,7 @@ public final class Check {
         indexes[20] = 0;
         amounts[20] = "5000000";
 
-        String to = "pchy2_8e376d88d739fb09cdab94b8e60ce3121cada7a1";
+        String to = "pchy3_8e376d88d739fb09cdab94b8e60ce3121cada7a1";
         String plan = PcNext.planPayment(rings, assets, indexes, amounts, to, "12000000", "10", 1);
         check(plan != null && plan.contains("\"amount\":\"12000000\""), "the plan pays what was asked");
         check(plan != null && plan.contains("\"fee\":\"130\""), "the fee is the rate times the pieces");

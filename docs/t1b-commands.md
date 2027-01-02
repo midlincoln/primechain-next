@@ -86,7 +86,7 @@ checkpoints (`validator-program.md`, "Observer checkpoints"). Output below is il
   - The words recreate the key (`restore --words`), so a lost key file or a forgotten passphrase is
     recovered from them. Without the words, a lost passphrase means a lost key, as in v1.
   - The words stand for a 32-byte seed. Two keys are derived from it deterministically, in one
-    standard way (domain-separated hashes of the seed): an ML-DSA-65 key and an Ed448 key.
+    standard way (domain-separated hashes of the seed): an ML-DSA-87 key and an Ed448 key.
   - **Hybrid keys (agreed 2026-12-04):** a new address is the hash of both public keys, and every
     transfer carries both signatures; validators accept it only if both check (`next-plan.md`,
     "Security", item 2). About 170 bytes more per transfer.
@@ -94,17 +94,19 @@ checkpoints (`validator-program.md`, "Observer checkpoints"). Output below is il
     cryptography list as a classical weakening of 256-bit curves, the classical half moved to Ed448 (a
     448-bit curve, as Fedora's planned ML-DSA-87 + Ed448 signatures) before any network used the first
     format. The first format (tag 0x03, Ed25519, `pchy1_`) is retired and refused.
-  - **Formats (built 2026-12-05, `next/include/primechain_next/keys.hpp`):**
+  - **ML-DSA-87, not ML-DSA-65 (agreed 2027-01-02, from the next testnet reset):** [`signature-level.md`](signature-level.md).
+    The second format (tag 0x04, ML-DSA-65, `pchy2_`) is retired and refused; the 24 words give the new key.
+  - **Formats (built 2026-12-05, ML-DSA-87 2027-01-02, `next/include/primechain_next/keys.hpp`):**
     - the words are the standard BIP-39 English list: 24 words = the 32-byte seed plus an 8-bit
       checksum (no BIP-39 passphrase, no stretching: the words *are* the seed);
-    - ML-DSA-65 seed = SHA3-256("primechain-next-key-mldsa65-v1" ‖ seed) (FIPS 204 KeyGen_internal);
+    - ML-DSA-87 seed = SHA3-256("primechain-next-key-mldsa87-v1" ‖ seed) (FIPS 204 KeyGen_internal);
       Ed448 private key = SHAKE256("primechain-next-key-ed448-v1" ‖ seed), 57 bytes (RFC 8032, pure
       Ed448, empty context);
-    - public key = 0x04 ‖ ML-DSA-65 key (1,952) ‖ Ed448 key (57), 2,010 bytes; signature = 0x04 ‖
-      ML-DSA-65 signature (3,309) ‖ Ed448 signature (114), 3,424 bytes; both halves sign
-      "primechain-next-hybrid-v1" ‖ message;
-    - address = `pchy2_` + the first 40 hex digits of SHA3-256(public key);
-    - the key file keeps only 0x04 ‖ seed (33 bytes); both keys are derived when signing.
+    - public key = 0x05 ‖ ML-DSA-87 key (2,592) ‖ Ed448 key (57), 2,650 bytes; signature = 0x05 ‖
+      ML-DSA-87 signature (4,627) ‖ Ed448 signature (114), 4,742 bytes; both halves sign
+      "primechain-next-hybrid-v2" ‖ message;
+    - address = `pchy3_` + the first 40 hex digits of SHA3-256(public key);
+    - the key file keeps only 0x05 ‖ seed (33 bytes); both keys are derived when signing.
     - the Ed448 half of a pinned test seed is checked against an independent implementation (Python
       `cryptography`) in `next_keys`.
     - **Known point for review:** Edwards-curve implementations can disagree on rare malformed

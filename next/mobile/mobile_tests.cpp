@@ -68,7 +68,7 @@ int main() {
     // The same words on another machine give the same address. This is the whole point of the
     // core: the phone is not a second implementation of the wallet.
     const std::string phone = addressOf(seed);
-    check(!phone.empty() && phone.rfind("pchy2_", 0) == 0, "the address is a hybrid address");
+    check(!phone.empty() && phone.rfind("pchy3_", 0) == 0, "the address is a hybrid address");
     check(pcnext_address_check(phone.c_str()) == PCNEXT_OK, "its own address passes the check");
 
     primechain::next::Seed desktop_seed{};
@@ -139,7 +139,7 @@ int main() {
 
     // Addresses that are not ours.
     check(pcnext_address_check("") == PCNEXT_ERR_ADDRESS, "an empty address is refused");
-    check(pcnext_address_check("pchy2_notvalidhex") == PCNEXT_ERR_ADDRESS, "a malformed address is refused");
+    check(pcnext_address_check("pchy3_notvalidhex") == PCNEXT_ERR_ADDRESS, "a malformed address is refused");
     check(pcnext_address_check("1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2") == PCNEXT_ERR_ADDRESS,
           "somebody else's chain is refused");
 
@@ -193,7 +193,7 @@ int main() {
             check(zero, "the all-abandon phrase is the zero seed");
             // Pinned, not printed. A change in derivation must fail a test here rather than
             // quietly send somebody's restored wallet to an address with nothing in it.
-            const std::string expected = "pchy2_382ee8ca370c8828e8d08c264e4ff284a41f5149";
+            const std::string expected = "pchy3_c4d9b67cfa1646f96810c6d8b15f46a570b22bdd";
             const std::string got = addressOf(ks);
             std::printf("  the zero seed's address: %s\n", got.c_str());
             check(got == expected, "the zero seed's address is the one it has always been");
@@ -213,7 +213,7 @@ int main() {
         check(pcnext_seed_new(payer) == PCNEXT_OK, "a payer seed");
         char payer_address[PCNEXT_ADDRESS_CAP];
         check(pcnext_address_from_seed(payer, payer_address, sizeof payer_address) == PCNEXT_OK, "the payer address");
-        const std::string receiver = "pchy2_8e376d88d739fb09cdab94b8e60ce3121cada7a1";
+        const std::string receiver = "pchy3_8e376d88d739fb09cdab94b8e60ce3121cada7a1";
 
         // Holdings as the gateway prints them: a prime each, about 0.95 P, in the smallest unit.
         std::vector<std::string> primes;

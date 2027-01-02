@@ -2318,7 +2318,7 @@ decided above, in `next/src/engine_cash.cpp`, with the hashes and tree in `next/
   4. **Paying offline:** `cash-give` prints the note itself, `cash-take` refreshes it into the receiver's own.
      Until that is in a block the giver could still spend it.
   5. **No change:** exact notes, one stamp for each. `cash-give --with-stamp` serves a receiver without one.
-  6. **Cashing in:** `cash-redeem`, to the wallet's own address or any `pchy2_` address.
+  6. **Cashing in:** `cash-redeem`, to the wallet's own address or any `pchy3_` address.
   7. **The prover is a separate program** (`primechain-cash-prover`, Rust). The wallet starts it with no open
      files but its input and output, no environment, and the network system calls blocked (seccomp; on a
      system without it no proof is made). The wallet checks what comes back.
@@ -2366,8 +2366,8 @@ decided above, in `next/src/engine_cash.cpp`, with the hashes and tree in `next/
     `cash-claim --note TEXT` for a note taken offline and never refreshed.
   - **Tests:** `next_cash` (full value, a shared loss, a copied claim, late claims, limits, the end, a reopen)
     and `next_net_public_cash` (freeze, close and claims with the wallet).
-- **Payee (decided, founder, 2026-12-23):** a redemption's payee is read as a `pchy2_` address, since the 20 bytes do not
-  name the kind of address. A `pcpq1_` holder redeems to a `pchy2_` address of their own.
+- **Payee (decided, founder, 2026-12-23):** a redemption's payee is read as a `pchy3_` address (`pchy2_` until the next reset), since the 20 bytes do not
+  name the kind of address. A `pcpq1_` holder redeems to a `pchy3_` address of their own.
 
 ### Isogeny cash from block work (research idea, 2026-12-19; not a decision)
 
@@ -2452,7 +2452,7 @@ second kind of note under the version and series rules.
 No scheme is fixed for ever; the chain upgrades by version, and the work the
 blocks do pays for and builds the next, stronger cash.
 
-- **Everything has a version:** addresses (the `pchy2_` prefix is one),
+- **Everything has a version:** addresses (the `pchy3_` prefix is one),
   cash series and validator keys. A new scheme is added as a new version;
   holders move to it when they choose, and nothing old breaks. Accounts are
   not bound to ML-DSA: a hash-based standard (SLH-DSA, signatures about 8 to

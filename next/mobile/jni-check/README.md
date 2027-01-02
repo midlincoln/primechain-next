@@ -22,7 +22,7 @@ build looks for `jni.h` itself rather than using CMake's `find_package(JNI)`):
     g++ -shared -o libpcnext.so \
         -Wl,--whole-archive libpcnext.a -Wl,--no-whole-archive \
         libprimechain_next_mobile.a libprimechain_next_shared.a \
-        libprimechain_mldsa65.a libprimechain_stark.a \
+        libprimechain_mldsa65.a libprimechain_mldsa87.a libprimechain_stark.a \
         -lgmpxx -lgmp -lcrypto
 
     cd ../next/mobile/jni-check

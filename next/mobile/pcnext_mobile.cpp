@@ -242,7 +242,7 @@ int pcnext_plan_payment(const pcnext_holding* holdings, size_t count, const char
     // No seed: a screen that asks before sending has no business with the key. The sender is a
     // placeholder, because nothing is signed and a plan does not depend on who is paying.
     primechain::next::PlannedTransfer p;
-    if (!planOne(holdings, count, to, amount, piece_fee, next_nonce, "", "pchy2_0", p)) return g_code;
+    if (!planOne(holdings, count, to, amount, piece_fee, next_nonce, "", "pchy3_0", p)) return g_code;
 
     primechain::next::Amount paid;
     for (const auto& o : p.t.outputs) paid = *paid.add(o.amount);

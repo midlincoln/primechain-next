@@ -32,7 +32,7 @@ extern "C" {
 
 #define PCNEXT_SEED_BYTES 32
 #define PCNEXT_WORDS_CAP 256    // 24 words and their spaces, with room to spare
-#define PCNEXT_ADDRESS_CAP 64   // "pchy2_" and 40 hex characters, with room to spare
+#define PCNEXT_ADDRESS_CAP 64   // "pchy3_" and 40 hex characters, with room to spare
 
 int pcnext_abi_version(void);
 

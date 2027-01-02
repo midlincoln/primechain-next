@@ -31,7 +31,7 @@ there, the interfaces are right.
 
 ## Why the crypto is not rewritten in Kotlin
 
-A Next address is a hybrid key: ML-DSA-65 plus Ed448, signed with both, with an exact byte
+A Next address is a hybrid key: ML-DSA (65 on testnet 9, 87 from the next reset) plus Ed448, signed with both, with an exact byte
 layout for the signing payload. A second implementation of that in Java or Kotlin would be a
 second place for signing to go subtly wrong, and a signature that is wrong in the wrong way is
 not a bug report, it is somebody's coins. So the app calls our own code through the NDK.

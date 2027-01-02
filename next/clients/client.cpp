@@ -1,6 +1,7 @@
 // A3.2 N3: a public-port connection for the reference miner and wallet. See client.hpp.
 #include "client.hpp"
 
+#include "primechain_next/keys.hpp"
 #include "primechain_next/merkle.hpp"
 
 #include <algorithm>
@@ -93,11 +94,13 @@ bool loadKey(const std::string& path, const std::string& passphrase_file, KeyPai
     if (path.empty()) { error = "no key file (--key FILE)"; return false; }
     if (!isLockedKeyFile(path)) {
         if (!readKeyFile(path, key, error)) return false;
+        if (isRetiredHybridKey(key.public_key)) { error = path + ": " + kRetiredKeyText; return false; }
         if (!quiet)
             std::cerr << "warning: " << path << " is not locked; anyone who copies it can spend. Lock it with: "
                          "primechain-next-wallet lock --key " << path << "\n";
         return true;
     }
+    if (Bytes pub; !readPublicKey(path, pub, error)) return false;  // a retired key: say so before asking for a passphrase
     const auto pass = passphrase(passphrase_file, false, error);
     return pass && readAnyKeyFile(path, key, &*pass, error);
 }

@@ -119,8 +119,8 @@ void ringsChecks() {
     plain.number = 1;
     plain.ring_id = Hash256{};
     plain.d = Integer("49");
-    plain.founder = "pchy2_aaa";
-    plain.payee = "pchy2_bbb";
+    plain.founder = "pchy3_aaa";
+    plain.payee = "pchy3_bbb";
     plain.opened = 50;
     plain.frontier = Integer("867743");
     a.rings.push_back(plain);
@@ -130,11 +130,11 @@ void ringsChecks() {
     burdened.part2 = true;
     burdened.lien_note = Hash256{{1}};
     burdened.lien_grace = 30;
-    burdened.lien_owner = "pchy2_lender";
+    burdened.lien_owner = "pchy3_lender";
     burdened.diverted_note = Hash256{{2}};
-    burdened.diverted_owner = "pchy2_arrested";
+    burdened.diverted_owner = "pchy3_arrested";
     burdened.auction_end = 2100;
-    burdened.auction_best = "pchy2_bidder";
+    burdened.auction_best = "pchy3_bidder";
     burdened.auction_amount = Amount(999);
     a.rings.push_back(burdened);
 
@@ -143,16 +143,16 @@ void ringsChecks() {
     has(j, "\"open_commits\":3");
     has(j, "\"more\":true,\"next\":\"");
     has(j, "\"d\":\"49\"");
-    has(j, "\"founder\":\"pchy2_aaa\"");
-    has(j, "\"payee\":\"pchy2_bbb\"");
+    has(j, "\"founder\":\"pchy3_aaa\"");
+    has(j, "\"payee\":\"pchy3_bbb\"");
     has(j, "\"frontier\":\"867743\"");
     has(j, "\"paused\":true");
     has(j, "\"part2\":true");
     has(j, "\"lien\":{");
     has(j, "\"grace\":30");
-    has(j, "\"owner\":\"pchy2_lender\"");
+    has(j, "\"owner\":\"pchy3_lender\"");
     has(j, "\"diverted\":{");
-    has(j, "\"owner\":\"pchy2_arrested\"");
+    has(j, "\"owner\":\"pchy3_arrested\"");
     has(j, "\"auction\":{\"ends\":2100");
     has(j, "\"amount\":\"999\"");
     // The optional blocks must appear only for the ring that has them, or a client would show a lien
@@ -220,11 +220,11 @@ void historyChecks() {
     e.event.amount = Amount(15794);
     e.balance = Amount(15794);
     a.entries.push_back(e);
-    const auto j = historyJson("pchy2_me", a);
-    has(j, "{\"height\":900,\"address\":\"pchy2_me\",\"more\":true,\"next\":\"1234\"");
+    const auto j = historyJson("pchy3_me", a);
+    has(j, "{\"height\":900,\"address\":\"pchy3_me\",\"more\":true,\"next\":\"1234\"");
     has(j, "\"ring\":1,\"asset\":\"873767\",\"index\":2");  // flat, as in holdings
     a.more = false;
-    lacks(historyJson("pchy2_me", a), "\"next\"");
+    lacks(historyJson("pchy3_me", a), "\"next\"");
 }
 
 void helperChecks() {
@@ -256,12 +256,12 @@ void notesChecks() {
     a.more = true;
     query::NoteEntry e;
     e.id = Hash256{{9}};
-    e.note.issuer = "pchy2_issuer";
-    e.note.holder = "pchy2_holder";
+    e.note.issuer = "pchy3_issuer";
+    e.note.holder = "pchy3_holder";
     e.note.issued = 100;
     e.note.schedule = {{200, Amount(40)}, {400, Amount(60)}};  // 100 in total
     e.note.paid = Amount(40);                                   // the first payment is met
-    e.note.recourse = {"pchy2_endorser"};
+    e.note.recourse = {"pchy3_endorser"};
     e.account_lien = true;
     a.notes.push_back(e);
     query::NoteEntry late = e;            // a note whose due payment was not met by the height asked
@@ -273,13 +273,13 @@ void notesChecks() {
     const auto j = notesJson(a);
     has(j, "\"height\":500");
     has(j, "\"more\":true,\"next\":\"");
-    has(j, "\"issuer\":\"pchy2_issuer\"");
-    has(j, "\"holder\":\"pchy2_holder\"");
+    has(j, "\"issuer\":\"pchy3_issuer\"");
+    has(j, "\"holder\":\"pchy3_holder\"");
     has(j, "\"issued\":100");
     has(j, "\"total\":\"100\"");
     has(j, "\"paid\":\"40\"");
     has(j, "\"account_lien\":true");
-    has(j, "\"recourse\":[\"pchy2_endorser\"]");
+    has(j, "\"recourse\":[\"pchy3_endorser\"]");
     has(j, "{\"height\":200,\"amount\":\"40\"}");
     has(j, "{\"height\":400,\"amount\":\"60\"}");
     // What a wallet would otherwise work out for itself.
@@ -321,7 +321,7 @@ void banksChecks() {
     b.name = "Bank A";
     b.registered = 120;
     b.active = true;
-    b.reserve = "pchy2_reserve";
+    b.reserve = "pchy3_reserve";
     b.deposits = Amount(5000);
     b.customers = 12;
     b.deposit = Amount(250);          // the asking address's own
@@ -331,15 +331,15 @@ void banksChecks() {
     b.fed_shares = Amount(9);
     b.endpoint = "bank-a.example:9450";
     b.service_key = Bytes{0xab, 0xcd};
-    b.owners = {{"pchy2_owner", Amount(100)}};
-    b.roles = {{BankRole::Deposit, "pchy2_deposit_role"}};
+    b.owners = {{"pchy3_owner", Amount(100)}};
+    b.roles = {{BankRole::Deposit, "pchy3_deposit_role"}};
     b.fx = {{1, FxPosition{Amount(11), Amount(22)}}};
     b.fx_disputes = 1;
     b.fx_claims = 2;
     a.banks.push_back(b);
     query::RedemptionEntry r;
     r.id = Hash256{{5}};
-    r.redemption = {b.id, "pchy2_customer", "pchy2_payee", Amount(77), 640};
+    r.redemption = {b.id, "pchy3_customer", "pchy3_payee", Amount(77), 640};
     a.redemptions.push_back(r);
     query::LoanEntry l;
     l.id = Hash256{{6}};
@@ -370,15 +370,15 @@ void banksChecks() {
     lacks(c, "\"discount_rate\"");
     lacks(c, "\"fx_disputes\"");
 
-    has(c, "\"payee\":\"pchy2_payee\",\"amount\":\"77\",\"due\":640,\"overdue\":false");
-    has(c, "\"deposit_addresses\":[\"pchy2_deposit_role\"]");
+    has(c, "\"payee\":\"pchy3_payee\",\"amount\":\"77\",\"due\":640,\"overdue\":false");
+    has(c, "\"deposit_addresses\":[\"pchy3_deposit_role\"]");
     has(c, "\"redemptions_more\":false");
 
     // Nobody in particular asking: no deposit of "0", and not every other customer's redemptions.
     const auto anyone = banksJson(a, false, false);
     lacks(anyone, "\"deposit\":");
     lacks(anyone, "\"redemptions\"");
-    has(anyone, "\"deposit_addresses\":[\"pchy2_deposit_role\"]");
+    has(anyone, "\"deposit_addresses\":[\"pchy3_deposit_role\"]");
 
     // `more` may mean the redemptions were cut, not the banks: then there is no bank cursor to follow.
     query::BanksAnswer cut = a;
@@ -395,15 +395,15 @@ void banksChecks() {
     const auto f = banksJson(a, true, true);
     has(f, "\"discount_rate\":250");
     has(f, "\"interbank_rate\":300");
-    has(f, "\"reserve\":\"pchy2_reserve\"");
+    has(f, "\"reserve\":\"pchy3_reserve\"");
     has(f, "\"deposits\":\"5000\"");
     has(f, "\"customers\":12");
     has(f, "\"fed_shares\":\"9\"");
     has(f, "\"fx_disputes\":1");
     has(f, "\"fx_claims\":2");
-    has(f, "\"address\":\"pchy2_owner\"");
+    has(f, "\"address\":\"pchy3_owner\"");
     has(f, "\"shares\":\"100\"");
-    has(f, "\"address\":\"pchy2_deposit_role\"");
+    has(f, "\"address\":\"pchy3_deposit_role\"");
     has(f, "\"currency\":1");
     has(f, "\"bought\":\"11\"");
     has(f, "\"sold\":\"22\"");
