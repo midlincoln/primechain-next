@@ -1892,6 +1892,70 @@ void stallTest(const std::string& binary, std::uint16_t base) {
     std::cout << "net stall: PASS (" << checks << " checks, " << seconds() - t0 << " s)\n";
 }
 
+struct KillOnExit {  // a miner started by a test is stopped by its PID when the test fails
+    Proc& proc;
+    ~KillOnExit() { killHard(proc); }
+};
+
+// ---------------------------------------------------------------- two miners with curve work (2027-01-02)
+
+// pipeline-mine goes on listening while it searches curves: when the other miner closes the block it drops
+// its work and starts on the next one, so hardly any of its primes come too late. Both miners earn.
+// With `pari` the curves are above the built-in finder's 62 bits and the miners run PARI's gp for them
+// (PCNEXT_CURVE_BITS, _ITEMS and _HEIGHT: a trial at other sizes). Returns false if gp is not installed.
+bool minersTest(const std::string& binary, std::uint16_t base, bool pari) {
+    if (pari && std::system("gp --version-short >/dev/null 2>&1") != 0) {
+        std::cout << "net miners (PARI): SKIP, gp is not installed\n";
+        return false;
+    }
+    auto env = [](const char* name, std::uint64_t fallback) { const char* v = std::getenv(name); return v ? std::strtoull(v, nullptr, 10) : fallback; };
+    const std::uint64_t bits = pari ? env("PCNEXT_CURVE_BITS", 128) : 48, items = pari ? env("PCNEXT_CURVE_ITEMS", 6) : 12;
+    const std::uint64_t target = pari ? env("PCNEXT_CURVE_HEIGHT", 15) : 25;
+    const double t0 = seconds();
+    Net net(binary, base, "test-miners", 3, publicNet({{Param::CurveWorkBits, bits}, {Param::CurveWorkItems, items}}));
+    for (std::size_t i = 0; i < 3; ++i) net.start(i);
+    std::vector<std::string> miner{"pipeline-mine", "--network", net.network};
+    for (std::size_t i = 0; i < 3; ++i) miner.insert(miner.end(), {"--connect", "127.0.0.1:" + std::to_string(net.publicPort(i))});
+    auto start = [&](const std::string& name, const std::string& cores) {
+        auto args = miner;
+        args.insert(args.end(), {"--key", newMinerKey(net, name), "--cores", cores});
+        return spawn(g_miner, args, net.root + "/" + name + ".log");
+    };
+    Proc a = start("ann", "1"), b = start("ben", "2");
+    KillOnExit guard_a{a}, guard_b{b};
+    require(net.waitHeight(target, 400, allOf(net)), "two miners close " + std::to_string(target) + " blocks");
+    std::size_t late = 0, dropped = 0;
+    for (auto* p : {&a, &b}) {
+        const std::string log_path = net.root + (p == &a ? "/ann.log" : "/ben.log");
+        const double stop_at = seconds();
+        ::kill(p->pid, SIGTERM);
+        require(waitExit(*p, 5) == 0 && seconds() - stop_at < 3, "a miner told to end drops its search and ends");
+        const std::string log = slurp(log_path);
+        std::size_t wins = 0, mine_late = 0;
+        std::istringstream lines(log);
+        for (std::string line; std::getline(lines, line);) {
+            if (line.rfind("submitted prime ", 0) != 0) continue;
+            wins += line.find(": accepted") != std::string::npos;
+            mine_late += line.find("not anchored to the current tip") != std::string::npos;
+        }
+        const auto at = log.find(" dropped=");
+        const std::size_t mine_dropped = at == std::string::npos ? 0 : std::strtoull(log.c_str() + at + 9, nullptr, 10);
+        require(log.find("submitted range ") != std::string::npos, "it sends ranges:\n" + log);
+        if (!pari) require(wins > 0, "each miner has primes accepted:\n" + log);
+        require(!pari || log.find("pipeline-mine: ") == std::string::npos, "PARI gives no trouble:\n" + log);
+        std::cout << "  " << (p == &a ? "ann" : "ben") << ": " << wins << " primes accepted, " << mine_late << " too late, "
+                  << mine_dropped << " searches dropped\n";
+        late += mine_late;
+        dropped += mine_dropped;
+    }
+    // Some primes are late all the same: both miners finished before either heard of the other's.
+    require(dropped > 0, "stale searches are dropped (" + std::to_string(dropped) + " dropped, " + std::to_string(late) + " primes late)");
+    for (std::size_t i = 0; i < 3; ++i) net.stop(i);
+    std::cout << "net miners (" << items << " curves at " << bits << " bits, height " << target << "): PASS (" << checks << " checks, "
+              << seconds() - t0 << " s)\n" << net.usageReport();
+    return true;
+}
+
 // ---------------------------------------------------------------- cash step 5: cash in the wallet, end to end
 
 // A bank buys notes a customer asked for; the customer pays a shop's request, hands the shop a note offline,
@@ -2317,11 +2381,6 @@ struct Follower {
     std::string name, dir, config, log;
     Proc proc;
     ~Follower() { killHard(proc); }  // also when a test fails: by the PID it started
-};
-
-struct KillOnExit {  // a miner started by a test is stopped by its PID when the test fails
-    Proc& proc;
-    ~KillOnExit() { killHard(proc); }
 };
 
 Follower makeFollower(const Net& net, const std::string& name, std::uint16_t public_port, const std::vector<std::uint16_t>& block_ports,
@@ -3813,6 +3872,8 @@ int main(int argc, char** argv) {
         else if (mode == "wallet") walletTest(binary, port);
         else if (mode == "cash") cashWalletTest(binary, port);
         else if (mode == "stall") stallTest(binary, port);
+        else if (mode == "miners") minersTest(binary, port, false);
+        else if (mode == "miners_pari") return minersTest(binary, port, true) ? 0 : 77;
         // A3.2 N4
         else if (mode == "catchup") catchupGenesisTest(binary, port);
         else if (mode == "catchup_behind") catchupBehindTest(binary, port);

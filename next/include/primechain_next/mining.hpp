@@ -7,8 +7,8 @@
 // on are refused: trial division is the reference algorithm for divisors, not a fast one.
 #include "primechain_next/model.hpp"
 
+#include <atomic>
 #include <functional>
-
 #include <optional>
 #include <variant>
 
@@ -35,8 +35,9 @@ struct ChainView {
 using CurveFinder = std::function<bool(const curvework::Seed& field_seed, const curvework::Seed& curve_seed,
                                        const Integer& q, unsigned bits, std::uint32_t count,
                                        std::vector<curvework::Item>& out, std::string& error)>;
-// The built-in finder (fields of at most curvework::kSmallFinderBits bits).
-CurveFinder smallCurveFinder();
+// The built-in finder (fields of at most curvework::kSmallFinderBits bits), on `threads` cores; it ends
+// with the error "stopped" soon after *stop becomes true.
+CurveFinder smallCurveFinder(unsigned threads = 1, const std::atomic<bool>* stop = nullptr);
 // An external finder: runs `command FIELD_HEX CURVE_HEX BITS COUNT` and reads find.py's output, e.g.
 // "python3 next/tools/curvework/find.py find".
 CurveFinder externalCurveFinder(const std::string& command);

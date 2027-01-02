@@ -73,7 +73,7 @@ add_library(primechain_next_shared
 set_source_files_properties(next/src/keys.cpp next/src/crypto.cpp PROPERTIES COMPILE_DEFINITIONS MLD_CONFIG_PARAMETER_SET=65)
 set_target_properties(primechain_next_shared PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(primechain_next_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/include ${PRIMECHAIN_GMPXX_INCLUDE})
-target_link_libraries(primechain_next_shared PUBLIC primechain_stark primechain_mldsa65 OpenSSL::Crypto ${PRIMECHAIN_GMPXX_LIBRARY} ${PRIMECHAIN_GMP_LIBRARY})
+target_link_libraries(primechain_next_shared PUBLIC primechain_stark primechain_mldsa65 OpenSSL::Crypto ${PRIMECHAIN_GMPXX_LIBRARY} ${PRIMECHAIN_GMP_LIBRARY} Threads::Threads)
 target_compile_options(primechain_next_shared PRIVATE -Wall -Wextra -Wpedantic)
 add_library(primechain_next
     next/src/assets.cpp
@@ -192,12 +192,14 @@ add_test(NAME next_cash_tree COMMAND primechain-cash-tests)
 # Curve work (docs/curve-work.md): the checker for extra work on elliptic curves, not yet wired into blocks.
 add_executable(primechain-curvework-tests next/tests/curvework_tests.cpp)
 set_target_properties(primechain-curvework-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-target_link_libraries(primechain-curvework-tests PRIVATE primechain_next_shared)
+target_link_libraries(primechain-curvework-tests PRIVATE primechain_next_client)
 target_compile_options(primechain-curvework-tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME next_curvework_unit COMMAND primechain-curvework-tests unit)
 add_test(NAME next_curvework_vectors COMMAND primechain-curvework-tests vectors)
 add_test(NAME next_curvework_refusals COMMAND primechain-curvework-tests refusals)
 add_test(NAME next_curvework_finder COMMAND primechain-curvework-tests finder)
+add_test(NAME next_curvework_pari COMMAND primechain-curvework-tests pari)
+set_tests_properties(next_curvework_pari PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 add_test(NAME next_curvework_staged COMMAND primechain-curvework-tests staged)
 add_executable(primechain-next-tests next/tests/next_tests.cpp)
 set_target_properties(primechain-next-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
@@ -311,7 +313,8 @@ target_link_libraries(primechain-next-validator PRIVATE primechain_next)
 target_compile_definitions(primechain-next-validator PRIVATE PRIMECHAIN_NEXT_BUILD="${PRIMECHAIN_NEXT_BUILD}")
 target_compile_options(primechain-next-validator PRIVATE -Wall -Wextra -Wpedantic)
 # A3.2 N3: the reference miner and wallet (rule 3): the shared library and the public-port client only.
-add_library(primechain_next_client STATIC next/clients/client.cpp next/clients/cash_wallet.cpp next/clients/json_out.cpp)
+add_library(primechain_next_client STATIC next/clients/client.cpp next/clients/cash_wallet.cpp next/clients/json_out.cpp
+            next/clients/pari_finder.cpp)
 set_target_properties(primechain_next_client PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(primechain_next_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/next/clients)
 target_link_libraries(primechain_next_client PUBLIC primechain_next_shared)
@@ -443,6 +446,13 @@ add_test(NAME next_net_public_backoff COMMAND primechain-next-net-tests backoff 
 add_test(NAME next_net_public_wallet COMMAND primechain-next-net-tests wallet ${PCNEXT_PUBLIC_ARGS} 19490)
 add_test(NAME next_net_public_cash COMMAND primechain-next-net-tests cash ${PCNEXT_PUBLIC_ARGS} 19500)  # cash step 5
 add_test(NAME next_net_public_stall COMMAND primechain-next-net-tests stall ${PCNEXT_PUBLIC_ARGS} 19510)  # a line that stalls (2026-12-26)
+add_test(NAME next_net_public_miners COMMAND primechain-next-net-tests miners ${PCNEXT_PUBLIC_ARGS} 19520)  # curve work, two miners (2027-01-02)
+add_test(NAME next_net_public_miners_pari COMMAND primechain-next-net-tests miners_pari ${PCNEXT_PUBLIC_ARGS} 19530)
+add_test(NAME next_miner_curve_check COMMAND primechain-next-miner curve-check --bits 128 --items 4)
+add_test(NAME next_miner_curve_check_no_pari COMMAND primechain-next-miner curve-check --gp no-such-gp)
+set_tests_properties(next_miner_curve_check PROPERTIES PASS_REGULAR_EXPRESSION "4 curves of 128 bits found and checked|apt install pari-gp")
+set_tests_properties(next_miner_curve_check_no_pari PROPERTIES PASS_REGULAR_EXPRESSION "NOT READY.*apt install pari-gp")
+set_tests_properties(next_net_public_miners next_net_public_miners_pari PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 set_tests_properties(next_net_public_cash PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
 add_test(NAME next_net_public_mempool COMMAND primechain-next-net-tests mempool)
 # A3.2 N4: catch-up from block files and follower mode. Links 19700 and up, public ports 100 above,

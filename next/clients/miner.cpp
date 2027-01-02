@@ -7,6 +7,7 @@
 // its key, submits it on the public port and reads the SUBMISSION_RESULT. Ring mining (RING_WORK) is
 // not in it yet.
 #include "client.hpp"
+#include "pari_finder.hpp"
 
 #include "primechain_next/crypto.hpp"
 #include "primechain_next/keys.hpp"
@@ -20,8 +21,11 @@
 
 #include <poll.h>
 
+#include <atomic>
+#include <chrono>
 #include <csignal>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -43,16 +47,21 @@ int usage() {
                  "  keygen --key FILE                     a new ML-DSA key (mode 0600)\n"
                  "  address --key FILE                    the address of a key\n"
                  "  status --network ID --connect HOST:PORT\n"
+                 "  curve-check [--bits B (176)] [--items N (4 a core)] [--cores N (all)] [--gp PROGRAM]\n"
+                 "                                        is this machine ready for curve work, and how fast is it\n"
                  "  mine --network ID --key FILE --connect HOST:PORT [--connect HOST:PORT ...]\n"
                  "       [--bind ADDR] [--chunk N (1,000)] [--period-ms MS (200)] [--seconds S] [--height H]\n"
                  "       [--passphrase-file FILE]       for a locked key file (else PRIMECHAIN_NEXT_WALLET_PASSPHRASE)\n"
-                 "       [--curve-finder CMD]           curve work above 62 bits, e.g.\n"
-                 "                                        \"python3 next/tools/curvework/find.py find\" (docs/curve-work.md)\n"
+                 "       [--cores N (all)]              cores for the curve work\n"
+                 "       [--gp PROGRAM (gp)]            PARI, for curve work above 62 bits: sudo apt install pari-gp pari-seadata\n"
+                 "       [--curve-finder CMD]           another finder instead (docs/curve-work.md)\n"
                  "                                        mine ranges and primes, submitting on the public port\n"
                  "  pipeline-mine --network ID --key FILE --connect HOST:PORT [--connect HOST:PORT ...]\n"
-                 "       [--chunk N (1,000)] [--status-ms MS (60)] [--seconds S] [--passphrase-file FILE] [--curve-finder CMD]\n"
-                 "                                        as mine, but polls every validator at once and sends the\n"
-                 "                                        range and the closing prime back to back (one round trip)\n"
+                 "       [--chunk N (1,000)] [--status-ms MS (60)] [--seconds S] [--passphrase-file FILE]\n"
+                 "       [--cores N (all)] [--gp PROGRAM] [--curve-finder CMD]\n"
+                 "                                        as mine, but polls every validator at once, sends the range\n"
+                 "                                        first, and drops the prime it works on when another closes\n"
+                 "                                        the block\n"
                  "  ring-mine --network ID --key FILE --connect HOST:PORT --query PATH [--vectors FILE]\n"
                  "       [--cubic FILE] [--rings N,M,...] [--period-ms MS (3,000)] [--seconds S] [--passphrase-file FILE]\n"
                  "                                        mine the open rings (T4): rows up to the chain frontier,\n"
@@ -75,15 +84,28 @@ bool parse(int argc, char** argv, Args& a) {
     return true;
 }
 
-// Curve work: an external finder if --curve-finder is given, else the built-in one (small fields only).
-mining::CurveFinder curveFinder(const Args& a) {
-    const auto it = a.options.find("curve-finder");
-    return it == a.options.end() ? mining::CurveFinder{} : mining::externalCurveFinder(it->second);
-}
-
 std::uint64_t number(const Args& a, const std::string& key, std::uint64_t fallback) {
     const auto it = a.options.find(key);
     return it == a.options.end() ? fallback : std::strtoull(it->second.c_str(), nullptr, 10);
+}
+
+// Curve work on --cores cores, by default all of them: the built-in finder for fields of at most 62 bits,
+// PARI above that (--gp names its program), or the command in --curve-finder, which cannot be told to stop.
+unsigned coresFor(const Args& a) {
+    const std::uint64_t n = number(a, "cores", std::max(1u, std::thread::hardware_concurrency()));
+    return static_cast<unsigned>(std::clamp<std::uint64_t>(n, 1, 256));
+}
+void sayCurveWork(const Args& a);
+mining::CurveFinder curveFinder(const Args& a, const std::atomic<bool>* stop = nullptr) {
+    const auto it = a.options.find("curve-finder");
+    if (it != a.options.end()) return mining::externalCurveFinder(it->second);
+    const auto gp = a.options.find("gp");
+    return [small = mining::smallCurveFinder(coresFor(a), stop),
+            pari = clients::pariCurveFinder(coresFor(a), stop, gp == a.options.end() ? "gp" : gp->second)](
+               const curvework::Seed& field_seed, const curvework::Seed& curve_seed, const Integer& q, unsigned bits,
+               std::uint32_t count, std::vector<curvework::Item>& out, std::string& error) {
+        return (bits <= curvework::kSmallFinderBits ? small : pari)(field_seed, curve_seed, q, bits, count, out, error);
+    };
 }
 
 void sleepMs(std::uint64_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
@@ -121,6 +143,7 @@ int mine(const Args& a) {
     const double deadline = a.options.count("seconds") ? seconds() + static_cast<double>(number(a, "seconds", 0)) : 0;
     const Address address = addressOfKey(key.public_key);
     std::cout << "miner " << address << " network " << network << std::endl;
+    sayCurveWork(a);
 
     Connection conn(network);
     std::size_t at = 0;
@@ -395,10 +418,11 @@ int ringMine(const Args& a) {
 // pipeline-mine: the same work as mine (mining::nextWork), with less waiting. mine spends two round
 // trips per submission (STATUS, then SUBMISSION_RESULT) and so four per block. This keeps a
 // connection to every --connect validator, keeps up to two STATUS requests in flight on each, and as
-// soon as one of them shows a new tip or accepted frontier it builds the range that covers the rest
-// of the gap and the closing prime, and writes both frames back to back on that connection: the
-// validator applies the range first, so the prime finds the gap covered. Results are read as they
-// come. Polling stays well under the public-port limits ([74] 50 frames a second per client).
+// soon as one of them shows a new tip it sends the range that covers the rest of the gap and starts on
+// the closing prime. The prime's curve work takes seconds, so it runs beside this loop: a new tip stops
+// it and the work on that tip starts at once. Without curve work the two frames go back to back, and the
+// validator applies the range first, so the prime finds the gap covered. Results are read as they come.
+// Polling stays well under the public-port limits ([74] 50 frames a second per client).
 int pipelineMine(const Args& a) {
     const std::string network = a.options.count("network") ? a.options.at("network") : "";
     const std::string key_path = a.options.count("key") ? a.options.at("key") : "";
@@ -408,7 +432,8 @@ int pipelineMine(const Args& a) {
     const std::string pass_file = a.options.count("passphrase-file") ? a.options.at("passphrase-file") : "";
     if (!loadKey(key_path, pass_file, key, error, true)) { std::cerr << "pipeline-mine: " << error << "\n"; return 1; }
     const std::uint64_t chunk = number(a, "chunk", 1000), status_ms = number(a, "status-ms", 60);
-    const mining::CurveFinder finder = curveFinder(a);
+    std::atomic<bool> stop{false};  // the search for a prime's curve work
+    const mining::CurveFinder finder = curveFinder(a, &stop);
     const double deadline = a.options.count("seconds") ? seconds() + static_cast<double>(number(a, "seconds", 0)) : 0;
     constexpr int kInFlight = 2;
 
@@ -430,47 +455,114 @@ int pipelineMine(const Args& a) {
         peers.push_back(std::move(p));
     }
     std::cout << "miner " << addressOfKey(key.public_key) << " network " << network << std::endl;
+    sayCurveWork(a);
 
-    // What was last sent for the current tip: the frontier our own range takes it to. A STATUS of the
-    // same tip at or below that only shows our own work arriving, so nothing is sent again for it
-    // unless one of our submissions was refused or a minute passed (a restarted validator loses its pool).
-    Hash256 sent_tip{};
-    Integer covered(-1);
+    // The block being worked on: the tip its work is anchored to, the frontier our own ranges take it to,
+    // and its closing prime once that is ready. A STATUS of the same tip at or below `covered` only shows
+    // our own work arriving, so nothing is sent again for it unless one of our submissions was refused or
+    // a minute passed (a restarted validator loses its pool).
+    wire::Status block;
+    bool working = false;  // false until the first STATUS
+    Integer covered(-1), last;  // last: the last composite before the closing prime
     std::string frontier_at_send;
     bool refused = false;
     double sent_at = 0;
+    std::size_t range_peer = 0;
+    std::optional<PrimeSubmission> prime;
+    bool prime_sent = false;
+    struct Search { Hash256 tip; double at; std::future<std::optional<mining::Work>> result; };
+    std::optional<Search> search;
+    std::string search_error;  // the search thread's own; read only after its result
     struct Sent { std::string what; double at; Hash256 tip; };
     std::map<Hash256, Sent> waiting;
     std::map<std::string, std::uint64_t> counts;
-    std::uint64_t height = 0;
+    std::uint64_t height = 0, dropped = 0;
+    struct StopSearch {  // on every way out: the search must end before what it uses goes
+        std::atomic<bool>& stop;
+        ~StopSearch() { stop = true; }
+    };
 
-    auto submit = [&](Peer& peer, const wire::Status& s) {
-        mining::ChainView view{network, s.tip, s.chain_frontier, s.accepted_frontier, s.curve_bits, s.curve_items};
-        std::vector<mining::Work> works;
-        while (works.size() < 2) {
-            auto work = mining::nextWork(view, key.public_key, key.secret_key, chunk, error, finder);
-            if (!work) { std::cerr << "pipeline-mine: " << error << "\n"; return false; }
-            works.push_back(*work);
-            if (std::holds_alternative<PrimeSubmission>(*work)) break;
-            view.accepted_frontier = std::get<RangeSubmission>(*work).end;
-        }
-        sent_tip = s.tip;
-        frontier_at_send = s.accepted_frontier.get_str();
-        covered = std::holds_alternative<RangeSubmission>(works.front()) ? Integer(std::get<RangeSubmission>(works.front()).end)
-                                                                         : s.accepted_frontier;
+    auto viewOf = [&](const wire::Status& s, const Integer& accepted) {
+        return mining::ChainView{network, s.tip, s.chain_frontier, accepted, s.curve_bits, s.curve_items};
+    };
+    auto send = [&](Peer& peer, const wire::Message& m, const std::string& what) {
+        waiting[sha3(wire::encodeBody(m))] = Sent{what + " at height " + std::to_string(block.height) + " via " + peer.endpoint.text(),
+                                                  seconds(), block.tip};
+        if (peer.conn->send(m, error)) return true;
+        std::cout << "send " << peer.endpoint.text() << ": " << error << std::endl;
+        return false;
+    };
+    // The ranges from `accepted` to the closing prime, at most two at a time; more follow once these are in.
+    auto sendRanges = [&](std::size_t i, const Integer& accepted) {
+        covered = accepted;
+        frontier_at_send = accepted.get_str();
         refused = false;
         sent_at = seconds();
-        for (const auto& work : works) {
-            const wire::Message m = std::visit([](const auto& x) { return wire::Message(x); }, work);
-            const bool prime = std::holds_alternative<PrimeSubmission>(work);
-            const std::string what = prime ? "prime " + std::get<PrimeSubmission>(work).prime.get_str()
-                                           : "range " + std::get<RangeSubmission>(work).start.get_str() + "-" +
-                                                 std::get<RangeSubmission>(work).end.get_str();
-            waiting[sha3(wire::encodeBody(m))] = Sent{what + " at height " + std::to_string(s.height) + " via " + peer.endpoint.text(), sent_at, s.tip};
-            if (!peer.conn->send(m, error)) { std::cout << "send " << peer.endpoint.text() << ": " << error << std::endl; break; }
+        range_peer = i;
+        for (int n = 0; n < 2 && covered < last; ++n) {
+            const auto work = mining::nextWork(viewOf(block, covered), key.public_key, key.secret_key, chunk, error, finder);
+            if (!work) { std::cerr << "pipeline-mine: " << error << "\n"; return false; }
+            const auto& r = std::get<RangeSubmission>(*work);
+            if (!send(peers[i], r, "range " + r.start.get_str() + "-" + r.end.get_str())) break;
+            covered = r.end;
         }
         return true;
     };
+    auto sendPrime = [&] {
+        if (!prime || prime_sent || covered < last) return;
+        // over the line that had the range, else over the one heard last
+        std::size_t to = range_peer;
+        auto usable = [&](const Peer& p) { return p.conn->connected() && p.height == block.height; };
+        if (!usable(peers[to]) || seconds() - peers[to].last_heard > 2)
+            for (std::size_t i = 0; i < peers.size(); ++i)
+                if (usable(peers[i]) && (!usable(peers[to]) || peers[i].last_heard > peers[to].last_heard)) to = i;
+        if (!usable(peers[to])) return;
+        prime_sent = send(peers[to], *prime, "prime " + prime->prime.get_str());
+    };
+    auto startSearch = [&] {
+        stop = false;
+        auto run = [&, view = viewOf(block, last)] {
+            return mining::nextWork(view, key.public_key, key.secret_key, chunk, search_error, finder);
+        };
+        const auto how = block.curve_items > 0 ? std::launch::async : std::launch::deferred;
+        search.emplace(Search{block.tip, seconds(), std::async(how, run)});
+    };
+    // Takes the search's result if it is there (a deferred one is made here), and starts the next search.
+    auto tendSearch = [&] {
+        if (search && search->result.wait_for(std::chrono::seconds(0)) != std::future_status::timeout) {
+            auto work = search->result.get();
+            const bool current = search->tip == block.tip;
+            const double took = seconds() - search->at;
+            search.reset();
+            if (current && !work) { std::cerr << "pipeline-mine: " << search_error << "\n"; return false; }
+            if (current) {
+                prime = std::get<PrimeSubmission>(*work);
+                if (block.curve_items > 0)
+                    std::cout << "curve work for " << prime->prime.get_str() << ": " << static_cast<long>(took * 1000) << " ms" << std::endl;
+            } else {
+                ++dropped;
+            }
+        }
+        if (!search && working && !prime) startSearch();
+        return true;
+    };
+    auto newBlock = [&](std::size_t i, const wire::Status& s) {
+        block = s;
+        working = true;
+        prime.reset();
+        prime_sent = false;
+        stop = true;
+        if (s.chain_frontier < 0 || s.chain_frontier >= mining::kLargest) {
+            std::cerr << "pipeline-mine: the frontier is beyond the reference miner's small-number arithmetic (2^50)\n";
+            return false;
+        }
+        last = Integer(mining::nextPrime(s.chain_frontier.get_ui())) - 1;
+        if (!sendRanges(i, s.accepted_frontier)) return false;
+        if (!tendSearch() || !tendSearch()) return false;  // without curve work the prime follows at once
+        sendPrime();
+        return true;
+    };
+    const StopSearch stop_search{stop};
 
     while (!g_stop && (deadline == 0 || seconds() < deadline)) {
         const double now = seconds();
@@ -517,10 +609,15 @@ int pipelineMine(const Args& a) {
                     p.height = s->height;
                     height = std::max(height, s->height);
                     if (s->height < height) continue;  // another validator is ahead: act on the newest view only
-                    const bool act = s->tip != sent_tip || s->accepted_frontier > covered ||
-                                     (refused && s->accepted_frontier.get_str() != frontier_at_send) ||
-                                     seconds() - sent_at > 60;
-                    if (act && !submit(p, *s)) return 1;
+                    if (!working || s->tip != block.tip) {
+                        if (!newBlock(static_cast<std::size_t>(&p - peers.data()), *s)) return 1;
+                        continue;
+                    }
+                    const bool again = (refused && s->accepted_frontier.get_str() != frontier_at_send) || seconds() - sent_at > 60;
+                    if (again) prime_sent = false;
+                    if ((again || s->accepted_frontier > covered || (covered < last && s->accepted_frontier == covered)) &&
+                        !sendRanges(static_cast<std::size_t>(&p - peers.data()), s->accepted_frontier))
+                        return 1;
                 } else if (const auto* r = std::get_if<wire::SubmissionResult>(&m)) {
                     if (r->submission == Hash256{}) {  // refused from the frame's header: busy, back-off
                         if (p.in_flight > 0) --p.in_flight;
@@ -529,7 +626,7 @@ int pipelineMine(const Args& a) {
                     }
                     const auto it = waiting.find(r->submission);
                     if (it == waiting.end()) continue;
-                    if (r->code != wire::ResultCode::Accepted && it->second.tip == sent_tip) refused = true;
+                    if (r->code != wire::ResultCode::Accepted && it->second.tip == block.tip) refused = true;
                     ++counts[std::string(it->second.what.rfind("prime", 0) == 0 ? "prime_" : "range_") + resultName(r->code)];
                     std::cout << "submitted " << it->second.what << ": " << resultName(r->code)
                               << (r->reason.empty() ? "" : " (" + r->reason + ")") << " in "
@@ -538,13 +635,62 @@ int pipelineMine(const Args& a) {
                 }
             }
         }
+        if (!tendSearch()) return 1;
+        sendPrime();
         for (auto it = waiting.begin(); it != waiting.end();)  // answers that never came
             it = seconds() - it->second.at > 30 ? waiting.erase(it) : std::next(it);
     }
     std::cout << "summary: height " << height;
     for (const auto& [k, v] : counts) std::cout << " " << k << "=" << v;
+    if (dropped > 0) std::cout << " dropped=" << dropped;
     std::cout << std::endl;
     return 0;
+}
+
+std::string tablesNote(const Args& a) {
+    const auto gp = a.options.find("gp");
+    if (clients::pariHasTables(gp == a.options.end() ? "gp" : gp->second)) return "";
+    return ", but SLOW without its data: sudo apt install pari-seadata";
+}
+
+// Finds and checks curves as for a block, without a network: is PARI here, and what would 16 items take?
+int curveCheck(const Args& a) {
+    const unsigned cores = coresFor(a);
+    const std::uint64_t bits = number(a, "bits", 176), items = number(a, "items", 4 * cores);
+    if (bits < 32 || bits > 256 || items < 1 || items > 256) return usage();
+    Hash256 anchor{};
+    const auto now = static_cast<std::uint64_t>(std::chrono::system_clock::now().time_since_epoch().count());
+    for (int i = 0; i < 8; ++i) anchor[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(now >> (8 * i));
+    const auto field_seed = curvework::fieldSeed("curve-check", anchor);
+    const auto curve_seed = curvework::curveSeed("curve-check", anchor, "curve-check");
+    std::string error;
+    auto run = [&](std::uint64_t size, std::uint64_t count, double& took) {
+        const Integer q = curvework::fieldPrime(field_seed, static_cast<unsigned>(size));
+        std::vector<curvework::Item> found;
+        const double start = seconds();
+        const auto n = static_cast<std::uint32_t>(count);
+        if (!curveFinder(a)(field_seed, curve_seed, q, static_cast<unsigned>(size), n, found, error)) return false;
+        took = seconds() - start;
+        return curvework::checkBlock(curve_seed, q, curvework::Params{static_cast<unsigned>(size), n}, found, error);
+    };
+    std::cout << "cores: " << cores << std::endl;
+    double took = 0;
+    if (!run(80, 1, took)) { std::cout << "PARI: NOT READY. " << error << std::endl; return 1; }
+    std::cout << "PARI: ready" << tablesNote(a) << "\nfinding " << items << " curves of " << bits << " bits ..." << std::endl;
+    if (!run(bits, items, took)) { std::cout << "failed: " << error << std::endl; return 1; }
+    std::cout << items << " curves of " << bits << " bits found and checked in " << took << " s\n"
+              << "a block with 16 would take about " << took * 16 / static_cast<double>(items) << " s" << std::endl;
+    return 0;
+}
+
+// One line at the start of mining: a miner without PARI works only while the curves have at most 62 bits.
+void sayCurveWork(const Args& a) {
+    if (a.options.count("curve-finder")) return;
+    const curvework::Seed seed{};
+    std::vector<curvework::Item> found;
+    std::string error;
+    const bool ready = curveFinder(a)(seed, seed, curvework::fieldPrime(seed, 80), 80, 1, found, error);
+    std::cout << "curve work: " << coresFor(a) << " core(s), " << (ready ? "PARI ready" + tablesNote(a) : "no PARI: " + error) << std::endl;
 }
 
 int status(const Args& a) {
@@ -584,6 +730,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (command == "status") return status(a);
+        if (command == "curve-check") return curveCheck(a);
         if (command == "mine") return mine(a);
         if (command == "pipeline-mine") return pipelineMine(a);
         if (command == "ring-mine") return ringMine(a);

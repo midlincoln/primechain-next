@@ -1,16 +1,25 @@
 // Tests for curve work (docs/curve-work.md): BPSW, the block seed, field primes, accepted blocks
 // from PARI vectors, refusals of tampered items, and check timings.
-//   primechain-curvework-tests unit | vectors | refusals | finder | staged | bench
+//   primechain-curvework-tests unit | vectors | refusals | finder | pari | staged | bench
 #include "primechain_next/curvework.hpp"
+#include "pari_finder.hpp"
 
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "curvework_vectors.inc"
 
@@ -111,11 +120,37 @@ void finder() {
             CHECK(ok);
             if (k == 0) std::printf("finder: 4 items at %u bits in %.1f ms\n", bits, ms);
         }
+    {  // several threads: items that pass, the first ones of the list if none is skipped; stop ends it at once
+        primechain::Hash256 anchor{};
+        anchor[0] = 77;
+        const Seed c = curveSeed("finder-test", anchor, "pc1miner");
+        std::string error;
+        for (unsigned threads : {2u, 4u, 32u}) {
+            const Integer q = fieldPrime(fieldSeed("finder-test", anchor), 48);
+            std::vector<Item> items, one;
+            CHECK(findItemsSmall(c, q, 16, items, error, threads));
+            CHECK(checkBlock(c, q, Params{48, 16}, items, error));
+            CHECK(findItemsSmall(c, q, 16, one, error) && one.back().index <= items.back().index);
+            CHECK(items.back().index < 16 + 2 * threads);
+        }
+        const Integer q = fieldPrime(fieldSeed("finder-test", anchor), 62);
+        std::vector<Item> items;
+        std::atomic<bool> stop{true};
+        CHECK(!findItemsSmall(c, q, 16, items, error, 2, &stop) && error == "stopped" && items.empty());
+        stop = false;
+        std::thread later([&] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); stop = true; });
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(!findItemsSmall(c, q, 4096, items, error, 2, &stop) && error == "stopped" && items.empty());
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        later.join();
+        CHECK(ms < 2000);
+        std::printf("finder: told to stop after 300 ms, ended after %.0f ms\n", ms);
+    }
     {  // above its limit it says so
         std::vector<Item> items;
         std::string error;
         const Integer q = fieldPrime(Seed{}, 64);
-        CHECK(!findItemsSmall(Seed{}, q, 1, items, error) && error.find("external finder") != std::string::npos);
+        CHECK(!findItemsSmall(Seed{}, q, 1, items, error) && error.find("use PARI") != std::string::npos);
     }
     // find.py's output reads back into the same items (the first 128 bit vector, written as find.py writes it)
     const Vec& v = kVectors[6];
@@ -267,9 +302,60 @@ void bench() {
     }
 }
 
+// PARI's gp as the miner uses it (next/clients/pari_finder.hpp). 77, skipped, where gp is not installed.
+int pari() {
+    std::signal(SIGPIPE, SIG_IGN);
+    primechain::Hash256 anchor{};
+    anchor[0] = 99;
+    const Seed fs = fieldSeed("finder-test", anchor), c = curveSeed("finder-test", anchor, "pc1miner");
+    std::vector<Item> items;
+    std::string error;
+    const auto since = [](auto t0) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    {  // gp missing, gp that ends at once, gp that answers nonsense: a plain error, no hang
+        const Integer q = fieldPrime(fs, 128);
+        CHECK(!clients::pariCurveFinder(2, nullptr, "no-such-gp")(fs, c, q, 128, 4, items, error));
+        CHECK(error.find("apt install pari-gp") != std::string::npos && items.empty());
+        CHECK(!clients::pariCurveFinder(2, nullptr, "true")(fs, c, q, 128, 4, items, error) && error.find("PARI") != std::string::npos);
+    }
+    if (std::system("gp --version-short >/dev/null 2>&1") != 0) { std::printf("SKIP pari: gp is not installed\n"); return 77; }
+    {  // a PARI without its tables is found out; one that does not start is not called slow
+        const std::string script = "/tmp/pcnext-gp-" + std::to_string(::getpid());
+        std::ofstream(script) << "#!/bin/sh\n(echo 'default(datadir,\"/nonexistent\");'; cat) | gp \"$@\"\n";
+        CHECK(::chmod(script.c_str(), 0700) == 0);
+        CHECK(!clients::pariHasTables(script));
+        CHECK(clients::pariHasTables("no-such-gp"));
+        std::remove(script.c_str());
+    }
+    for (unsigned bits : {33u, 62u, 80u, 128u, 160u})
+        for (unsigned cores : {1u, 3u}) {
+            const Integer q = fieldPrime(fs, bits);
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool found = clients::pariCurveFinder(cores)(fs, c, q, bits, 8, items, error);
+            const double ms = since(t0);
+            const bool ok = found && checkBlock(c, q, Params{bits, 8}, items, error);
+            if (!ok) std::printf("pari %u bits: %s\n", bits, error.c_str());
+            CHECK(ok);
+            std::printf("pari: 8 items at %u bits with %u process(es) in %.0f ms\n", bits, cores, ms);
+        }
+    {  // told to stop while gp works on a curve of several seconds
+        const Integer q = fieldPrime(fs, 256);
+        std::atomic<bool> stop{false};
+        std::thread later([&] { std::this_thread::sleep_for(std::chrono::milliseconds(500)); stop = true; });
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(!clients::pariCurveFinder(2, &stop)(fs, c, q, 256, 16, items, error) && error == "stopped" && items.empty());
+        const double ms = since(t0);
+        later.join();
+        CHECK(ms < 1500);
+        std::printf("pari: told to stop after 500 ms, ended after %.0f ms\n", ms);
+    }
+    std::printf("%s pari\n", failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "pari") return pari();
     const std::string mode = argc > 1 ? argv[1] : "unit";
     if (mode == "unit") unit();
     else if (mode == "vectors") vectors();

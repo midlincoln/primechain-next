@@ -47,10 +47,10 @@ std::uint64_t primitiveRoot(std::uint64_t p) {
     }
 }
 
-CurveFinder smallCurveFinder() {
-    return [](const curvework::Seed&, const curvework::Seed& curve_seed, const Integer& q, unsigned, std::uint32_t count,
+CurveFinder smallCurveFinder(unsigned threads, const std::atomic<bool>* stop) {
+    return [threads, stop](const curvework::Seed&, const curvework::Seed& curve_seed, const Integer& q, unsigned, std::uint32_t count,
               std::vector<curvework::Item>& out, std::string& error) {
-        return curvework::findItemsSmall(curve_seed, q, count, out, error);
+        return curvework::findItemsSmall(curve_seed, q, count, out, error, threads, stop);
     };
 }
 

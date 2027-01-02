@@ -20,6 +20,9 @@
 #include "primechain_next/crypto.hpp"
 #include "primechain_next/numbers.hpp"
 
+#include <atomic>
+#include <optional>
+#include <functional>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -83,9 +86,17 @@ bool checkBlock(const Seed& curve_seed, const Integer& q, const Params& params, 
 // counting: an external finder such as next/tools/curvework/find.py.
 constexpr unsigned kSmallFinderBits = 62;
 // `count` items with distinct traces from the start of the miner's curve list; false with an error
-// if q has more than kSmallFinderBits bits.
+// if q has more than kSmallFinderBits bits. With `threads` above 1 the curves are searched side by side
+// (the items may then skip a curve of the list, which the rules allow). When `stop` becomes true the
+// search ends within milliseconds: false, with the error "stopped".
 bool findItemsSmall(const Seed& curve_seed, const Integer& q, std::uint32_t count, std::vector<Item>& out,
-                    std::string& error);
+                    std::string& error, unsigned threads = 1, const std::atomic<bool>* stop = nullptr);
+// The search both finders share: `threads` workers, each with a solver of its own, take the curves of the
+// list in turn until `count` items with distinct traces are there. A solver gives the item of one curve,
+// or nothing if that curve is of no use; it may throw, which ends the search with its message.
+using CurveSolver = std::function<std::optional<Item>(std::uint64_t index)>;
+bool findItems(const std::function<CurveSolver()>& make_solver, std::uint32_t count, std::vector<Item>& out, std::string& error,
+               unsigned threads = 1, const std::atomic<bool>* stop = nullptr);
 // Reads the item lines of find.py's output ("item INDEX t T x X y Y N p^e p^e ..."); other lines
 // are ignored. False with an error on a malformed item line.
 bool parseFinderOutput(const std::string& text, std::vector<Item>& out, std::string& error);

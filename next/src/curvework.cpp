@@ -2,11 +2,15 @@
 
 #include "primechain_next/crypto.hpp"
 
+#include <algorithm>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -430,8 +434,10 @@ u64 sqrtmod(u64 n, u64 p) {  // Tonelli-Shanks, n a square mod the odd prime p
     return R;
 }
 
+bool stopped(const std::atomic<bool>* stop) { return stop && stop->load(std::memory_order_relaxed); }
+
 // The multiples of P's order in [lo, hi] by baby-step giant-step: m with [m]P = O.
-std::optional<u64> killer(const SmallCurve& c, const Aff& P, u64 lo, u64 hi) {
+std::optional<u64> killer(const SmallCurve& c, const Aff& P, u64 lo, u64 hi, const std::atomic<bool>* stop) {
     const u64 width = hi - lo + 1;
     u64 s = 1;
     while (s * s < width) ++s;
@@ -439,12 +445,14 @@ std::optional<u64> killer(const SmallCurve& c, const Aff& P, u64 lo, u64 hi) {
     Aff J{0, 0, true};
     baby.reserve(s + 1);
     for (u64 j = 0; j <= s; ++j) {
+        if (j % 1024 == 0 && stopped(stop)) return std::nullopt;
         if (J.inf) { if (j > 0) return j; } else baby.emplace(J.x, j);
         J = c.add(J, P);
     }
     const Aff G = c.mul(P, s);
     Aff R = c.mul(P, lo);
     for (u64 i = 0; i * s <= width + s; ++i) {
+        if (i % 1024 == 0 && stopped(stop)) return std::nullopt;
         const u64 base = lo + i * s;
         if (R.inf) return base;
         const auto it = baby.find(R.x);
@@ -457,62 +465,105 @@ std::optional<u64> killer(const SmallCurve& c, const Aff& P, u64 lo, u64 hi) {
     return std::nullopt;
 }
 
+// The item of curve `index` of the list, if its order comes out (nearly always) and nobody says stop.
+std::optional<Item> smallItem(const Seed& curve_seed, const Integer& q, std::uint64_t index, u64 lo, u64 hi,
+                              const std::atomic<bool>* stop) {
+    const u64 qq = q.get_ui();
+    Integer az, bz;
+    curveCoefficients(curve_seed, index, q, az, bz);
+    const u64 a = az.get_ui(), b = bz.get_ui();
+    if (addmod(mulmod(4, mulmod(a, mulmod(a, a, qq), qq), qq), mulmod(27, mulmod(b, b, qq), qq), qq) == 0) return std::nullopt;
+    const SmallCurve c{qq, a};
+    // points from x = index-derived starts; the first few that pin the order down
+    for (u64 x = 1 + index % 97, tries = 0; tries < 64 && !stopped(stop); ++x) {
+        const u64 rhs = addmod(addmod(mulmod(x, mulmod(x, x, qq), qq), mulmod(a, x, qq), qq), b, qq);
+        if (rhs != 0 && powmod(rhs, (qq - 1) / 2, qq) != 1) continue;
+        ++tries;
+        const Aff P{x, sqrtmod(rhs, qq), false};
+        const auto m = killer(c, P, lo, hi, stop);
+        if (!m) continue;
+        std::map<u64, std::uint32_t> f;
+        factor64(*m, f);
+        u64 o = *m;
+        for (const auto& [p, e] : f)
+            for (std::uint32_t k = 0; k < e && c.mul(P, o / p).inf; ++k) o /= p;
+        if (hi / o - (lo - 1) / o != 1) continue;  // the order does not pin N down: another point
+        const u64 n = hi / o * o;
+        Item it;
+        it.index = index;
+        const Integer t = q + 1 - Integer(std::to_string(n));
+        it.traceNegative = t < 0;
+        it.trace = t < 0 ? Integer(-t) : t;
+        it.x = Integer(std::to_string(P.x));
+        it.y = Integer(std::to_string(P.y));
+        std::map<u64, std::uint32_t> fn;
+        factor64(n, fn);
+        for (const auto& [p, e] : fn) it.factors.push_back({Integer(std::to_string(p)), e});
+        return it;
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 std::string toHex(const Seed& seed) { return primechain::crypto::toHex(seed); }
 
+bool findItems(const std::function<CurveSolver()>& make_solver, std::uint32_t count, std::vector<Item>& out, std::string& error,
+               unsigned threads, const std::atomic<bool>* stop) {
+    out.clear();
+    std::mutex mutex;  // next, out, traces and failure
+    std::uint64_t next = 0;
+    std::set<std::pair<bool, Integer>> traces;
+    std::string failure;
+    std::atomic<bool> done{count == 0};
+    auto search = [&] {
+        try {
+            const CurveSolver solve = make_solver();
+            while (!done && !stopped(stop)) {
+                std::uint64_t index;
+                { const std::lock_guard<std::mutex> lock(mutex); index = next++; }
+                auto it = solve(index);
+                if (!it) continue;
+                const std::lock_guard<std::mutex> lock(mutex);
+                if (done) return;
+                if (!traces.insert({it->traceNegative && it->trace != 0, it->trace}).second) continue;  // same class: next curve
+                out.push_back(std::move(*it));
+                if (out.size() == count) done = true;
+            }
+        } catch (const std::exception& e) {
+            const std::lock_guard<std::mutex> lock(mutex);
+            if (!done) { failure = e.what(); done = true; }
+        }
+    };
+    std::vector<std::thread> others;
+    try {
+        for (unsigned k = 1; k < std::min(threads, count); ++k) others.emplace_back(search);
+    } catch (const std::system_error&) {}  // no more threads to be had: those there are do it
+    search();
+    for (auto& t : others) t.join();
+    if (!done || !failure.empty()) {
+        out.clear();
+        error = failure.empty() ? "stopped" : failure;
+        return false;
+    }
+    std::sort(out.begin(), out.end(), [](const Item& a, const Item& b) { return a.index < b.index; });
+    return true;
+}
+
 bool findItemsSmall(const Seed& curve_seed, const Integer& q, std::uint32_t count, std::vector<Item>& out,
-                    std::string& error) {
+                    std::string& error, unsigned threads, const std::atomic<bool>* stop) {
     out.clear();
     if (q < 5 || mpz_sizeinbase(q.get_mpz_t(), 2) > kSmallFinderBits) {
         error = "the built-in curve finder handles fields of at most " + std::to_string(kSmallFinderBits) +
-                " bits; use an external finder (next/tools/curvework/find.py)";
+                " bits; use PARI (docs/curve-work.md)";
         return false;
     }
-    const u64 qq = q.get_ui();
     Integer wz;
-    Integer fourq = 4 * q;
+    const Integer fourq = 4 * q;
     mpz_sqrt(wz.get_mpz_t(), fourq.get_mpz_t());
-    const u64 w = wz.get_ui(), lo = qq + 1 - w, hi = qq + 1 + w;
-    std::set<std::pair<bool, Integer>> traces;
-    for (std::uint64_t index = 0; out.size() < count; ++index) {
-        Integer az, bz;
-        curveCoefficients(curve_seed, index, q, az, bz);
-        const u64 a = az.get_ui(), b = bz.get_ui();
-        if (addmod(mulmod(4, mulmod(a, mulmod(a, a, qq), qq), qq), mulmod(27, mulmod(b, b, qq), qq), qq) == 0) continue;
-        const SmallCurve c{qq, a};
-        // points from x = index-derived starts; the first few that pin the order down
-        std::optional<u64> N;
-        for (u64 x = 1 + index % 97, tries = 0; tries < 64 && !N; ++x) {
-            const u64 rhs = addmod(addmod(mulmod(x, mulmod(x, x, qq), qq), mulmod(a, x, qq), qq), b, qq);
-            if (rhs != 0 && powmod(rhs, (qq - 1) / 2, qq) != 1) continue;
-            ++tries;
-            const Aff P{x, sqrtmod(rhs, qq), false};
-            const auto m = killer(c, P, lo, hi);
-            if (!m) continue;
-            std::map<u64, std::uint32_t> f;
-            factor64(*m, f);
-            u64 o = *m;
-            for (const auto& [p, e] : f)
-                for (std::uint32_t k = 0; k < e && c.mul(P, o / p).inf; ++k) o /= p;
-            if (hi / o - (lo - 1) / o != 1) continue;  // the order does not pin N down: another point
-            const u64 n = hi / o * o;
-            Item it;
-            it.index = index;
-            const Integer t = q + 1 - Integer(std::to_string(n));
-            it.traceNegative = t < 0;
-            it.trace = t < 0 ? Integer(-t) : t;
-            it.x = Integer(std::to_string(P.x));
-            it.y = Integer(std::to_string(P.y));
-            std::map<u64, std::uint32_t> fn;
-            factor64(n, fn);
-            for (const auto& [p, e] : fn) it.factors.push_back({Integer(std::to_string(p)), e});
-            if (!traces.insert({it.traceNegative && it.trace != 0, it.trace}).second) break;  // same class: next curve
-            N = n;
-            out.push_back(std::move(it));
-        }
-    }
-    return true;
+    const u64 qq = q.get_ui(), w = wz.get_ui(), lo = qq + 1 - w, hi = qq + 1 + w;
+    return findItems([&]() -> CurveSolver { return [&](std::uint64_t index) { return smallItem(curve_seed, q, index, lo, hi, stop); }; },
+                     count, out, error, threads, stop);
 }
 
 bool parseFinderOutput(const std::string& text, std::vector<Item>& out, std::string& error) {

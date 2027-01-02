@@ -79,7 +79,23 @@ Checking, from `primechain-curvework-tests bench` (one core):
 | 128 | 1.04 ms | 0.11 ms |
 | 192 | 1.98 ms | 0.13 ms |
 
-Finding 4 items with PARI's SEA on one core: about 2.8 s at 128 bits, about 4.6 s at 160 bits.
+Finding items with PARI 2.15 on one core of a testnet validator (2027-01-02, processor time a curve,
+3 to 40 random curves a size; above about 190 bits the factoring varies a lot from curve to curve):
+
+| field bits | counting the points | factoring N | 16 items |
+| --- | --- | --- | --- |
+| 62 | 7 ms | 0.2 ms | 0.1 s |
+| 80 | 44 ms | 0.4 ms | 0.7 s |
+| 96 | 68 ms | 1 ms | 1.1 s |
+| 128 | 185 ms | 8 ms | 3.1 s |
+| 160 | 378 ms | 31 ms | 6.5 s |
+| 176 | 563 ms | 61 ms | 10 s |
+| 192 | 0.8 s | 0.4 s | 20 s |
+| 208 | 1.1 s | 1.3 s | 39 s |
+
+The built-in finder takes 15 s for 16 items at 62 bits on the same machine, about 150 times PARI's
+time. Beside a running validator a block's 16 items at 192 bits took 28, 35 and 45 s on the three
+testnet servers. So small fields give no real delay: what they cost depends on whose program is used.
 
 These are from a fast machine. On a single core validator with the chain running beside it, an item
 at 128 bits has measured 4.6 to 6.8 ms and the field prime about 0.8 ms, so a block with 4 items asks
@@ -100,6 +116,11 @@ a few seconds of a miner and up to about 30 ms of a validator, once per height.
 - `next_curvework_staged`: a cheap failure in the last item is found before a bad [N]P in the first,
   and three real items with a junk one last are refused at the junk item's [N]P. The group runs in about 50 ms under a 500 MB memory cap;
   without the exponent bound it dies there with GMP's allocation failure.
+- `next_curvework_finder` and `next_curvework_pari`: items from the built-in finder and from PARI, on
+  one and on several cores, pass the checker; a search told to stop ends in milliseconds; PARI missing
+  or dying is a plain error.
+- `next_net_public_miners` and `next_net_public_miners_pari`: two miners on a network of three
+  validators, at 48 bits with the built-in finder and at 128 bits with PARI. Stale searches are dropped.
 - The field prime keeps its size: a seed that walks past 2^4 wraps and gives 11, and 360 other seeds
   from 4 to 128 bits all give a prime of exactly the asked size.
 
@@ -119,8 +140,11 @@ a few seconds of a miner and up to about 30 ms of a validator, once per height.
   pick, its dry run, the vote and the application check one set of items once.
 - STATUS tells miners the two parameters (`curve_bits`, `curve_items`).
 - Mining: `mining::nextWork` attaches the items and checks them before signing. The built-in finder
-  covers fields of up to 62 bits (tests and small test networks). Above that a miner passes
-  `--curve-finder "python3 next/tools/curvework/find.py find"`. The validator's dev miner uses only the
+  covers fields of up to 62 bits (tests and small test networks). Above that the miner runs PARI's `gp`
+  (`sudo apt install pari-gp pari-seadata`; without the second package PARI counts points about four
+  times slower at 192 bits, and the miner says so), one process for each core (`--cores`), and kills them when another miner
+  closes the block. `--curve-finder CMD` names another finder, with the arguments and output of
+  `next/tools/curvework/find.py find`; it runs to its end even when the block is gone. The validator's dev miner uses only the
   built-in finder, since an external one takes seconds and would hold up its event loop; above 62 bits it
   leaves primes to external miners.
 

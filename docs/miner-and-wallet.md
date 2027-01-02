@@ -14,6 +14,7 @@ write their own: everything they send is a wire frame of `wire-format.md` on the
 | `keygen --key FILE` | a new plain ML-DSA key file (mode 0600, the validator's key format); prints the address. A wallet key (hybrid, locked) also works: `mine --passphrase-file FILE` |
 | `address --key FILE` | the address of a key |
 | `status --network ID --connect HOST:PORT` | the validator's STATUS: height, tip, chain and accepted frontiers, instance, round, build |
+| `curve-check [--bits B] [--cores N]` | is PARI here, and how long would a block's curve work take on this machine (`curve-work.md`) |
 | `mine --network ID --key FILE --connect HOST:PORT ...` | mines until stopped (SIGTERM, SIGINT), `--seconds S` or `--height H` |
 | `pipeline-mine --network ID --key FILE --connect HOST:PORT ...` | as `mine`, with fewer round trips (below) |
 
@@ -34,9 +35,12 @@ waits a second). One line per submission on stdout, with the round trip; a summa
 two round trips per submission (STATUS, then SUBMISSION_RESULT), four per block. `pipeline-mine` keeps a
 connection to every `--connect` validator with up to two STATUS requests in flight on each (one every
 `--status-ms`, default 60, about 17 frames a second per validator, under [74]). When any of them shows a
-new tip or accepted frontier, it builds the range that covers the rest of the gap and the closing prime
-and writes both frames back to back on that connection; the validator applies the range first, so the
-prime finds the gap covered. A STATUS that only shows its own range arriving is not news: it sends again
+new tip, it sends the range that covers the rest of the gap and starts on the closing prime. The prime's
+curve work (`curve-work.md`) runs beside this on `--cores` cores, all by default; when another miner
+closes the block first, the search is dropped and the next block's starts at once (2027-01-02; before,
+the miner heard nothing while it searched, and finished work for blocks that were gone). Without curve
+work the range and the prime go back to back; the validator applies the range first, so the prime finds
+the gap covered. A STATUS that only shows its own range arriving is not news: it sends again
 for the same tip only after a refusal or after 60 s without a decision. On `pcnext-testnet-3` with one
 outside miner (2026-12-13, about 220 ms to each validator), the share of block rewards went from about
 0.61 with `mine` to about 0.88 per block. A validator that answers nothing for 15 s (or five
